@@ -1,0 +1,47 @@
+import zipfile, sys, os, hashlib, struct, plistlib
+from pathlib import Path
+from artifact_path import artifact_path
+path = Path(sys.argv[1])
+assert path.name == Path(artifact_path()).name
+root = "Payload/ZTEControl.app/"
+with zipfile.ZipFile(path) as archive:
+    assert archive.testzip() is None
+    names = archive.namelist()
+    assert len(names) == len(set(names))
+    assert all(n == "Payload/" or (n.startswith(root) and ".." not in n.split("/")) for n in names)
+    assert not any(n.lower().endswith((".mobileprovision",".p12",".cer",".key",".swift",".pem")) or "_CodeSignature/" in n for n in names)
+    plist = plistlib.loads(archive.read(root+"Info.plist"))
+    assert plist["CFBundleIdentifier"] == "com.nasser.ztecontrol"
+    assert plist["CFBundleDisplayName"] == "zte Messi"
+    assert plist["CFBundleShortVersionString"] == "0.7.2" and plist["CFBundleVersion"] == "15"
+    assert plist["CFBundleSupportedPlatforms"] == ["iPhoneOS"] and plist["UIDeviceFamily"] == [1]
+    assert plist["MinimumOSVersion"] == "16.0" and plist["NSLocalNetworkUsageDescription"]
+    assert plist["CFBundleExecutable"] == "ZTEControl" and root+"Assets.car" in names
+    executable = root+plist["CFBundleExecutable"]
+    assert archive.getinfo(executable).external_attr >> 16 & 0o111
+    code = archive.read(executable)
+    magic,cpu,_,kind,ncmds = struct.unpack_from("<5I",code)
+    assert (magic,cpu,kind)==(0xfeedfacf,0x0100000c,2)
+    pos = 32
+    platforms = []
+    for _ in range(ncmds):
+        cmd, size = struct.unpack_from("<II",code,pos)
+        if cmd == 0x32:
+            platforms.append(struct.unpack_from("<I",code,pos+8)[0])
+        assert size >= 8 and pos + size <= len(code)
+        pos += size
+    assert platforms == [2]
+    assert b"-offline-radio" not in code and b"-dashboard-fixture" not in code and b"-wide-fixture" not in code
+    for argument in (b"-sa-with-stale-lte",b"-band-fixture",b"-neighbor-fixture",b"-neighbor-scan-fixture",b"-nr-lock-fixture",b"nr-lock-switch-fixture",b"-bands-capture-grid"):
+        assert argument not in code
+    assert b"DO-NOT-SAVE" not in code
+report = f"""### zte Messi 0.7.2 (15)
+- Passed project, diagnostic, protocol and 23 offline transport scenarios plus advanced model and command fixtures
+- Unsigned IPA checked for iPhoneOS, arm64, iOS 16+, app icon assets and archive integrity
+- No live device or router test
+- SHA-256 `{hashlib.sha256(path.read_bytes()).hexdigest()}`
+"""
+print(report)
+if os.getenv("GITHUB_STEP_SUMMARY"):
+    with open(os.environ["GITHUB_STEP_SUMMARY"],"a") as f:
+        f.write(report)

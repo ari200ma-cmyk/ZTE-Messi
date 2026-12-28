@@ -1,0 +1,83 @@
+# Template for the extracted Xcode project root. Manual runs only.
+name: ZTE Messi unsigned review
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Validate project, diagnostics and offline fixtures
+        run: bash Tests/build.sh --static-only
+  build:
+    needs: checks
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Run protocol tests and verify one unsigned Release build
+        id: release
+        run: bash Tests/build.sh --after-static
+      - name: Run iPhone UI tests without a live router
+        id: ui_tests
+        run: |
+          set -euo pipefail
+          mkdir -p ui-results
+          xcodebuild -version > ui-results/environment.txt
+          device="$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; phones=[x for k,v in sorted(d.items(),reverse=True) if "iOS" in k for x in v if x.get("isAvailable") and x["name"].startswith("iPhone")]; print(min(phones,key=lambda x:next((i for i,s in enumerate(["iPhone 13 Pro Max","iPhone 16 Pro Max","iPhone 17 Pro Max","iPhone 15 Pro Max","iPhone 14 Pro Max"]) if s == x["name"]),99))["udid"])')"
+          test -n "$device"
+          xcrun simctl list devices available | awk -v id="$device" '/^-- / { runtime=$0 } index($0,id) { print runtime; print }' | tee -a ui-results/environment.txt
+          printf '%s\n' 'Language ar; locale ar_SA; snapshots use offline fixtures with compact width.' >> ui-results/environment.txt
+          xcrun simctl bootstatus "$device" -b
+          xcrun simctl status_bar "$device" override --time '9:41'
+          xcodebuild -project ZTEControl.xcodeproj -scheme ZTEControl -configuration Debug -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO -derivedDataPath build-ui -resultBundlePath ui-results/MessiUI.xcresult CODE_SIGNING_ALLOWED=NO test
+      - name: Read native test results and export attachments
+        if: ${{ always() && (steps.ui_tests.outcome == 'success' || steps.ui_tests.outcome == 'failure') }}
+        run: |
+          bundle=ui-results/MessiUI.xcresult
+          if [[ ! -d "$bundle" ]]; then
+            echo "::warning::xcodebuild did not produce a result bundle."
+            echo 'XCTest result bundle unavailable. See the xcodebuild step.' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if xcrun xcresulttool get test-results summary --path "$bundle" > ui-results/summary.json; then
+            python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          with open('ui-results/summary.json') as source:
+              result = json.load(source)
+          print('### iPhone UI tests')
+          for key, label in [('passedTests', 'Passed'), ('failedTests', 'Failed'), ('skippedTests', 'Skipped')]:
+              print(f'- {label} — {result.get(key, "unavailable")}')
+          PY
+          else
+            echo "::warning::xcresulttool could not summarize the bundle. The original bundle remains available."
+          fi
+          xcrun xcresulttool export attachments --path "$bundle" --output-path ui-results/attachments ||
+            echo "::warning::Could not export attachments separately. Check the original xcresult."
+      - name: Check deterministic screenshot profiles
+        if: ${{ steps.ui_tests.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          python3 Tests/ui_snapshots.py verify ui-results Tests/ui-snapshot-baseline.json
+      - name: Retain original XCTest bundle and mock-only attachments
+        if: ${{ always() && (steps.ui_tests.outcome == 'success' || steps.ui_tests.outcome == 'failure') }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: v072-xctest-attempt-${{ github.run_attempt }}
+          path: ui-results/
+          retention-days: 7
+          if-no-files-found: warn
+      - name: Upload verified unsigned candidate
+        if: ${{ success() && steps.ui_tests.outcome == 'success' }}
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ steps.release.outputs.ipa }}
+          archive: false
+          if-no-files-found: error

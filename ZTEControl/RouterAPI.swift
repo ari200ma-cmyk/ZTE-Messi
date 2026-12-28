@@ -1,0 +1,741 @@
+import Foundation
+import CryptoKit
+
+enum RouterError: LocalizedError {
+    case incompatibleDevice, invalidAddress, invalidResponse, noChallenge, loginRejected, noSession, rejected(String), invalidBands, unsupported, capabilityReadFailed, invalidConfiguration, staleReading, changedNRCell
+    var errorDescription: String? {
+        switch self {
+        case .incompatibleDevice: return "لم يتأكد طراز MC801A من معلومات الجهاز. التحكم بالترددات متوقف لحماية إعدادات الراوتر."
+        case .invalidAddress: return "أدخل عنوان IPv4 محليًا صحيحًا، مثل 192.168.0.1"
+        case .invalidResponse: return "لم يصل رد صالح من الراوتر. تأكد من اتصال Wi-Fi وإذن الشبكة المحلية."
+        case .noChallenge: return "لم يرسل الراوتر رمز المصادقة LD. قد تختلف نسخة الفيرموير."
+        case .loginRejected: return "رفض الراوتر تسجيل الدخول. تحقق من كلمة المرور وأغلق جلسات الإدارة الأخرى."
+        case .noSession: return "لا توجد جلسة إدارة مؤكدة. أعد الاتصال."
+        case .rejected(let reason): return "لم يؤكد الراوتر نجاح العملية: \(reason). تحقق قبل تكرارها."
+        case .unsupported: return "لم تعلن واجهة الفيرموير عن هذا الأمر بصيغته المعروفة."
+        case .capabilityReadFailed: return "تعذّر إكمال قراءة ملفات واجهة الفيرموير. أعد المحاولة للتحقق من الدعم."
+        case .changedNRCell: return "لم يُرسل القفل. تغيّرت خلية 5G أو تعذّر تأكيدها. أعد تعبئة الخلية الحالية وراجع القيم."
+        case .staleReading: return "انتهت صلاحية القراءة أو تغيّرت البيانات. لم يُرسل هذا الأمر. حدّث القراءة وأعد التأكيد."
+        case .invalidConfiguration: return "البيانات المطلوبة غير مكتملة أو غير صالحة؛ لم تُرسل تعديلات."
+        case .invalidBands: return "حدد ترددًا واحدًا على الأقل أو استخدم الوضع التلقائي."
+        }
+    }
+}
+
+struct RestartDispatchFailure: Error {
+    let dispatched: Bool
+    let cause: Error
+}
+
+struct RouterProtocol {
+    static let lteAutoMask: UInt64 = 0xA3E2AB0908DF
+    static let lteBands = (1...64).filter { (lteAutoMask & (UInt64(1) << ($0 - 1))) != 0 }
+    static let nrAutoBands = [1,2,3,5,7,8,20,28,38,41,50,51,66,70,71,74,75,76,77,78,79,80,81,82,83,84]
+    // n40 is a separately documented Saudi NR band absent from the script's AUTO list.
+    // Manual selection uses the same comma-separated lock format; firmware support remains unverified.
+    static let nrBands = (nrAutoBands + [40]).sorted()
+    // Saudi presets are suggestions; selecting one never sends a router command.
+    // Sources: ITU workshop (2022), CST auction (2024), observed STC n77.
+    static let saudiNRCores: [String: Set<Int>] = [
+        "STC": [40,77,78],
+        "Mobily": [41,77,78],
+        "Zain": [41,78]
+    ]
+    // Licensed additional low-band spectrum; hardware/deployment not established.
+    static let saudiNRExploratory: [String: Set<Int>] = [
+        "STC": [71], "Mobily": [28], "Zain": [71]
+    ]
+    static let nrFrequencyLabels: [Int:String] = [
+        1:"2100 MHz", 2:"1900 MHz", 3:"1800 MHz", 5:"850 MHz",
+        7:"2600 MHz", 8:"900 MHz", 20:"800 MHz", 28:"700 MHz",
+        38:"2600 MHz", 40:"2300 MHz", 41:"2500 MHz", 50:"1500 MHz",
+        51:"1500 MHz", 71:"600 MHz", 74:"1500 MHz",
+        77:"3.3–4.2 GHz", 78:"3.3–3.8 GHz", 79:"4.4–5.0 GHz"
+    ]
+    static func firmwareLabel(_ fields:[String:String]) -> String? {
+        ["software_version","wa_inner_version"].compactMap {
+            fields[$0]?.trimmingCharacters(in:.whitespacesAndNewlines)
+        }.first { !$0.isEmpty && !["N/A","UNKNOWN","-","—"].contains($0.uppercased()) }
+    }
+    static func isTarget(_ fields: [String:String]) -> Bool {
+        let modelKeys = ["model_name","product_name","hardware_version"]
+        let modelName = (fields["model_name"] ?? "").trimmingCharacters(in:.whitespacesAndNewlines).uppercased()
+        let target = #"(?<![A-Z0-9])MC801A(?![A-Z0-9])"#
+        if !modelName.isEmpty && modelName.range(of:target,options:.regularExpression) == nil { return false }
+        guard let family = try? NSRegularExpression(pattern:#"(?<![A-Z0-9])(?:MC|MF|MU)[0-9]{2,}[A-Z0-9]*"#) else { return false }
+        var modelConfirmed = false
+        for key in modelKeys {
+            let text = (fields[key] ?? "").uppercased()
+            for match in family.matches(in:text,range:NSRange(text.startIndex...,in:text)) {
+                guard let range = Range(match.range,in:text) else { return false }
+                let model = text[range]
+                guard model == "MC801A" || (key == "hardware_version" && model == "MC801AHW") else { return false }
+                modelConfirmed = true
+            }
+        }
+        // A WEB build identifier can refer to A1 on an MC801A. Only reject
+        // contradictory model tokens in actual device/firmware fields.
+        for key in ["wa_inner_version","software_version","cr_version"] {
+            let text = (fields[key] ?? "").uppercased()
+            if text.range(of:#"MC(?!801A(?:V[0-9]|[^A-Z0-9]|$))[0-9]{2,}"#,options:.regularExpression) != nil ||
+               text.range(of:#"(?:MF|MU)[0-9]{2,}"#,options:.regularExpression) != nil { return false }
+        }
+        if modelConfirmed { return true }
+        return ["wa_inner_version","software_version","cr_version"].contains {
+            (fields[$0] ?? "").uppercased().range(of:#"MC801A(?=V[0-9]|[^A-Z0-9]|$)"#,options:.regularExpression) != nil
+        }
+    }
+    static func pci(_ raw: String?, nr: Bool) -> String? {
+        if !nr { return RadioNumber.ltePCI(raw).map(String.init) }
+        guard var s = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else { return nil }
+        if s.hasPrefix("0x") { s.removeFirst(2) }
+        guard let value = Int(s, radix: 16), (0...(nr ? 1007 : 503)).contains(value) else { return nil }
+        return String(value)
+    }
+    static func lteMask(_ bands: Set<Int>, auto: Bool) throws -> String {
+        if auto { return "0x" + String(lteAutoMask, radix: 16).uppercased() }
+        guard !bands.isEmpty, bands.isSubset(of: Set(lteBands)) else { throw RouterError.invalidBands }
+        let mask = bands.reduce(UInt64(0)) { $0 | (UInt64(1) << ($1 - 1)) }
+        return "0x" + String(mask, radix: 16).uppercased()
+    }
+    static func nrMask(_ bands: Set<Int>, auto: Bool) throws -> String {
+        guard auto || (!bands.isEmpty && bands.isSubset(of: Set(nrBands))) else { throw RouterError.invalidBands }
+        return (auto ? nrAutoBands : bands.sorted()).map { String($0) }.joined(separator: ",")
+    }
+    static func sha256(_ text: String) -> String {
+        SHA256.hash(data: Data(text.utf8)).map { String(format: "%02X", $0) }.joined()
+    }
+    static func md5(_ text: String) -> String {
+        Insecure.MD5.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+    static func loginHash(password: String, challenge: String) -> String {
+        sha256(sha256(password) + challenge)
+    }
+    static func actionToken(inner: String, firmware: String, rd: String) -> String {
+        md5(md5(inner + firmware) + rd)
+    }
+    static func localURL(address: String) throws -> URL {
+        let raw = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parts = raw.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 4,
+              parts.allSatisfy({ !$0.isEmpty && $0.count <= 3 && $0.allSatisfy { $0.isASCII && $0.isNumber } }),
+              parts.allSatisfy({ Int($0) != nil }),
+              let a = Int(parts[0]), let b = Int(parts[1]), let c = Int(parts[2]), let d = Int(parts[3]),
+              [a,b,c,d].allSatisfy({ (0...255).contains($0) }),
+              (a == 10 || (a == 172 && (16...31).contains(b)) || (a == 192 && b == 168)),
+              let url = URL(string: "http://\(a).\(b).\(c).\(d)") else { throw RouterError.invalidAddress }
+        return url
+    }
+    static func form(_ values: [String: String]) -> String {
+        let allowed = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
+        func encoded(_ value: String) -> String { value.addingPercentEncoding(withAllowedCharacters: allowed) ?? "" }
+        return values.sorted { $0.key < $1.key }.map { encoded($0.key) + "=" + encoded($0.value) }.joined(separator: "&")
+    }
+}
+
+/// Read-only interpretation of a single goform response; no inferred bands or bandwidth.
+struct RadioSnapshot {
+    let fields: [String:String]
+    struct Secondary: Equatable, Identifiable {
+        let band: Int
+        let channel: String
+        let bandwidth: Double?
+        var pci: String? = nil
+        var pciRaw: String? = nil
+        var rsrp: Double? = nil
+        var sinr: Double? = nil
+        var identity: String = ""
+        var id: String { identity.isEmpty ? "\(band)-\(channel)-\(pci ?? "")" : identity }
+    }
+    enum Attachment { case lte, sa, nsa, nr, unknown }
+    var attachment: Attachment {
+        switch mode {
+        case "LTE","LTE+","4G","4G+","ONLY_LTE": return .lte
+        case "SA","NR5G-SA","NR5G_SA","5G-SA","5G SA","5G_SA": return .sa
+        case "ENDC","EN-DC","LTE-NSA","5G NSA","5G_NSA","5G-NSA","NR5G-NSA","NR5G_NSA","NSA","LTE+NR","LTE+5G": return .nsa
+        case "5G": return .nr
+        default: return .unknown
+        }
+    }
+    enum DualState: Equatable { case active, waiting, single, unknown }
+    private func clean(_ key: String) -> String {
+        (fields[key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    private func band(_ text: String, prefix: String) -> String? {
+        let normalized = text.uppercased()
+        let pattern = prefix == "B" ? "^(?:LTE BAND\\s*|B)?([0-9]{1,2})$" : "^(?:NR5G BAND\\s*|NR BAND\\s*|N)?([0-9]{1,3})$"
+        guard let regex = try? NSRegularExpression(pattern: pattern),
+              let m = regex.firstMatch(in: normalized, range: NSRange(normalized.startIndex..., in: normalized)),
+              let range = Range(m.range(at: 1), in: normalized),
+              let n = Int(normalized[range]), n > 0 else { return nil }
+        return prefix + String(n)
+    }
+    var lte: String? { band(clean("wan_active_band"), prefix: "B") ?? band(clean("lte_ca_pcell_band"), prefix: "B") }
+    var nr: String? { band(clean("nr5g_action_band"), prefix: "n") }
+    var mode: String { clean("network_type").uppercased() }
+    var modeUncertain:Bool {
+        !NetworkMode.reported(fields).isEmpty && NetworkMode.confirmed(fields) == nil
+    }
+    var configuredMode: String { NetworkMode.confirmed(fields)?.rawValue ?? "" }
+    var configuredModeLabel: String {
+        if modeUncertain { return "غير مؤكد · راجع قراءات وضع الشبكة" }
+        switch NetworkMode.confirmed(fields) {
+        case .auto,.autoAlt,.networkAuto: return "تلقائي"
+        case .some(let mode): return mode.title
+        case nil: return "غير معروف"
+        }
+    }
+    var modeBlocksDual: Bool {
+        if modeUncertain { return true }
+        switch NetworkMode.confirmed(fields) {
+        case .lte,.sa,.wcdma: return true
+        case .nsa: return attachment == .sa
+        default: return false
+        }
+    }
+    static func channel(_ text:String?,nr:Bool) -> Int? {
+        guard let text, let n = Int(text.trimmingCharacters(in:.whitespacesAndNewlines)),
+              (nr ? 1...3279165 : 0...262143).contains(n) else { return nil }
+        return n
+    }
+    func channel(nr:Bool) -> Int? {
+        let raw = clean(nr ? "nr5g_action_channel" : "wan_active_channel")
+        return Self.channel(!nr && raw.isEmpty ? clean("lte_ca_pcell_arfcn") : raw,nr:nr)
+    }
+    var liveLTE: Bool {
+        guard !modeUncertain, [.lte,.nsa].contains(attachment),
+              !["ONLY_5G","ONLY_WCDMA","ONLY_GSM"].contains(configuredMode.uppercased()) else { return false }
+        if !clean("wan_active_channel").isEmpty || !clean("lte_ca_pcell_arfcn").isEmpty {
+            return channel(nr:false) != nil
+        }
+        return RadioNumber.double(fields["lte_rsrp"],range:SignalMetric.rsrp.range) != nil
+    }
+    var liveNR: Bool {
+        guard !modeUncertain, [.sa,.nsa,.nr].contains(attachment), nr != nil, channel(nr:true) != nil,
+              !["ONLY_LTE","ONLY_WCDMA","ONLY_GSM","WCDMA_AND_LTE"].contains(configuredMode.uppercased()) else { return false }
+        return RadioNumber.double(fields["Z5g_rsrp"],range:SignalMetric.rsrp.range) != nil
+    }
+    var dual: DualState {
+        if modeUncertain { return .unknown }
+        if modeBlocksDual { return .single }
+        if attachment == .nsa { return liveLTE && lte != nil && liveNR ? .active : .waiting }
+        if attachment == .sa || attachment == .lte { return .single }
+        return .unknown
+    }
+    var lteCAActive: Bool { liveLTE && clean("wan_lte_ca").lowercased() == "ca_activated" }
+    var primaryBandwidth: Double? { positiveBandwidth(clean("lte_ca_pcell_bandwidth")) }
+    private func positiveBandwidth(_ raw: String) -> Double? {
+        guard let n = Double(raw), n.isFinite, n > 0, n <= 400 else { return nil }
+        return n
+    }
+    var secondary: [Secondary] {
+        // The script's field positions: 0:index, 1:PCI, 3:band, 4:EARFCN, 5:MHz.
+        // Keep repeated bands: intra-band CA is a distinct carrier.
+        var seen = Set<String>()
+        var result: [Secondary] = []
+        let records = clean("lte_multi_ca_scell_info").split(separator:";").prefix(16)
+        let signalRecords = clean("lte_multi_ca_scell_sig_info").split(separator:";")
+        for (index,record) in records.enumerated() {
+            let values = record.split(separator: ",", omittingEmptySubsequences: false).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            guard values.count >= 6, let b = Int(values[3]), (1...88).contains(b),
+                  let arfcn = Self.channel(values[4],nr:false) else { continue }
+            let key = "\(values[0])|\(values[1])|\(b)|\(arfcn)"
+            guard seen.insert(key).inserted else { continue }
+            let sig = signalRecords.count == records.count ? signalRecords[index].split(separator:",",omittingEmptySubsequences:false).map(String.init) : []
+            let rsrp = sig.count >= 3 ? RadioNumber.double(sig[0],range:-160 ... -45) : nil
+            let sinr = sig.count >= 3 ? RadioNumber.double(sig[2],range:-30 ... 50) : nil
+            result.append(Secondary(band:b,channel:String(arfcn),bandwidth:positiveBandwidth(values[5]),pci:RouterProtocol.pci(values[1],nr:false),pciRaw:values[1],rsrp:rsrp,sinr:sinr,identity:key))
+        }
+        // Some builds report only one secondary through the older fields.
+        if records.isEmpty, let b = Int(clean("lte_ca_scell_band")), (1...88).contains(b),
+           let legacy = Self.channel(clean("lte_ca_scell_arfcn"),nr:false) {
+            result.append(Secondary(band: b, channel: String(legacy), bandwidth: positiveBandwidth(clean("lte_ca_scell_bandwidth"))))
+        }
+        return result
+    }
+    var reportedLTEBandwidth: Double? {
+        // Never present configured-but-inactive secondary carriers as active bandwidth.
+        guard lteCAActive, let primary = primaryBandwidth, !secondary.isEmpty,
+              secondary.allSatisfy({ $0.bandwidth != nil }) else { return nil }
+        return secondary.reduce(primary) { $0 + ($1.bandwidth ?? 0) }
+    }
+}
+
+// Diagnostics hold only numeric timing/status. Never store request URLs, bodies, headers, or cookies.
+struct RouterRequestMetrics: Equatable, Sendable {
+    let durationMS: Int
+    let httpStatus: Int?
+    init?(duration: TimeInterval, httpStatus: Int?) {
+        guard duration.isFinite, duration >= 0, duration <= 86400 else { return nil }
+        durationMS = Int((duration * 1000).rounded())
+        self.httpStatus = httpStatus.flatMap { (100...599).contains($0) ? $0 : nil }
+    }
+}
+
+final class LocalOnlyDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    private let metricsLock = NSLock()
+    private var latest: RouterRequestMetrics?
+    func record(_ sample: RouterRequestMetrics) {
+        metricsLock.lock()
+        latest = sample
+        metricsLock.unlock()
+    }
+    func metricsSnapshot() -> RouterRequestMetrics? {
+        metricsLock.lock()
+        defer { metricsLock.unlock() }
+        return latest
+    }
+    func urlSession(_ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
+        let status = (metrics.transactionMetrics.last?.response as? HTTPURLResponse)?.statusCode
+        if let sample = RouterRequestMetrics(duration: metrics.taskInterval.duration, httpStatus: status) {
+            record(sample)
+        }
+    }
+    // Never follow redirects; a router response must not forward authentication data elsewhere.
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+}
+
+actor RouterAPI {
+    typealias Fields = [String: String]
+    private let base: URL
+    private let session: URLSession
+    private let transportDelegate: LocalOnlyDelegate
+    private var generation = 0
+    private var authorization: (@Sendable () async -> Bool)?
+    private var authorizedAt:Date?
+    private var authorizedRadio = Fields()
+    private var authorizationRevision = 0
+    private static let radioKeys = ["network_type","net_select","net_select_mode","current_network_mode",
+                                    "lte_band_lock","nr5g_band_mask","nr5g_nsa_band_lock","nr5g_sa_band_lock"]
+    func authorize(reading:Date?,context:Fields,using check:@escaping @Sendable () async -> Bool) {
+        authorizationRevision += 1
+        authorizedAt = reading
+        authorizedRadio = context.filter { Self.radioKeys.contains($0.key) }
+        authorization = check
+    }
+    private var authenticated = false
+    private var stok = ""
+    private static let identityFields = "hardware_version,web_version,wa_inner_version,cr_version,software_version,model_name,product_name"
+    private var identity = Fields()
+    private var targetVerified:Bool { !identity.isEmpty }
+    private var actionInProgress = false
+    private static func identityValues(_ fields:Fields) -> Fields {
+        let allowed = Set(identityFields.components(separatedBy:","))
+        return fields.filter { allowed.contains($0.key) }
+            .mapValues { $0.trimmingCharacters(in:.whitespacesAndNewlines) }
+            .filter { !$0.value.isEmpty }
+    }
+    private var advancedCapabilities = RouterCapabilities()
+    #if os(macOS)
+    typealias Simulation = @Sendable (URLRequest) async throws -> (Data, URLResponse)
+    private var simulation: Simulation?
+    func simulate(using handler: @escaping Simulation) { simulation = handler }
+    #endif
+    static let statusFields = "lte_pci,wan_ipaddr,pm_sensor_mdm,pm_modem_5g,nr5g_pci,nr5g_action_channel,nr5g_action_band,Z5g_SINR,Z5g_rsrp,Z5g_rsrq,Z5g_RSRQ,Z5g_rssi,Z5g_RSSI,nr5g_action_bandwidth,wan_active_band,wan_active_channel,wan_lte_ca,lte_multi_ca_scell_info,network_type,lte_rsrq,lte_rssi,lte_rsrp,lte_snr,lte_ca_pcell_band,lte_ca_pcell_bandwidth,lte_ca_scell_band,lte_ca_scell_bandwidth,lte_ca_pcell_arfcn,lte_ca_scell_arfcn,ppp_status,loginfo,net_select,net_select_mode,current_network_mode,lte_band_lock,nr5g_band_mask,lte_ca_scell_present,lte_ca_scell_ca_activated,cell_id,nr5g_cell_id,Z5g_CELL_ID,ngbr_cell_info,lte_pci_lock,lte_earfcn_lock,nr5g_cell_lock,nr5g_nsa_band_lock,nr5g_sa_band_lock,lte_multi_ca_scell_sig_info,realtime_rx_thrpt,realtime_tx_thrpt,realtime_rx_bytes,realtime_tx_bytes,realtime_time,monthly_rx_bytes,monthly_tx_bytes,dns_mode,prefer_dns_manual,standby_dns_manual,ipv6_dns_mode,ipv6_prefer_dns_manual,ipv6_standby_dns_manual,network_provider_fullname,opms_wan_mode,ip_passthrough_enabled,nr5g_bandwidth"
+    init(address: String) throws {
+        base = try RouterProtocol.localURL(address: address)
+        let config = URLSessionConfiguration.ephemeral
+        config.allowsCellularAccess = false
+        config.timeoutIntervalForRequest = 6
+        config.timeoutIntervalForResource = 12
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.urlCache = nil
+        config.httpCookieStorage = nil
+        config.httpShouldSetCookies = false // manage only the router's stok in memory
+        let delegate = LocalOnlyDelegate()
+        transportDelegate = delegate
+        session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+    }
+    func metricsSnapshot() -> RouterRequestMetrics? { transportDelegate.metricsSnapshot() }
+    private func invalidateSession() {
+        generation += 1
+        authenticated = false
+        stok = ""
+        identity.removeAll()
+        authorizedAt = nil
+        authorizedRadio.removeAll()
+        authorizationRevision += 1
+        advancedCapabilities = RouterCapabilities()
+    }
+    // Both goform and JS resources can return an HTTP 200 logout envelope.
+    // MIME is not reliable on embedded web servers.
+    private func checkSession(_ http:HTTPURLResponse, object:[String:Any]?) throws {
+        let denied = (object?["loginfo"] as? String)?.trimmingCharacters(in:.whitespacesAndNewlines).lowercased() == "no"
+        if authenticated && ([401,403].contains(http.statusCode) || denied) {
+            invalidateSession()
+            throw RouterError.noSession
+        }
+    }
+    func hasSession() -> Bool { authenticated && !stok.isEmpty }
+    func disconnect() {
+        invalidateSession()
+        session.invalidateAndCancel()
+    }
+    private func request(write:Bool, values:Fields, loginViaGET:Bool = false, onDispatch:(() -> Void)? = nil) async throws -> Fields {
+        try Task.checkCancellation()
+        let original = generation
+        let revision = authorizationRevision
+        if write, let authorization {
+            let allowed = await authorization()
+            guard generation == original else { throw RouterError.noSession }
+            guard allowed, revision == authorizationRevision else {
+                if loginViaGET { throw CancellationError() }
+                throw RouterError.staleReading
+            }
+        }
+        guard generation == original else { throw RouterError.noSession }
+        if write && !loginViaGET && (!authenticated || !targetVerified || stok.isEmpty) { throw RouterError.noSession }
+        try Task.checkCancellation()
+        let endpoint = write ? "goform/goform_set_cmd_process" : "goform/goform_get_cmd_process"
+        let url = base.appendingPathComponent(endpoint)
+        var components = URLComponents(url: url, resolvingAgainstBaseURL: false)!
+        if !write || loginViaGET { components.percentEncodedQuery = RouterProtocol.form(values) }
+        var req = URLRequest(url: components.url!)
+        req.httpMethod = write && !loginViaGET ? "POST" : "GET"
+        req.setValue(base.absoluteString + "/", forHTTPHeaderField: "Referer")
+        req.setValue("XMLHttpRequest", forHTTPHeaderField: "X-Requested-With")
+        req.setValue("application/json, */*", forHTTPHeaderField: "Accept")
+        req.setValue("stok=" + stok, forHTTPHeaderField: "Cookie")
+        if write && !loginViaGET {
+            req.setValue(base.absoluteString, forHTTPHeaderField: "Origin")
+            req.setValue("application/x-www-form-urlencoded; charset=UTF-8", forHTTPHeaderField: "Content-Type")
+            req.httpBody = Data(RouterProtocol.form(values).utf8)
+        }
+        req.httpShouldHandleCookies = false
+        if write && !loginViaGET { try requireFreshAuthorization() }
+        let data: Data
+        let response: URLResponse
+        #if os(macOS)
+        guard let simulation else { throw RouterError.invalidResponse }
+        onDispatch?()
+        (data, response) = try await simulation(req)
+        #else
+        onDispatch?()
+        (data, response) = try await session.data(for: req)
+        #endif
+        try Task.checkCancellation()
+        guard generation == original else { throw RouterError.noSession }
+        guard let http = response as? HTTPURLResponse else { throw RouterError.invalidResponse }
+        let object = (try? JSONSerialization.jsonObject(with:data)) as? [String:Any]
+        try checkSession(http,object:object)
+        guard http.statusCode == 200, let object else { throw RouterError.invalidResponse }
+        let headers = http.allHeaderFields.reduce(into: [String:String]()) { result, pair in
+            result[String(describing: pair.key)] = String(describing: pair.value)
+        }
+        if let token = HTTPCookie.cookies(withResponseHeaderFields: headers, for: url).first(where: { $0.name == "stok" }) {
+            stok = token.value
+        }
+        return object.reduce(into: Fields()) { acc, pair in
+            if let s = pair.value as? String { acc[pair.key] = s }
+            else if let n = pair.value as? NSNumber { acc[pair.key] = n.stringValue }
+        }
+    }
+    private func read(_ cmd: String) async throws -> Fields {
+        try await request(write: false, values: ["isTest":"false","cmd":cmd,"multi_data":"1"])
+    }
+    func login(password: String) async throws {
+        invalidateSession()
+        let challenge = try await request(write: false, values: ["isTest":"false","cmd":"LD"])
+        guard let ld = challenge["LD"], !ld.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else { throw RouterError.noChallenge }
+        stok = ""
+        let response = try await request(write: true, values: ["isTest":"false","goformId":"LOGIN","password":RouterProtocol.loginHash(password: password, challenge: ld)], loginViaGET: true)
+        guard response["result"] == "0" || response["result"] == "success", !stok.isEmpty else { throw RouterError.loginRejected }
+        authenticated = true
+    }
+    func status() async throws -> Fields {
+        guard authenticated else { throw RouterError.noSession }
+        let fields = try await read(Self.statusFields)
+        guard !stok.isEmpty else {
+            throw RouterError.noSession
+        }
+        // A short or blank telemetry reply alone is not an authentication failure.
+        let signals = ["network_type","lte_rsrp","nr5g_action_band","wan_active_band","wan_active_channel","ppp_status"]
+        guard signals.contains(where:{ !(fields[$0] ?? "").trimmingCharacters(in:.whitespacesAndNewlines).isEmpty })
+        else { throw RouterError.invalidResponse }
+        return fields
+    }
+    func administration() async throws -> Fields {
+        guard authenticated else { throw RouterError.noSession }
+        guard targetVerified else { throw RouterError.incompatibleDevice }
+        let allowed = Set(RouterAdministration.keys)
+        let values = try await read((RouterAdministration.keys + ["loginfo"]).joined(separator:","))
+        return values.filter { allowed.contains($0.key) }
+    }
+    func info() async throws -> Fields {
+        guard authenticated else { throw RouterError.noSession }
+        let values = try await read(Self.identityFields)
+        let verified = Self.identityValues(values)
+        if targetVerified && verified != identity {
+            // Never silently bind an existing authorization to another router.
+            invalidateSession()
+            throw RouterError.incompatibleDevice
+        } else if RouterProtocol.isTarget(verified) {
+            identity = verified
+        }
+        return values
+    }
+    private func requireFreshAuthorization() throws {
+        guard authorization != nil, let authorizedAt, (0...10).contains(Date().timeIntervalSince(authorizedAt)) else {
+            throw RouterError.staleReading
+        }
+    }
+    // An accepted POST allows only its requested LTE value in addition to
+    // the pre-change value. It is not a readback or a new authorization.
+    struct LTEAcceptance:Sendable {
+        fileprivate let router:ObjectIdentifier
+        fileprivate let revision:Int
+        fileprivate let mask:UInt64
+    }
+    private static func maskValue(_ raw:String) -> UInt64? {
+        var digits = raw.trimmingCharacters(in:.whitespacesAndNewlines).lowercased()
+        if digits.hasPrefix("0x") { digits.removeFirst(2) }
+        guard !digits.isEmpty, digits.allSatisfy({ $0.isASCII && $0.isHexDigit }) else { return nil }
+        return UInt64(digits,radix:16)
+    }
+    private func validateRadio(_ keys:Fields, nr:Bool, after accepted:LTEAcceptance?) throws {
+        if let accepted {
+            guard nr, accepted.router == ObjectIdentifier(self), accepted.revision == authorizationRevision else {
+                throw RouterError.staleReading
+            }
+        }
+        // A missing optional key does not erase the authorized reading. An
+        // explicitly changed field cannot be supplied from that older reading.
+        var radio = authorizedRadio
+        for key in Self.radioKeys {
+            guard let raw = keys[key] else { continue }
+            let before = (authorizedRadio[key] ?? "").trimmingCharacters(in:.whitespacesAndNewlines)
+            let now = raw.trimmingCharacters(in:.whitespacesAndNewlines)
+            if key == "lte_band_lock", !now.isEmpty || !before.isEmpty {
+                guard let value = Self.maskValue(now),
+                      value == Self.maskValue(before) || value == accepted?.mask else { throw RouterError.staleReading }
+            } else if now != before { throw RouterError.staleReading }
+            radio[key] = now
+        }
+        if nr && NRMaskReading(RadioSnapshot(fields:radio)).conflictDetected { throw RouterError.staleReading }
+    }
+    private func sendAction(_ args:Fields,after accepted:LTEAcceptance? = nil,observedNR:NRLockTarget? = nil,onDispatch:(() -> Void)? = nil) async throws -> Fields {
+        guard authenticated else { throw RouterError.noSession }
+        guard targetVerified else { throw RouterError.incompatibleDevice }
+        try requireFreshAuthorization()
+        guard !actionInProgress else { throw RouterError.invalidConfiguration }
+        actionInProgress = true
+        defer { actionInProgress = false }
+        let original = generation, expected = identity, revision = authorizationRevision
+        // Repeat for every action, including APN activation and the second RAT.
+        // No account, subscriber, address or serial fields enter the identity.
+        let current = Self.identityValues(try await read(Self.identityFields + ",loginfo"))
+        guard current == expected, RouterProtocol.isTarget(current) else {
+            invalidateSession()
+            throw RouterError.incompatibleDevice
+        }
+        var observedFields = Fields()
+        var requested = Self.radioKeys
+        if let observedNR {
+            // Recheck the serving cell after identity verification. Manual locks
+            // do not depend on which cell is serving the router.
+            observedFields = try await status()
+            guard NRLockTarget(observedFields) == observedNR else { throw RouterError.changedNRCell }
+            requested += ["nr5g_pci","nr5g_action_channel","nr5g_action_band","nr5g_cell_id","Z5g_CELL_ID","Z5g_rsrp"]
+        }
+        let keys = try await read("wa_inner_version,cr_version,RD,loginfo,model_name,product_name,software_version,web_version," + requested.joined(separator:","))
+        try Task.checkCancellation()
+        guard generation == original, authenticated, !stok.isEmpty, identity == expected else { throw RouterError.noSession }
+        guard let inner = keys["wa_inner_version"], let cr = keys["cr_version"], let rd = keys["RD"], [inner,cr,rd].allSatisfy({ !$0.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty }) else { throw RouterError.noSession }
+        let evidence = Self.identityValues(keys)
+        let same = evidence.allSatisfy { key,value in expected[key].map { $0 == value } ?? true }
+        guard same, RouterProtocol.isTarget(expected.merging(evidence) { _,new in new }) else {
+            invalidateSession()
+            throw RouterError.incompatibleDevice
+        }
+        guard revision == authorizationRevision else { throw CancellationError() }
+        try requireFreshAuthorization()
+        if let observedNR {
+            let latest = observedFields.merging(keys) { _,new in new }
+            guard NRLockTarget(latest) == observedNR else { throw RouterError.changedNRCell }
+        }
+        try validateRadio(keys,nr:args["goformId"] == "WAN_PERFORM_NR5G_BAND_LOCK",after:accepted)
+        var body = args
+        body["isTest"] = "false"
+        body["AD"] = RouterProtocol.actionToken(inner: inner, firmware: cr, rd: rd)
+        return try await request(write:true,values:body,onDispatch:onDispatch)
+    }
+    private func action(_ args:Fields,after accepted:LTEAcceptance? = nil) async throws {
+        let answer = try await sendAction(args,after:accepted)
+        guard answer["result"] == "success" else { throw RouterError.rejected("رفض أو رد غير معروف") }
+    }
+    func requireReadbackCapabilities() throws -> RouterCapabilities {
+        guard authenticated && targetVerified else { throw RouterError.noSession }
+        return advancedCapabilities
+    }
+    func requireBands(lte:Bool,nr:Bool) async throws {
+        guard authenticated else { throw RouterError.noSession }
+        guard targetVerified else { throw RouterError.incompatibleDevice }
+        func supported(_ result:RouterCapabilities) -> Bool {
+            (!lte || result.lteBands) && (!nr || result.nrBands)
+        }
+        if supported(advancedCapabilities) { return }
+        if !advancedCapabilities.inspected { _ = try await discoverCapabilities(includeRestart:false) }
+        guard supported(advancedCapabilities) else {
+            throw advancedCapabilities.inspected ? RouterError.unsupported : RouterError.capabilityReadFailed
+        }
+    }
+    @discardableResult
+    func setLTE(_ bands:Set<Int>, auto:Bool) async throws -> LTEAcceptance {
+        let revision = authorizationRevision
+        try await requireBands(lte:true,nr:false)
+        let mask = try RouterProtocol.lteMask(bands,auto:auto)
+        guard revision == authorizationRevision, let value = Self.maskValue(mask) else { throw RouterError.staleReading }
+        try await action(["goformId":"BAND_SELECT","is_gw_band":"0","gw_band_mask":"0","is_lte_band":"1","lte_band_mask":mask])
+        return LTEAcceptance(router:ObjectIdentifier(self),revision:revision,mask:value)
+    }
+    func setNR(_ bands:Set<Int>, auto:Bool, after accepted:LTEAcceptance? = nil) async throws {
+        let revision = authorizationRevision
+        try await requireBands(lte:false,nr:true)
+        guard revision == authorizationRevision else { throw RouterError.staleReading }
+        let mask = try RouterProtocol.nrMask(bands,auto:auto)
+        try await action(["goformId":"WAN_PERFORM_NR5G_BAND_LOCK","nr5g_band_mask":mask],after:accepted)
+    }
+    private func readFirmwareText(_ path: String) async throws -> String? {
+        try Task.checkCancellation()
+        guard authenticated, targetVerified, !stok.isEmpty else { throw RouterError.noSession }
+        let original = generation
+        let url = base.appendingPathComponent(path)
+        var req = URLRequest(url:url,cachePolicy:.reloadIgnoringLocalCacheData)
+        req.setValue(base.absoluteString + "/",forHTTPHeaderField:"Referer")
+        req.setValue("stok=" + stok,forHTTPHeaderField:"Cookie")
+        req.httpShouldHandleCookies = false
+        let data: Data
+        let response: URLResponse
+        #if os(macOS)
+        guard let simulation else { throw RouterError.invalidResponse }
+        (data,response) = try await simulation(req)
+        #else
+        (data,response) = try await session.data(for:req)
+        #endif
+        try Task.checkCancellation()
+        guard generation == original else { throw RouterError.noSession }
+        guard let http = response as? HTTPURLResponse else { throw RouterError.invalidResponse }
+        let envelope = (try? JSONSerialization.jsonObject(with:data)) as? [String:Any]
+        try checkSession(http,object:envelope)
+        if let envelope, !envelope.isEmpty { throw ServiceRead.wrongContent }
+        if [404,410].contains(http.statusCode) { return nil }
+        guard http.statusCode == 200 else { throw ServiceRead.http(http.statusCode) }
+        guard data.count <= 4_000_000 else { throw ServiceRead.oversized }
+        guard let text = String(data:data,encoding:.utf8) else { throw ServiceRead.encoding }
+        let clean = text.trimmingCharacters(in:CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn:"\u{FEFF}")))
+        guard !clean.hasPrefix("<"), !["text/html","application/xhtml+xml","application/json"].contains(http.mimeType?.lowercased() ?? ""),
+              !data.contains(0) else { throw ServiceRead.wrongContent }
+        return clean.isEmpty ? nil : clean
+    }
+
+    func discoverCapabilities(includeRestart:Bool = true) async throws -> RouterCapabilities {
+        guard authenticated else { throw RouterError.noSession }
+        guard targetVerified else { throw RouterError.incompatibleDevice }
+        let original = generation
+        advancedCapabilities = RouterCapabilities()
+        var complete = true
+        var serviceFailure:ServiceRead?
+        func load(_ name:String) async throws -> String? {
+            do {
+                return try await readFirmwareText(name)
+            } catch RouterError.noSession { throw RouterError.noSession }
+            catch is CancellationError { throw CancellationError() }
+            catch {
+                if name == "js/service.js" { serviceFailure = (error as? ServiceRead) ?? .unavailable }
+                complete = false
+                return nil
+            }
+        }
+
+        let service = try await load("js/service.js")
+        let mainConfig = try await load("js/config/config.js") ?? ""
+        var config = mainConfig, localConfig:String?
+        switch RouterCapabilities.deviceConfig(in:mainConfig) {
+        case .absent: break
+        case .invalid: config = ""; complete = false
+        case .path(let path):
+            if let local = try await load(path) { localConfig = local }
+            else { config = ""; complete = false }
+        }
+        let primary = RouterCapabilities.from(service:service ?? "",config:config,localConfig:localConfig)
+        var modules = [String]()
+        if !primary.lteBands || !primary.nrBands || (includeRestart && !primary.reboot) {
+            // Firmware layouts vary. Read its known entry bundles and explicitly
+            // referenced local JS assets only. Do not run JavaScript or probe writes.
+            var pending = ["js/main.js","js/home.js","js/app.js"]
+            pending += RouterCapabilities.modules(in:(service ?? "") + "\n" + config + "\n" + (localConfig ?? ""))
+            var seen:Set<String> = ["js/service.js","js/config/config.js"]
+            while !pending.isEmpty && seen.count < 10 {
+                let path = pending.removeFirst()
+                guard seen.insert(path).inserted else { continue }
+                if let asset = try await load(path) {
+                    modules.append(asset)
+                    pending += RouterCapabilities.modules(in:asset).filter { !seen.contains($0) }
+                }
+            }
+            if pending.contains(where:{ !seen.contains($0) }) { complete = false }
+        }
+        try Task.checkCancellation()
+        guard generation == original, authenticated, targetVerified else { throw RouterError.noSession }
+        var result = modules.isEmpty ? primary : RouterCapabilities.from(service:service ?? "",config:config,modules:modules,localConfig:localConfig)
+        result.inspected = result.inspected && complete && service != nil
+        result.rebootInModule = result.reboot && !primary.reboot
+        if let serviceFailure { result.serviceRead = serviceFailure }
+        advancedCapabilities = result
+        return result
+    }
+    func setNetworkMode(_ mode: NetworkMode) async throws {
+        guard advancedCapabilities.modes.contains(mode) else { throw RouterError.unsupported }
+        try await action(["goformId":"SET_BEARER_PREFERENCE","BearerPreference":mode.rawValue])
+    }
+    func setLTECell(pci:Int, channel:Int, clear:Bool) async throws {
+        guard advancedCapabilities.lteCell else { throw RouterError.unsupported }
+        guard clear || ((0...503).contains(pci) && (0...262143).contains(channel) && (pci != 0 || channel != 0)) else { throw RouterError.invalidConfiguration }
+        try await action(["goformId":"LTE_LOCK_CELL_SET","lte_pci_lock":clear ? "0" : String(pci),"lte_earfcn_lock":clear ? "0" : String(channel)])
+    }
+    func setNRCell(pci:Int, channel:Int, band:Int, scs:Int, clear:Bool, observed:NRLockTarget? = nil) async throws {
+        guard advancedCapabilities.nrCell else { throw RouterError.unsupported }
+        guard clear || ((0...1007).contains(pci) && (1...3279165).contains(channel) && RouterProtocol.nrBands.contains(band) && [15,30,60,120,240].contains(scs)) else { throw RouterError.invalidConfiguration }
+        let value = clear ? "0,0,0,0" : [pci,channel,band,scs].map { String($0) }.joined(separator:",")
+        if let observed {
+            guard !clear, observed.matches(pci:pci,channel:channel,band:band) else { throw RouterError.changedNRCell }
+        }
+        let reply = try await sendAction(["goformId":"NR5G_LOCK_CELL_SET","nr5g_cell_lock":value],observedNR:observed)
+        guard reply["result"] == "success" else { throw RouterError.rejected("رفض أو رد غير معروف") }
+    }
+    func setDNS(_ dns: DNSChoice, shouldContinue: @Sendable () async -> Bool) async throws {
+        guard advancedCapabilities.dns, authenticated, targetVerified else { throw RouterError.unsupported }
+        let profile = try await read(APNChange.fields)
+        guard let change = APNChange(fields:profile,dns:dns) else { throw RouterError.invalidConfiguration }
+        guard await shouldContinue() else { throw CancellationError() }
+        try await action(change.save)
+        guard await shouldContinue() else { throw RouterError.rejected("حُفظ الملف؛ لم يُطلب تفعيله لأن الاتصال أو حالة التطبيق تغيرت.") }
+        do { try await action(change.activate) }
+        catch { throw RouterError.rejected("قُبل حفظ الملف، ولم يتأكد تفعيله. راجع إعدادات APN قبل المحاولة.") }
+    }
+    func connectWAN(_ connect:Bool) async throws {
+        guard advancedCapabilities.wan else { throw RouterError.unsupported }
+        try await action(["goformId":"CONNECT_NETWORK","wan_call_action":connect ? "connect" : "disconnect"])
+    }
+    func setBridge(_ enabled: Bool) async throws {
+        guard advancedCapabilities.bridge else { throw RouterError.unsupported }
+        try await action(["goformId":"OPERATION_MODE","opMode":enabled ? "LTE_BRIDGE" : "PPP","ethernet_port_specified":"1"])
+    }
+    func reboot() async throws {
+        var dispatched = false
+        do {
+            guard advancedCapabilities.reboot else { throw RouterError.unsupported }
+            let reply = try await sendAction(["goformId":"REBOOT_DEVICE"]) { dispatched = true }
+            switch reply["result"] {
+            case "success": return
+            case "failure", "0": throw RouterError.rejected("رفض الراوتر إعادة التشغيل")
+            default: throw RouterError.invalidResponse
+            }
+        } catch {
+            throw RestartDispatchFailure(dispatched:dispatched,cause:error)
+        }
+    }
+
+}

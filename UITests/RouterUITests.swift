@@ -1,0 +1,425 @@
+import XCTest
+
+final class RouterUITests: XCTestCase {
+    override func setUpWithError() throws {
+        continueAfterFailure = false
+    }
+
+    private func launch(_ arguments:[String] = []) -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments = ["-AppleLanguages","(ar)","-AppleLocale","ar_SA"] + arguments
+        app.launch()
+        return app
+    }
+
+    private func retainScreenshot(_ name:String, in app:XCUIApplication) {
+        let image = XCTAttachment(screenshot:app.screenshot())
+        image.name = name
+        image.lifetime = .keepAlways
+        add(image)
+    }
+
+    private func openBands(_ app:XCUIApplication) {
+        let tab = app.tabBars.buttons["الترددات"]
+        XCTAssertTrue(tab.waitForExistence(timeout:8))
+        tab.tap()
+    }
+
+    private func useProfessional(_ app:XCUIApplication) {
+        let menu = app.buttons["home-display"]
+        XCTAssertTrue(menu.waitForExistence(timeout:7))
+        menu.tap()
+        app.buttons["عرض محترف"].tap()
+    }
+
+    func testDashboardWidePresentationAndAccessibilityAudit() throws {
+        let app = launch(["-offline-radio","-dashboard-fixture","-wide-fixture"])
+        XCTAssertTrue(app.staticTexts["home-status"].waitForExistence(timeout:8))
+        app.buttons["home-display"].tap()
+        app.buttons["عرض مبسّط"].tap()
+        XCTAssertTrue(app.staticTexts["معاينة محلية · بيانات تجريبية"].exists)
+        XCTAssertFalse(app.staticTexts["home-delay-unavailable"].exists)
+        XCTAssertTrue(app.tabBars.buttons["الخلايا"].exists)
+        XCTAssertTrue(app.tabBars.buttons["الإعدادات"].exists)
+        XCTAssertGreaterThanOrEqual(app.navigationBars.firstMatch.frame.width,426)
+        retainScreenshot("home-430pt-arabic-offline",in:app)
+        if #available(iOS 17.0, *) {
+            try app.performAccessibilityAudit(for:[.sufficientElementDescription])
+        }
+        useProfessional(app)
+        XCTAssertTrue(app.staticTexts["signal-4G"].waitForExistence(timeout:6))
+        app.buttons["home-display"].tap()
+        app.buttons["عرض مبسّط"].tap()
+    }
+
+    func testLiveAntennaPresentationWithOfflineSamples() {
+        let app = launch(["-offline-radio","-dashboard-fixture","-wide-fixture"])
+        let aim = app.buttons["home-aim"]
+        XCTAssertTrue(aim.waitForExistence(timeout:10))
+        aim.tap()
+        XCTAssertTrue(app.staticTexts["aim-header-4G"].waitForExistence(timeout:6))
+        XCTAssertTrue(app.descendants(matching:.any)["aim-plot-4G-RSRP"].firstMatch.exists)
+        retainScreenshot("rtl-antenna-430pt-carriers",in:app)
+    }
+
+    func testBandGenerationSelectionWithoutRouter() {
+        let app = launch()
+        openBands(app)
+        let lte = app.buttons["band-generation-4G"]
+        let nr = app.buttons["band-generation-5G"]
+        XCTAssertTrue(lte.waitForExistence(timeout: 10))
+        XCTAssertTrue(lte.isSelected)
+        XCTAssertTrue(nr.exists)
+        nr.tap()
+        XCTAssertTrue(nr.isSelected)
+        XCTAssertFalse(lte.isSelected)
+        lte.tap()
+        XCTAssertTrue(lte.isSelected)
+    }
+
+    func testWideBandsShowTheAppliedMaskSeparatelyFromDraft() {
+        let app = launch(["-offline-radio","-wide-fixture","-band-fixture"])
+        openBands(app)
+        let cards = ["B3","B1","B40","B8"].map { app.buttons["band-" + $0] }
+        XCTAssertTrue(cards[0].waitForExistence(timeout:8))
+        for index in 0..<(cards.count-1) {
+            XCTAssertTrue(cards[index].isHittable)
+            XCTAssertGreaterThanOrEqual(cards[index].frame.height,44)
+            assertRTLRow(right:cards[index].frame,left:cards[index+1].frame)
+        }
+        XCTAssertTrue(cards[1].label.contains("مطبّق"))
+        XCTAssertTrue(cards[1].label.contains("ثانوي"))
+        XCTAssertFalse(cards[1].isSelected)
+        retainScreenshot("rtl-bands-430pt-applied",in:app)
+        app.buttons["تحرير القناع"].tap()
+        XCTAssertTrue(cards[0].isSelected && cards[1].isSelected)
+        cards[1].tap()
+        XCTAssertTrue(cards[0].isSelected)
+        XCTAssertFalse(cards[1].isSelected)
+        XCTAssertTrue(cards[1].label.contains("مطبّق"))
+        let comparison = app.staticTexts["draft-comparison"]
+        XCTAssertTrue(comparison.label.contains("مختلفة"))
+        XCTAssertEqual(app.staticTexts["draft-bands"].label,"B3")
+        cards[1].tap()
+        XCTAssertTrue(comparison.label.contains("يطابق"))
+        cards[0].tap()
+        XCTAssertTrue(cards[1].isSelected && !cards[0].isSelected)
+        XCTAssertEqual(app.staticTexts["draft-bands"].label,"B1")
+        XCTAssertTrue(cards[0].label.contains("أساسي") && cards[1].label.contains("ثانوي"))
+        XCTAssertTrue(cards[0].label.contains("مطبّق") && cards[1].label.contains("مطبّق"))
+    }
+
+    func testArabicRTLAndAccessibilitySizeBandGrid() {
+        let app = launch(["-offline-radio","-ui-toolkit-large-type"])
+        openBands(app)
+
+        let lte = app.buttons["band-generation-4G"]
+        let nr = app.buttons["band-generation-5G"]
+        XCTAssertTrue(lte.waitForExistence(timeout:10))
+        XCTAssertTrue(nr.isHittable)
+        XCTAssertTrue(lte.isSelected)
+        XCTAssertGreaterThan(lte.frame.midX,nr.frame.midX)
+        XCTAssertTrue(app.tabBars.buttons["الترددات"].isSelected)
+
+        let first = app.buttons["band-B3"]
+        let second = app.buttons["band-B1"]
+        let third = app.buttons["band-B40"]
+        let fourth = app.buttons["band-B8"]
+        let actionBar = app.descendants(matching:.any)["band-action-bar"].firstMatch
+        XCTAssertTrue(actionBar.exists)
+        let scroll = app.scrollViews.firstMatch
+        func fullyVisible(_ card:XCUIElement) -> Bool {
+            card.exists && card.isHittable && card.frame.minY >= scroll.frame.minY &&
+                card.frame.maxY <= actionBar.frame.minY + 1
+        }
+        let auto = app.buttons["band-auto"]
+        let presets = app.buttons["band-presets"]
+        func scrollShortDistance() {
+            let start = scroll.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.59))
+            start.press(forDuration:0.05,thenDragTo:scroll.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.44)))
+        }
+        for _ in 0..<9 {
+            if fullyVisible(auto) && fullyVisible(presets) { break }
+            scrollShortDistance()
+        }
+        XCTAssertTrue(fullyVisible(auto) && fullyVisible(presets))
+        XCTAssertGreaterThan(presets.frame.minY,auto.frame.maxY)
+        XCTAssertLessThan(auto.frame.height,90)
+        XCTAssertLessThan(presets.frame.height,90)
+
+        let cards = [first,second,third,fourth]
+        for _ in 0..<9 {
+            if cards.allSatisfy(fullyVisible) { break }
+            scrollShortDistance()
+        }
+        XCTAssertTrue(cards.allSatisfy(fullyVisible))
+        let topRight = first.frame
+        let topLeft = second.frame
+        let bottomRight = third.frame
+        let bottomLeft = fourth.frame
+        assertRTLRow(right:topRight,left:topLeft)
+        assertRTLRow(right:bottomRight,left:bottomLeft)
+        XCTAssertGreaterThanOrEqual(min(bottomRight.minY,bottomLeft.minY),max(topRight.maxY,topLeft.maxY))
+        XCTAssertEqual(topRight.midX,bottomRight.midX,accuracy:2)
+        XCTAssertEqual(topLeft.midX,bottomLeft.midX,accuracy:2)
+        XCTAssertGreaterThanOrEqual(topRight.height,44)
+        XCTAssertTrue(first.label.contains("B3"))
+        XCTAssertTrue(first.label.contains("نشط"))
+        first.tap()
+        XCTAssertTrue(first.isSelected)
+        XCTAssertFalse(app.buttons["apply-draft"].isEnabled)
+        XCTAssertFalse(app.alerts.firstMatch.exists)
+    }
+
+    func testCompactBandSnapshotsAtFixedScrollPositions() {
+        for (argument,target,name) in [
+            ("-bands-capture-shortcuts","band-auto","rtl-band-shortcuts-320pt-accessibility2"),
+            ("-bands-capture-grid","band-B3","rtl-band-grid-320pt-accessibility2")
+        ] {
+            let app = launch(["-offline-radio","-ui-toolkit-large-type",argument])
+            openBands(app)
+            let start = app.buttons[target]
+            XCTAssertTrue(start.waitForExistence(timeout:8))
+            let scroll = app.scrollViews.firstMatch
+            let actionBar = app.descendants(matching:.any)["band-action-bar"].firstMatch
+            XCTAssertTrue(start.isHittable)
+            let visibleTop = max(scroll.frame.minY,app.navigationBars.firstMatch.frame.maxY)
+            XCTAssertGreaterThanOrEqual(start.frame.minY,visibleTop - 2)
+            XCTAssertLessThanOrEqual(start.frame.minY,visibleTop + 26)
+            XCTAssertLessThanOrEqual(start.frame.maxY,actionBar.frame.minY)
+            retainScreenshot(name,in:app)
+            app.terminate()
+        }
+    }
+
+    private func assertRTLRow(right:CGRect,left:CGRect,file:StaticString = #filePath,line:UInt = #line) {
+        // Active carriers show an extra badge. Compare the occupied spans instead of their top edges.
+        XCTAssertGreaterThanOrEqual(right.minX,left.maxX,file:file,line:line)
+        XCTAssertLessThan(max(right.minY,left.minY),min(right.maxY,left.maxY),file:file,line:line)
+    }
+
+    func testAimingAndDraftAreOfflineSafe() {
+        let app = launch()
+        let aim = app.buttons["home-aim"]
+        XCTAssertTrue(aim.waitForExistence(timeout:10))
+        aim.tap()
+        XCTAssertTrue(app.staticTexts["aim-empty"].waitForExistence(timeout:5))
+        app.navigationBars.buttons.element(boundBy:0).tap()
+        openBands(app)
+        let select = app.buttons["select-all"]
+        XCTAssertTrue(select.waitForExistence(timeout:5))
+        select.tap()
+        XCTAssertFalse(app.buttons["apply-draft"].isEnabled)
+        XCTAssertFalse(app.alerts.firstMatch.exists)
+    }
+
+    func testPartialReadingsOnSimulator() {
+        let app = launch(["-offline-radio"])
+        XCTAssertTrue(app.buttons["home-aim"].waitForExistence(timeout:10))
+        app.buttons["home-aim"].tap()
+        XCTAssertTrue(app.staticTexts["aim-header-4G"].waitForExistence(timeout:5))
+        XCTAssertTrue(app.staticTexts["aim-missing-RSSI"].exists)
+        XCTAssertLessThanOrEqual(app.navigationBars.firstMatch.frame.width,321)
+        XCTAssertTrue(app.staticTexts["aim-header-4G"].isHittable)
+        retainScreenshot("rtl-antenna-320pt-partial-reading",in:app)
+        XCTAssertFalse(app.alerts.firstMatch.exists)
+    }
+
+    func testConflictingNRQualityAndLTEOnlyHistory() {
+        for scenario in ["-conflict","-lte-plus"] {
+            let app = launch(["-offline-radio",scenario])
+            XCTAssertTrue(app.buttons["home-aim"].waitForExistence(timeout:10))
+            app.buttons["home-aim"].tap()
+            XCTAssertTrue(app.staticTexts["aim-header-4G"].waitForExistence(timeout:5))
+            app.swipeUp()
+            let nr = app.staticTexts["aim-header-5G"]
+            XCTAssertEqual(nr.exists,scenario == "-conflict")
+            if scenario == "-conflict" { XCTAssertTrue(app.staticTexts["aim-nr-missing-RSRQ"].exists) }
+            app.terminate()
+            let signalApp = launch(["-offline-radio",scenario])
+            useProfessional(signalApp)
+            XCTAssertTrue(signalApp.staticTexts["signal-4G"].waitForExistence(timeout:5))
+            signalApp.swipeUp()
+            XCTAssertEqual(signalApp.staticTexts["signal-5G"].exists,scenario == "-conflict")
+            if scenario == "-conflict" { XCTAssertTrue(signalApp.staticTexts["signal-5G-RSRQ-missing"].exists) }
+            signalApp.terminate()
+        }
+    }
+
+    func testDualCardShowsOnlyLTEInLTEPlus() {
+        assertDualCard(scenario:"-lte-plus",lte:"B3",nr:"—")
+    }
+
+    func testDualCardShowsOnlyNRInStandalone() {
+        assertDualCard(scenario:"-sa-with-stale-lte",lte:"—",nr:"n78")
+    }
+
+    func testDualCardKeepsBothBandsInENDC() {
+        assertDualCard(scenario:"-conflict",lte:"B3",nr:"n78")
+    }
+
+    private func assertDualCard(scenario:String,lte:String,nr:String) {
+        let app = launch(["-offline-radio","-wide-fixture",scenario])
+        useProfessional(app)
+        let lteBand = app.staticTexts["dual-lte-band"]
+        let nrBand = app.staticTexts["dual-nr-band"]
+        XCTAssertTrue(lteBand.waitForExistence(timeout:5))
+        XCTAssertTrue(nrBand.exists)
+        XCTAssertEqual(lteBand.label,lte)
+        XCTAssertEqual(nrBand.label,nr)
+    }
+
+    func testRouterManagementReturnsToDevicesFromSettings() {
+        let app = launch()
+        let settings = app.tabBars.buttons["الإعدادات"]
+        XCTAssertTrue(settings.waitForExistence(timeout:8))
+        settings.tap()
+        let management = app.buttons["router-management"]
+        XCTAssertTrue(management.waitForExistence(timeout:5))
+        management.tap()
+
+        let devices = app.buttons["advanced-connect"]
+        XCTAssertTrue(devices.waitForExistence(timeout:5))
+        devices.tap()
+        XCTAssertTrue(app.navigationBars["الإعدادات"].waitForExistence(timeout:5))
+        XCTAssertTrue(app.buttons["إضافة راوتر"].isHittable)
+        XCTAssertFalse(devices.exists)
+    }
+
+    func testConnectedRouterManagementStillOpensControls() {
+        let app = launch(["-offline-radio","-wide-fixture"])
+        let settings = app.tabBars.buttons["الإعدادات"]
+        XCTAssertTrue(settings.waitForExistence(timeout:8))
+        settings.tap()
+        let management = app.buttons["router-management"]
+        XCTAssertTrue(management.waitForExistence(timeout:5))
+        management.tap()
+        XCTAssertTrue(app.navigationBars["التحكم المتقدم"].waitForExistence(timeout:5))
+        XCTAssertTrue(app.staticTexts["استخدام الإنترنت اللحظي"].exists)
+        XCTAssertFalse(app.buttons["advanced-connect"].exists)
+        XCTAssertTrue(app.buttons["open-local-router-page"].exists || app.links["open-local-router-page"].exists)
+        XCTAssertTrue(app.buttons["read-administration"].exists)
+        retainScreenshot("rtl-admin-430pt-settings",in:app)
+    }
+
+    func testNRPrefillWarnsAfterCellSwitch() {
+        let app = launch(["-offline-radio","-wide-fixture","-nr-lock-fixture"])
+        let settings = app.tabBars.buttons["الإعدادات"]
+        XCTAssertTrue(settings.waitForExistence(timeout:8))
+        settings.tap()
+        let management = app.buttons["router-management"]
+        XCTAssertTrue(management.waitForExistence(timeout:5))
+        management.tap()
+        func show(_ button:XCUIElement) {
+            for _ in 0..<14 {
+                if button.isHittable { break }
+                app.swipeUp()
+            }
+            XCTAssertTrue(button.isHittable)
+        }
+        let fill = app.buttons["nr-lock-prefill"]
+        show(fill)
+        fill.tap()
+        let channel = app.textFields["nr-lock-channel"]
+        XCTAssertTrue(app.staticTexts["nr-lock-current"].waitForExistence(timeout:4))
+        XCTAssertEqual(channel.value as? String,"640000")
+        XCTAssertFalse(channel.isEnabled)
+        let change = app.buttons["nr-lock-switch-fixture"]
+        show(change)
+        change.tap()
+        XCTAssertTrue(app.descendants(matching:.any)["nr-lock-changed"].waitForExistence(timeout:4))
+        XCTAssertFalse(app.buttons["nr-lock-apply"].isEnabled)
+        XCTAssertEqual(channel.value as? String,"640000")
+        let manual = app.buttons["nr-lock-manual"]
+        for _ in 0..<5 where !manual.isHittable { app.swipeDown() }
+        XCTAssertTrue(manual.isHittable)
+        manual.tap()
+        XCTAssertTrue(channel.isEnabled)
+        XCTAssertNotEqual(channel.value as? String,"640000")
+    }
+
+    func testAdvancedDiagnosticsReturnsToSettingsWhenDisconnected() {
+        let app = launch()
+        let diagnostics = app.tabBars.buttons["التشخيص"]
+        XCTAssertTrue(diagnostics.waitForExistence(timeout:8))
+        diagnostics.tap()
+        let advanced = app.buttons["السجل والتشخيص المتقدم"]
+        for _ in 0..<8 {
+            if advanced.isHittable { break }
+            app.swipeUp()
+        }
+        XCTAssertTrue(advanced.isHittable)
+        advanced.tap()
+        XCTAssertTrue(app.navigationBars["التحكم المتقدم"].waitForExistence(timeout:5))
+        app.buttons["advanced-connect"].tap()
+        XCTAssertTrue(app.navigationBars["الإعدادات"].waitForExistence(timeout:5))
+        XCTAssertTrue(app.buttons["router-management"].isHittable)
+    }
+
+    func testCellsSeparatesNeighborReadingFromServingAndServingHistory() {
+        let app = launch(["-offline-radio","-wide-fixture","-neighbor-fixture"])
+        let cells = app.tabBars.buttons["الخلايا"]
+        XCTAssertTrue(cells.waitForExistence(timeout:8))
+        cells.tap()
+        app.buttons["المجاورة"].tap()
+        XCTAssertTrue(app.buttons["read-neighbors"].waitForExistence(timeout:5))
+        retainScreenshot("rtl-cells-430pt-neighbors",in:app)
+        XCTAssertTrue(app.staticTexts["cell-row-500-160"].exists)
+        XCTAssertFalse(app.staticTexts["cell-row-1300-30"].exists)
+        app.buttons["السجل"].tap()
+        XCTAssertFalse(app.staticTexts["cell-row-500-160"].exists)
+        app.buttons["الجوار المبلّغ عنه"].tap()
+        XCTAssertTrue(app.staticTexts["cell-row-500-160"].exists)
+    }
+
+    func testNeighborScanShowsSeparateReadingsAfterTapping() {
+        let app = launch(["-offline-radio","-wide-fixture","-neighbor-scan-fixture"])
+        let cells = app.tabBars.buttons["الخلايا"]
+        XCTAssertTrue(cells.waitForExistence(timeout:8))
+        cells.tap()
+        app.buttons["المجاورة"].tap()
+        let first = app.staticTexts["cell-row-500-160"]
+        let second = app.staticTexts["cell-row-38650-320"]
+        XCTAssertFalse(first.exists)
+        XCTAssertFalse(second.exists)
+        app.buttons["read-neighbors"].tap()
+        XCTAssertTrue(first.waitForExistence(timeout:8))
+        XCTAssertTrue(second.waitForExistence(timeout:8))
+        XCTAssertTrue(first.exists)
+        XCTAssertTrue(app.staticTexts["neighbor-scan-results"].exists)
+        XCTAssertFalse(app.staticTexts["cell-row-1300-30"].exists)
+    }
+
+    func testLTEWithoutBandShowsMeasuredSignal() {
+        let app = launch(["-offline-radio","-missing-lte-band"])
+        useProfessional(app)
+        XCTAssertTrue(app.staticTexts["signal-4G"].waitForExistence(timeout:5))
+        XCTAssertTrue(app.staticTexts["signal-4G-band-unknown"].exists)
+        XCTAssertTrue(app.staticTexts["signal-4G-RSRP"].exists)
+        XCTAssertTrue(app.staticTexts["signal-4G-SINR"].exists)
+    }
+
+    func testOpenAndDismissRouterEditor() {
+        let app = launch()
+        openBands(app)
+        let add = app.buttons["router-connect-or-add"]
+        XCTAssertTrue(add.waitForExistence(timeout: 10))
+        // On a clean simulator the only action here is Add Router; never send a request.
+        XCTAssertTrue(add.label.contains("إضافة راوتر"))
+        add.tap()
+        XCTAssertTrue(app.buttons["إلغاء"].waitForExistence(timeout: 10))
+        app.buttons["إلغاء"].tap()
+        XCTAssertTrue(add.waitForExistence(timeout: 5))
+    }
+    func testAdvancedTabDoesNotWriteWithoutRouter() {
+        let app = launch()
+        let advanced = app.tabBars.buttons["التشخيص"]
+        XCTAssertTrue(advanced.waitForExistence(timeout:10))
+        advanced.tap()
+        XCTAssertTrue(app.buttons["advanced-connect"].waitForExistence(timeout:5))
+        XCTAssertFalse(app.buttons["إعادة تشغيل الراوتر"].exists)
+        app.buttons["advanced-connect"].tap()
+        XCTAssertTrue(app.buttons["إضافة راوتر"].waitForExistence(timeout:5))
+    }
+
+}

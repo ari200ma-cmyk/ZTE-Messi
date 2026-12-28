@@ -1,0 +1,7 @@
+included:
+  - ZTEControl
+  - UITests
+only_rules:
+  - force_cast
+  - force_try
+  - duplicate_imports

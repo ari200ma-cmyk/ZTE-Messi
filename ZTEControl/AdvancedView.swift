@@ -1,0 +1,502 @@
+import SwiftUI
+import Charts
+
+private func metricNumber(_ value:Double?) -> String {
+    value.map(technicalNumber) ?? "—"
+}
+private func byteString(_ value:UInt64?) -> String {
+    guard let value, value <= UInt64(Int64.max) else { return "—" }
+    return ByteCountFormatter.string(fromByteCount:Int64(value),countStyle:.decimal)
+}
+private struct DetailRow: View {
+    let label: String
+    let value: String?
+    var body: some View {
+        HStack(alignment:.top) {
+            Text(label).foregroundStyle(.secondary)
+            Spacer(minLength:8)
+            Text(value?.isEmpty == false ? value ?? "—" : "—").fontWeight(.medium)
+                .multilineTextAlignment(.trailing).environment(\.layoutDirection,.leftToRight)
+                .textSelection(.enabled)
+        }.font(.subheadline)
+    }
+}
+
+struct TrafficCard: View {
+    let meter: TrafficMeter
+    let reset: () -> Void
+    var body: some View {
+        VStack(alignment:.leading,spacing:12) {
+            Text("استخدام الإنترنت اللحظي").font(.headline)
+            HStack(alignment:.top,spacing:12) {
+                rate("تحميل",meter.down,meter.peakDown,MessiDesign.accent,"arrow.down")
+                rate("رفع",meter.up,meter.peakUp,MessiDesign.nr,"arrow.up")
+            }
+            DetailRow(label:"استقبال الجلسة",value:byteString(meter.sessionRX))
+            DetailRow(label:"إرسال الجلسة",value:byteString(meter.sessionTX))
+            DetailRow(label:"استهلاك الشهر • تحميل",value:byteString(meter.monthlyRX))
+            DetailRow(label:"استهلاك الشهر • رفع",value:byteString(meter.monthlyTX))
+            DetailRow(label:"مدة الجلسة",value:meter.sessionSeconds.map{String($0 / 60) + " min"})
+            HStack {
+                Button("تصفير القمم",action:reset).buttonStyle(.bordered)
+                Spacer()
+                Link(destination:URL(string:"https://fast.com")!) { Label("اختبار السرعة",systemImage:"speedometer") }
+            }.tint(MessiDesign.accent)
+            Text("معدل نقل جميع الأجهزة من فرق عدادات البايت بالراوتر. لا يمثل أقصى سرعة الخط؛ القمم محسوبة خلال هذه الجلسة بالتطبيق. يفتح Fast.com في المتصفح بطلبك.").font(.caption).foregroundStyle(.secondary)
+        }.surface()
+    }
+    private func rate(_ name:String,_ current:Double?,_ peak:Double?,_ color:Color,_ icon:String) -> some View {
+        VStack(alignment:.leading,spacing:6) {
+            Label(name,systemImage:icon).font(.caption).foregroundStyle(color)
+            Text(metricNumber(current)).font(.title2.bold().monospacedDigit()).foregroundStyle(color)
+            Text("Mbps").font(.caption2).foregroundStyle(.secondary)
+            Text("الأعلى \u{2066}" + metricNumber(peak) + "\u{2069}").font(.caption.monospacedDigit())
+        }.frame(maxWidth:.infinity,alignment:.leading).padding(10).background(MessiDesign.canvas,in:RoundedRectangle(cornerRadius:12))
+    }
+}
+
+struct BandAuditCard: View {
+    let audit: BandAudit
+    let nr: Bool
+    private func names(_ bands:Set<Int>) -> String {
+        bands.sorted().map { (nr ? "n" : "B") + String($0) }.joined(separator:" + ")
+    }
+    var body: some View {
+        VStack(alignment:.leading,spacing:7) {
+            Text("التحقق بعد التطبيق").font(.headline)
+            Text(audit.label).font(.subheadline).foregroundStyle(audit.configuration == .matched ? MessiDesign.accent : .orange)
+            if audit.configuration == .different { Text("انتظر استقرار القراءة، ثم أعد التطبيق يدويًا إن بقي مختلفًا.").font(.caption).foregroundStyle(.secondary) }
+            if !audit.active.isEmpty { DetailRow(label:"نشط / ضمن دمج نشط",value:names(audit.active)) }
+            if !audit.idle.isEmpty { DetailRow(label:"خلايا ثانوية مبلّغ عنها",value:names(audit.idle)) }
+            if !audit.unobserved.isEmpty { DetailRow(label:"غير مبلّغ كنشط",value:names(audit.unobserved)) }
+            Text("قد يكون قناع الترددات صحيحًا حتى لو لم يربط البرج جميع الترددات. الدمج يقرره الراوتر والبرج.").font(.caption).foregroundStyle(.secondary)
+        }.surface().accessibilityIdentifier("band-audit")
+    }
+}
+
+private struct SignalHistoryCard: View {
+    let history:[SignalSample]
+    let reset:() -> Void
+    var body: some View {
+        VStack(alignment:.leading,spacing:12) {
+            HStack {
+                Text("تاريخ الإشارة").font(.headline)
+                Spacer()
+                Button("مسح",action:reset).font(.footnote).disabled(history.isEmpty)
+            }
+            if history.count < 2 {
+                Text("بانتظار قراءات متتابعة…").foregroundStyle(.secondary).font(.caption)
+            } else {
+                graph("RSRP · dBm",lte:\.lteRSRP,nr:\.nrRSRP)
+                graph("SINR · dB",lte:\.lteSINR,nr:\.nrSINR)
+                HStack { Label("4G",systemImage:"circle.fill").foregroundStyle(MessiDesign.accent); Spacer(); Label("5G",systemImage:"circle.fill").foregroundStyle(MessiDesign.nr) }.font(.caption)
+            }
+            Text("آخر 120 قراءة متاحة. تساعدك المقارنة أثناء تحريك الراوتر.").font(.caption).foregroundStyle(.secondary)
+        }.surface()
+    }
+    private func graph(_ name:String,lte:KeyPath<SignalSample,Double?>,nr:KeyPath<SignalSample,Double?>) -> some View {
+        VStack(alignment:.leading) {
+            Text(name).font(.caption.weight(.semibold))
+            Chart {
+                ForEach(history) { sample in
+                    if let value = sample[keyPath:lte] {
+                        PointMark(x:.value("الوقت",sample.time),y:.value(name,value))
+                            .foregroundStyle(MessiDesign.accent).symbolSize(12)
+                    }
+                    if let value = sample[keyPath:nr] {
+                        PointMark(x:.value("الوقت",sample.time),y:.value(name,value))
+                            .foregroundStyle(MessiDesign.nr).symbolSize(12)
+                    }
+                }
+            }.chartXAxis {
+                AxisMarks(values:.automatic(desiredCount:3)) { AxisGridLine(); AxisTick(); AxisValueLabel(format:.dateTime.hour().minute().second()) }
+            }.chartYAxis { AxisMarks(position:.leading) }.frame(height:115).environment(\.layoutDirection,.leftToRight)
+            .accessibilityLabel(name + "، سجل قراءات 4G و5G")
+        }
+    }
+}
+
+private struct RouterAdministrationPanel: View {
+    @ObservedObject var store:RouterStore
+    private var report: RouterAdministration? { store.administration }
+    private var status: [String:String] { store.fields }
+
+    var body: some View {
+        VStack(alignment:.leading,spacing:12) {
+            HStack {
+                Label("إدارة الراوتر",systemImage:"wifi.router").font(.headline)
+                Spacer()
+                Button("قراءة الإعدادات") { Task { await store.readAdministration() } }
+                    .font(.footnote).frame(minHeight:44).disabled(store.busy || store.refreshing)
+                    .accessibilityIdentifier("read-administration")
+            }
+            if let report {
+                HStack {
+                    Text("آخر قراءة للإدارة")
+                    Text(report.time,style:.time).monospacedDigit()
+                }.font(.footnote).foregroundStyle(.secondary)
+            }
+            if !store.administrationMessage.isEmpty {
+                Text(store.administrationMessage).font(.footnote).accessibilityIdentifier("administration-state")
+            }
+            DisclosureGroup("الجهاز") {
+                DetailRow(label:"الطراز المبلّغ",value:store.details["model_name"] ?? store.details["product_name"])
+                DetailRow(label:"عتاد الجهاز",value:store.details["hardware_version"])
+                DetailRow(label:"إصدار البرنامج",value:RouterProtocol.firmwareLabel(store.details))
+                DetailRow(label:"إصدار واجهة الراوتر",value:store.details["web_version"])
+                DetailRow(label:"مدة الجلسة",value:store.traffic.sessionSeconds.map { "\($0 / 60) min" })
+                DetailRow(label:"حرارة 4G",value:status["pm_sensor_mdm"].map { $0 + " °C" })
+                DetailRow(label:"حرارة 5G",value:status["pm_modem_5g"].map { $0 + " °C" })
+                DetailRow(label:"عدد أجهزة Wi-Fi",value:report?.count("wifi_access_sta_num"))
+            }
+            DisclosureGroup("الشبكة وAPN") {
+                DetailRow(label:"المشغل",value:status["network_provider_fullname"])
+                DetailRow(label:"حالة WAN",value:status["ppp_status"])
+                DetailRow(label:"وضع الاتصال",value:report?.text("ConnectionMode"))
+                DetailRow(label:"التجوال الحالي",value:report?.roaming)
+                DetailRow(label:"وضع الشبكة",value:RadioSnapshot(fields:status).configuredModeLabel)
+                DetailRow(label:"اسم ملف APN المبلّغ",value:report?.text("m_profile_name"))
+                DetailRow(label:"الفهرس المبلّغ",value:report?.count("Current_index"))
+                DetailRow(label:"وضع APN",value:report?.text("apn_mode"))
+                DetailRow(label:"APN الحالي",value:report?.text("wan_apn"))
+                DetailRow(label:"APN لـ IPv6",value:report?.text("ipv6_wan_apn"))
+                DetailRow(label:"نوع PDP",value:report?.text("pdp_type"))
+                DetailRow(label:"نوع PDP أثناء التجوال",value:report?.text("pdp_type_roaming"))
+                DetailRow(label:"نوع PDP لـ IPv6",value:report?.text("ipv6_pdp_type"))
+                Text("تظهر حقول الفيرموير عند توفرها. اضبط APN والتجوال من لوحة الراوتر إذا تعذّر إثبات دعم التعديل هنا.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            DisclosureGroup("Wi-Fi") {
+                DetailRow(label:"SSID ‏2.4 GHz",value:report?.text("wifi_chip1_ssid1_ssid"))
+                DetailRow(label:"SSID ‏5 GHz",value:report?.text("wifi_chip2_ssid1_ssid"))
+                DetailRow(label:"عملاء 2.4 GHz",value:report?.count("wifi_chip1_ssid1_access_sta_num"))
+                DetailRow(label:"عملاء 5 GHz",value:report?.count("wifi_chip2_ssid1_access_sta_num"))
+                DetailRow(label:"حد الاتصالات المبلّغ لـ 2.4 GHz",value:report?.count("wifi_chip1_ssid1_max_access_num"))
+                DetailRow(label:"حد الاتصالات المبلّغ لـ 5 GHz",value:report?.count("wifi_chip2_ssid1_max_access_num"))
+                DetailRow(label:"إعداد التغطية المبلّغ",value:report?.text("wifi_chip1_ssid1_wifi_coverage"))
+                Text("افتح لوحة الراوتر لتعديل Wi-Fi بعد التحقق من أثر التعديل على الاتصال.").font(.caption)
+            }
+            DisclosureGroup("الأمان والخصوصية") {
+                DetailRow(label:"حالة المودم",value:report?.modemState)
+                Text("راجع PIN وعدد المحاولات المتبقية وWPS وكلمة مرور الإدارة في لوحة الراوتر. يحفظ التطبيق كلمة مرور الاتصال في Keychain، ويبدأ التسجيل عندما تضغط «اتصال». يتضمن التقرير التشخيصي الحالة والوقت فقط.")
+                    .font(.footnote)
+            }
+            DisclosureGroup("الصيانة والدعم") {
+                DetailRow(label:"إصدار البرنامج الثابت",value:RouterProtocol.firmwareLabel(store.details))
+                Text("راجع التحديث الرسمي وإعادة ضبط المصنع وإيقاف التشغيل في لوحة الراوتر. قد تقطع هذه العمليات الاتصال أو تمحو الإعدادات. استخدم تحديث المشغل المطابق للموديل والمنطقة.")
+                    .font(.footnote)
+            }
+            if let address = store.connected?.address, let local = try? RouterProtocol.localURL(address:address) {
+                Link(destination:local) { Label("فتح لوحة الراوتر المحلية",systemImage:"arrow.up.right.square").frame(minHeight:44) }
+                    .accessibilityIdentifier("open-local-router-page")
+            }
+        }.surface()
+    }
+}
+
+struct AdvancedRequest: Identifiable {
+    let id = UUID()
+    let router: UUID
+    let epoch: Int
+    let command: AdvancedCommand
+    var observedLTE: String? = nil
+    var observedNeighbor: String? = nil
+    var nrSource: NRLockSource? = nil
+}
+
+struct AdvancedView: View {
+    @ObservedObject var store:RouterStore
+    var controlsFirst = false
+    var fromDeviceList = false
+    @Environment(\.dismiss) private var dismiss
+    @State private var request:AdvancedRequest?
+    @State private var dns1 = ""
+    @State private var dns2 = ""
+    @State private var pci = ""
+    @State private var channel = ""
+    @State private var nrDraft = NRLockDraft()
+    @State private var prefilledLTE: MeasuredCell?
+    private var field: [String:String] { store.fields }
+    private var cap: RouterCapabilities { store.capabilities }
+    private var snapshot: RadioSnapshot { RadioSnapshot(fields:field) }
+    private var currentCell: MeasuredCell? {
+        MeasuredCell.current(field).first { !$0.nr && !$0.secondary && $0.active && $0.identified }
+    }
+    var body: some View {
+        ScrollView {
+            VStack(alignment:.leading,spacing:14) {
+                if !store.restartResult.isEmpty {
+                    Label(store.restartResult,systemImage:"arrow.clockwise")
+                        .font(.footnote).surface().accessibilityIdentifier("router-restart-status")
+                }
+                if store.connected == nil {
+                    VStack(alignment:.leading,spacing:12) {
+                        Label("اتصل بالراوتر أولًا",systemImage:"wifi.slash").font(.headline)
+                        Text("تظهر القراءات وخيارات التحكم بعد الاتصال بجهاز MC801A.").foregroundStyle(.secondary)
+                        Button("الأجهزة") {
+                            if fromDeviceList {
+                                dismiss()
+                            } else {
+                                store.tab = MessiTab.settings.rawValue
+                            }
+                        }.buttonStyle(.borderedProminent).accessibilityIdentifier("advanced-connect")
+                    }.surface()
+                } else {
+                    if store.lastUpdate == nil { Label("بانتظار استعادة قراءة الراوتر",systemImage:"hourglass").surface() }
+                    if fromDeviceList { RouterAdministrationPanel(store:store) }
+                    if controlsFirst { controls }
+                    TrafficCard(meter:store.traffic,reset:store.resetPeaks)
+                    SignalHistoryCard(history:store.signalHistory,reset:store.resetHistory)
+                    towerCard
+                    scanCard
+                    GamingView(store:store)
+                    if !controlsFirst { controls }
+                }
+            }.padding()
+        }.background(MessiDesign.canvas).navigationTitle("التحكم المتقدم")
+        .alert(item:$request) { item in
+            Alert(title:Text(item.command.title + "؟"),message:Text(item.command.warning),
+                  primaryButton:.destructive(Text("تأكيد")) { Task { await store.applyAdvanced(item.command,router:item.router,confirmedEpoch:item.epoch,observedLTE:item.observedLTE,observedNeighbor:item.observedNeighbor,nrSource:item.nrSource) } },
+                  secondaryButton:.cancel(Text("إلغاء")))
+        }
+        .onChange(of:store.connected?.id) { _ in
+            request = nil; prefilledLTE = nil; dns1 = ""; dns2 = ""; pci = ""; channel = ""
+            nrDraft = NRLockDraft()
+        }
+    }
+    private var towerCard: some View {
+        VStack(alignment:.leading,spacing:10) {
+            Text("الخلية الحالية").font(.headline)
+            DetailRow(label:"المشغل",value:field["network_provider_fullname"])
+            DetailRow(label:"Cell ID (LTE)",value:field["cell_id"])
+            let tower = TowerIdentity(hex:field["cell_id"])
+            DetailRow(label:"eNodeB",value:tower.map{String($0.eNodeB)})
+            DetailRow(label:"القطاع",value:tower.map{String($0.sector)})
+            DetailRow(label:"PCI 4G",value:RouterProtocol.pci(field["lte_pci"],nr:false))
+            DetailRow(label:"EARFCN",value:snapshot.liveLTE ? snapshot.channel(nr:false).map { String($0) } : nil)
+            DetailRow(label:"Cell ID 5G",value:[field["nr5g_cell_id"],field["Z5g_CELL_ID"]].compactMap{$0}.first(where:{!$0.isEmpty}))
+            DetailRow(label:"PCI 5G",value:RouterProtocol.pci(field["nr5g_pci"],nr:true))
+            DetailRow(label:"NR-ARFCN",value:snapshot.liveNR ? snapshot.channel(nr:true).map { String($0) } : nil)
+            ForEach(snapshot.secondary) { cell in
+                Divider()
+                DetailRow(label:"ثانوي B" + String(cell.band),value:cell.channel + " · PCI " + (cell.pci ?? "—"))
+                DetailRow(label:"RSRP / SINR",value:metricNumber(cell.rsrp) + " dBm / " + metricNumber(cell.sinr) + " dB")
+            }
+            Text("هوية eNodeB مشتقة من Cell ID المبلّغ بصيغة Hex؛ معرّفات خلايا 5G قد لا تتوفر في NSA.").font(.caption).foregroundStyle(.secondary)
+        }.surface()
+    }
+    private var scanCard: some View {
+        VStack(alignment:.leading,spacing:10) {
+            Text("اكتشاف الخلايا المجاورة").font(.headline)
+            NeighborControls(store:store)
+            if !store.neighbors.isEmpty {
+                ForEach(store.neighbors) { cell in
+                    HStack {
+                        VStack(alignment:.leading,spacing:4) {
+                            Text("PCI \(cell.pci) • EARFCN \(cell.channel)").font(.subheadline.monospacedDigit())
+                            Text(metricNumber(cell.rsrp) + " dBm · RSRQ " + metricNumber(cell.rsrq)).font(.caption).foregroundStyle(.secondary)
+                            if cell.hasUnverifiedFormat {
+                                Text("صيغة قراءة غير مؤكدة").font(.caption).foregroundStyle(.secondary)
+                            }
+                        }.environment(\.layoutDirection,.leftToRight)
+                        Spacer()
+                        Button("قفل") {
+                            guard let id = store.connected?.id, store.canLockNeighbor(cell.id) else { return }
+                            request = AdvancedRequest(router:id,epoch:store.epoch,command:.lteCell(cell.pci,cell.channel,false),
+                                                      observedNeighbor:cell.id)
+                        }.buttonStyle(.bordered).disabled(!store.canLockNeighbor(cell.id) || !cap.lteCell)
+                    }
+                    Divider()
+                }
+            }
+            Text("PCI وEARFCN لا يكفيان لتحديد هوية البرج الكاملة؛ لا يتم تخمينها.").font(.caption).foregroundStyle(.secondary)
+        }.surface()
+    }
+    private var controls: some View {
+        VStack(alignment:.leading,spacing:12) {
+            Text("التحكم بالراوتر").font(.headline)
+            Button(cap.inspected ? "إعادة فحص توافق الفيرموير" : "فحص توافق الفيرموير") {
+                Task { await store.discoverAdvanced() }
+            }.buttonStyle(.bordered).disabled(!store.canApply)
+            if cap.serviceRead == .pending {
+                Text("افحص ملفات الواجهة بالقراءة فقط قبل استخدام الأوامر المتقدمة.").font(.caption).foregroundStyle(.secondary)
+            } else {
+                VStack(alignment:.leading,spacing:6) {
+                    Text("service.js · " + cap.serviceRead.label).accessibilityIdentifier("service-read")
+                    Text("طلب ترددات 4G · " + (cap.lteBands ? "مؤكد" : "غير مؤكد"))
+                    Text("طلب ترددات 5G · " + (cap.nrBands ? "مؤكد" : "غير مؤكد"))
+                    Text(cap.restartEvidence).accessibilityIdentifier("restart-evidence")
+                    Text("وجود صيغة الطلب لا يضمن قبول الراوتر أو تغيّر الإعداد.")
+                }.font(.caption).foregroundStyle(.secondary)
+            }
+            if !store.advancedResult.isEmpty { Text(store.advancedResult).font(.footnote).foregroundStyle(MessiDesign.accent) }
+            if let command = store.lastAdvancedCommand { Text(command.readback(field)).font(.caption).foregroundStyle(.secondary) }
+            Divider()
+            modeControls
+            Divider()
+            dnsControls
+            Divider()
+            lockControls
+            Divider()
+            secondaryControls
+        }.surface()
+    }
+    private var modeControls: some View {
+        VStack(alignment:.leading,spacing:8) {
+            Text("وضع الشبكة").font(.subheadline.bold())
+            DetailRow(label:"الوضع المضبوط",value:snapshot.configuredModeLabel)
+            ForEach(NetworkMode.allCases.filter{cap.modes.contains($0)}) { mode in
+                Button(mode.title) { stage(.mode(mode)) }.buttonStyle(.bordered).disabled(!store.canApply)
+            }
+            if let old = store.previous?.mode, cap.modes.contains(old) {
+                Button("استعادة الوضع السابق · " + old.title) { stage(.mode(old)) }
+                    .buttonStyle(.bordered).disabled(!store.canApply)
+            }
+            DetailRow(label:"الاتصال الفعلي",value:field["network_type"])
+            if cap.modes.isEmpty {
+                Text(cap.modeCommand ? "لم تتأكد قائمة أوضاع الشبكة في ملفات الإعداد." : "لم تتأكد صيغة أمر تغيير وضع الشبكة.").font(.caption).foregroundStyle(.secondary)
+            } else if cap.modes.count == 1 {
+                Text("تأكد خيار واحد فقط من قائمة الواجهة. نوع الاتصال الحالي لا يحدد الأوضاع التي يمكن ضبطها.").font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+    private var dnsControls: some View {
+        VStack(alignment:.leading,spacing:8) {
+            Text("DNS").font(.subheadline.bold())
+            DetailRow(label:"الوضع الحالي",value:field["dns_mode"])
+            DetailRow(label:"الأساسي",value:field["prefer_dns_manual"])
+            DetailRow(label:"الثانوي",value:field["standby_dns_manual"])
+            DetailRow(label:"DNS IPv6",value:field["ipv6_dns_mode"])
+            entry("1.1.1.1",value:$dns1)
+            entry("8.8.8.8 (اختياري)",value:$dns2)
+            HStack {
+                Button("تعبئة Cloudflare") { dns1 = "1.1.1.1"; dns2 = "1.0.0.1" }
+                Spacer()
+                Button("تعبئة Google") { dns1 = "8.8.8.8"; dns2 = "8.8.4.4" }
+            }.font(.caption)
+            Button("تطبيق DNS") {
+                if let dns = DNSChoice(primary:dns1,secondary:dns2,automatic:false) { stage(.dns(dns)) }
+            }.buttonStyle(.bordered).disabled(!store.canApply || !cap.dns || DNSChoice(primary:dns1,secondary:dns2,automatic:false) == nil)
+            Button("DNS تلقائي") {
+                if let dns = DNSChoice(primary:"",secondary:"",automatic:true) { stage(.dns(dns)) }
+            }.buttonStyle(.bordered).disabled(!store.canApply || !cap.dns)
+            if !cap.dns { Text("لم يتأكد أمر تعديل ملف APN لضبط DNS.").font(.caption).foregroundStyle(.secondary) }
+            Text("يُشترط ملف APN يدوي مكتمل للحفاظ على PDP والمصادقة وIPv6. تُرفض الملفات التلقائية أو الناقصة.").font(.caption).foregroundStyle(.secondary)
+        }
+    }
+    private var lockControls: some View {
+        VStack(alignment:.leading,spacing:8) {
+            Text("قفل الخلية 4G").font(.subheadline.bold())
+            if !cap.lteCell { Text("لم يتأكد أمر قفل خلية 4G أو إلغاء القفل.").font(.caption).foregroundStyle(.secondary) }
+            DetailRow(label:"القفل المبلّغ PCI / EARFCN",value:[field["lte_pci_lock"],field["lte_earfcn_lock"]].compactMap{$0}.joined(separator:" / "))
+            if let cell = currentCell {
+                Button("تعبئة الخلية الحالية") {
+                    prefilledLTE = cell
+                    pci = cell.pci.map { String($0) } ?? ""
+                    channel = cell.channel.map { String($0) } ?? ""
+                }.buttonStyle(.bordered)
+            }
+            entry("PCI",value:$pci)
+            entry("EARFCN",value:$channel)
+            HStack {
+                Button("قفل 4G") {
+                    if let p = Int(pci), let c = Int(channel) { stage(.lteCell(p,c,false)) }
+                }.disabled(!store.canApply || !cap.lteCell || !validLTE)
+                Spacer()
+                Button("إلغاء قفل 4G") { stage(.lteCell(0,0,true)) }.disabled(!store.canApply || !cap.lteCell)
+            }.buttonStyle(.bordered)
+            if cap.nrCell {
+                Divider()
+                Text("قفل الخلية 5G").font(.subheadline.bold())
+                DetailRow(label:"القفل المبلّغ",value:field["nr5g_cell_lock"])
+                nrLockForm
+            } else { Text("لم يتأكد دعم قفل خلية 5G.").font(.caption).foregroundStyle(.secondary) }
+            Text("قفل الخلية مختلف عن قفل التردد. قد يتطلب إلغاء القفل تحديث الاتصال أو إعادة التشغيل، ولا يُفترض أن ينجح على كل فيرموير.").font(.caption).foregroundStyle(.orange)
+        }
+    }
+    private var secondaryControls: some View {
+        VStack(alignment:.leading,spacing:8) {
+            Text("الاتصال والاستعادة").font(.subheadline.bold())
+            Button("استعادة ترددات 4G و5G التلقائية") { stage(.resetBands) }.buttonStyle(.bordered).disabled(!store.canApply)
+            if cap.wan {
+                Button("اتصال بيانات الشبكة") { stage(.wan(true)) }.buttonStyle(.bordered).disabled(!store.canApply)
+                Button("قطع بيانات الشبكة") { stage(.wan(false)) }.buttonStyle(.bordered).disabled(!store.canApply)
+            }
+            if cap.bridge {
+                DetailRow(label:"وضع WAN",value:field["opms_wan_mode"])
+                Button("تفعيل وضع الجسر") { stage(.bridge(true)) }.buttonStyle(.bordered).disabled(!store.canApply)
+                Button("استعادة وضع الراوتر") { stage(.bridge(false)) }.buttonStyle(.bordered).disabled(!store.canApply)
+            } else { Text("وضع الجسر غير مؤكد لهذا الفيرموير.").font(.caption).foregroundStyle(.secondary) }
+            Text(store.restartHint).font(.caption).foregroundStyle(.secondary).accessibilityIdentifier("restart-reason")
+            Button("إعادة تشغيل الراوتر",role:.destructive) { stage(.reboot) }
+                .buttonStyle(.bordered).disabled(!store.canRestart)
+                .accessibilityIdentifier("restart-router")
+                .accessibilityHint(Text(store.restartHint))
+        }
+    }
+    private var validLTE: Bool {
+        guard let p = Int(pci), let c = Int(channel) else { return false }
+        return (0...503).contains(p) && (0...262143).contains(c) && (p != 0 || c != 0)
+    }
+    private var nrLockForm:some View {
+        let target = NRLockTarget(field)
+        let attached = nrDraft.observed != nil
+        let changed = !nrDraft.matches(field)
+        return VStack(alignment:.leading,spacing:10) {
+            Button("تعبئة الخلية الحالية") { nrDraft.fill(from:field) }
+                .buttonStyle(.bordered).disabled(target == nil || store.lastUpdate == nil)
+                .accessibilityIdentifier("nr-lock-prefill")
+            if attached {
+                if changed {
+                    Label("تغيّرت خلية 5G أو اختفت. أعد التعبئة قبل القفل.",systemImage:"exclamationmark.triangle")
+                        .font(.footnote).foregroundStyle(.orange).accessibilityIdentifier("nr-lock-changed")
+                } else {
+                    Text("الخلية الحالية · أدخل SCS المبلّغ عنه لهذه الخلية.").font(.footnote)
+                        .accessibilityIdentifier("nr-lock-current")
+                }
+                Button("إدخال يدوي لخلية أخرى") { nrDraft = NRLockDraft() }
+                    .buttonStyle(.bordered).accessibilityIdentifier("nr-lock-manual")
+            } else {
+                Text("إدخال يدوي · قد تختلف الخلية عن الخلية المتصلة.").font(.footnote)
+            }
+            Group {
+                entry("PCI 5G",value:$nrDraft.pci).accessibilityIdentifier("nr-lock-pci")
+                entry("NR-ARFCN",value:$nrDraft.channel).accessibilityIdentifier("nr-lock-channel")
+                entry("NR band (مثل 78)",value:$nrDraft.band).accessibilityIdentifier("nr-lock-band")
+            }.disabled(attached)
+            entry("SCS (kHz) المبلّغ",value:$nrDraft.scs).disabled(changed)
+                .accessibilityIdentifier("nr-lock-scs")
+            HStack {
+                Button("قفل 5G") {
+                    guard nrDraft.matches(store.fields), let command = nrDraft.command else { return }
+                    stage(command,nrSource:nrDraft.source)
+                }.disabled(!store.canApply || changed || nrDraft.command == nil)
+                    .accessibilityIdentifier("nr-lock-apply")
+                Spacer()
+                Button("إلغاء قفل 5G") { stage(.nrCell(0,0,0,0,true)) }.disabled(!store.canApply)
+            }.buttonStyle(.bordered)
+            #if DEBUG && targetEnvironment(simulator)
+            if CommandLine.arguments.contains("-offline-radio") && CommandLine.arguments.contains("-nr-lock-fixture") {
+                Button("تبديل خلية الاختبار") {
+                    store.fields["nr5g_action_channel"] = "642000"
+                }.accessibilityIdentifier("nr-lock-switch-fixture")
+            }
+            #endif
+        }.onChange(of:target) { _ in
+            if !nrDraft.matches(store.fields) { nrDraft.scs = "" }
+        }
+    }
+    private func entry(_ hint:String,value:Binding<String>) -> some View {
+        TextField(hint,text:value).keyboardType(.numbersAndPunctuation).textInputAutocapitalization(.never).autocorrectionDisabled()
+            .textFieldStyle(.roundedBorder).environment(\.layoutDirection,.leftToRight)
+    }
+    private func stage(_ command:AdvancedCommand,nrSource:NRLockSource? = nil) {
+        guard let id = store.connected?.id,store.canApply else { return }
+        var observed: String?
+        if case .lteCell(let pci,let channel,false) = command,
+           prefilledLTE?.pci == pci && prefilledLTE?.channel == channel {
+            observed = prefilledLTE?.id
+        }
+        request = AdvancedRequest(router:id,epoch:store.epoch,command:command,observedLTE:observed,nrSource:nrSource)
+    }
+}

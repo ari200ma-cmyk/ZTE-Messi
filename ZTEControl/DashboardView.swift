@@ -1,0 +1,257 @@
+import SwiftUI
+
+struct DashboardView: View {
+    @ObservedObject var store: RouterStore
+    let wifiAvailable: Bool
+    @AppStorage("messi.dashboard.professional") private var professional = false
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    private var mock: Bool { DashboardFixture.enabled }
+
+    private var evidence: DashboardEvidence {
+        if mock {
+            let fields = DashboardFixture.fields
+            let sample = GameRecord(kind:.icmp,context:GameContext(fields),label:"عينة",
+                                    samples:[27,29,28,28,29,nil,28,29,27,28])
+            return DashboardEvidence(fields:fields,records:[sample],connected:true,updated:Date())
+        }
+        return DashboardEvidence(fields:store.fields,records:store.gameRecords,
+                                 connected:store.connected != nil,updated:store.lastUpdate)
+    }
+
+    private var meter: TrafficMeter {
+        guard mock else { return store.traffic }
+        var sample = TrafficMeter()
+        let now = Date(timeIntervalSince1970:1_700_000_000)
+        sample.record(["realtime_rx_bytes":"0","realtime_tx_bytes":"0"],at:now)
+        sample.record(["realtime_rx_bytes":"18600000","realtime_tx_bytes":"3000000"],at:now.addingTimeInterval(2))
+        return sample
+    }
+
+    var body: some View {
+        let data = evidence
+        ScrollView {
+            VStack(alignment:.leading,spacing:12) {
+                status(data)
+                metrics(data)
+                actions
+                if let text = data.suggestion { recommendation(text) }
+                quality(data)
+                if professional {
+                    TrafficCard(meter:data.fresh ? meter : TrafficMeter(),reset:store.resetPeaks)
+                    if data.fresh && !mock { DualStatusCard(snapshot:RadioSnapshot(fields:store.fields)) }
+                }
+            }.padding()
+        }
+        .background(MessiDesign.canvas)
+        .navigationTitle("الرئيسية")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement:.navigationBarTrailing) {
+                Menu {
+                    Button("عرض مبسّط") { professional = false }
+                    Button("عرض محترف") { professional = true }
+                    Button("تحديث القراءة") { Task { await store.refresh() } }
+                        .disabled(store.busy || store.connected == nil)
+                } label: {
+                    Image(systemName:"ellipsis.circle").frame(minWidth:44,minHeight:44)
+                        .accessibilityLabel("خيارات العرض")
+                }.accessibilityIdentifier("home-display")
+            }
+        }
+    }
+
+    private func status(_ data:DashboardEvidence) -> some View {
+        let fresh = data.fresh
+        let connected = store.connected != nil || mock
+        let state: String
+        if store.busy { state = "جارٍ الاتصال أو تنفيذ طلب" }
+        else if fresh { state = "قراءة حديثة" }
+        else if connected { state = "بانتظار استعادة القراءة" }
+        else if !wifiAvailable { state = "بانتظار شبكة لاسلكية" }
+        else { state = "غير متصل بالراوتر" }
+        return VStack(alignment:.leading,spacing:10) {
+            Text(mock ? "جهاز تجريبي" : (store.connected?.name ?? "ZTE Messi")).font(.title2.bold())
+            Label(state,systemImage:fresh ? "checkmark.circle.fill" : "info.circle")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(fresh ? MessiDesign.accent : .white)
+                .accessibilityIdentifier("home-status")
+            if !data.primary.isEmpty {
+                let network = data.primary.map { cell in
+                    (cell.nr ? "5G" : "4G") + (cell.band.map { " · " + $0 } ?? "")
+                }.joined(separator:"    +    ")
+                Text(network).font(.subheadline.bold().monospacedDigit())
+                    .foregroundStyle(MessiDesign.accent)
+                    .environment(\.layoutDirection,.leftToRight)
+                    .accessibilityIdentifier("home-active-radios")
+            }
+            if mock {
+                Text("معاينة محلية · بيانات تجريبية").font(.caption).foregroundStyle(.secondary)
+            } else if let date = store.lastUpdate {
+                HStack(spacing:6) {
+                    Text("آخر قراءة").foregroundStyle(.secondary)
+                    Text(date,style:.time).monospacedDigit().environment(\.layoutDirection,.leftToRight)
+                }.font(.caption)
+            } else if !store.message.isEmpty {
+                Text(store.message).font(.caption).foregroundStyle(.secondary)
+            }
+            if fresh && !mock && !store.targetVerified {
+                Label("وضع قراءة فقط · الطراز غير مؤكد",systemImage:"lock").font(.caption)
+            }
+            if !connected && !store.busy {
+                if let profile = store.profiles.first, store.profiles.count == 1 {
+                    Button("اتصال بـ " + profile.name) { Task { await store.connect(profile) } }
+                        .buttonStyle(.bordered).frame(minHeight:44)
+                }
+                Button("الأجهزة والإعدادات") { store.tab = MessiTab.settings.rawValue }
+                    .buttonStyle(.bordered).frame(minHeight:44)
+            }
+        }.surface()
+    }
+
+    private func metrics(_ data:DashboardEvidence) -> some View {
+        let traffic = meter
+        return VStack(alignment:.leading,spacing:10) {
+            Label("حركة الشبكة الفعلية",systemImage:"speedometer").font(.headline)
+            LazyVGrid(columns:[GridItem(.adaptive(minimum:typeSize.isAccessibilitySize ? 190 : 120))],spacing:8) {
+                DashboardNumber(title:"التنزيل",value:data.fresh ? traffic.down : nil,unit:"Mbps")
+                DashboardNumber(title:"الرفع",value:data.fresh ? traffic.up : nil,unit:"Mbps")
+            }
+            Text("معدّل نقل بيانات الراوتر الآن").font(.caption).foregroundStyle(.secondary)
+            if let probe = data.probe {
+                probeCard(probe)
+            } else {
+                Text("قياس التأخير غير متاح لهذه الوصلة").font(.footnote).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("home-delay-unavailable")
+            }
+        }.surface()
+    }
+
+    private func probeCard(_ probe:GameRecord) -> some View {
+        VStack(alignment:.leading,spacing:8) {
+            Divider()
+            Text(orientedProbeLabel(probe)).font(.caption.weight(.semibold))
+                .environment(\.layoutDirection,.leftToRight)
+            LazyVGrid(columns:[GridItem(.adaptive(minimum:typeSize.isAccessibilitySize ? 190 : 98))],spacing:8) {
+                DashboardNumber(title:probe.kind == .icmp ? "زمن الرد" : "زمن الاتصال",value:probe.summary.average,unit:"ms")
+                DashboardNumber(title:"التذبذب",value:probe.summary.jitter,unit:"ms")
+                DashboardNumber(title:"دون رد",value:probe.summary.failurePercent,unit:"%")
+            }.accessibilityIdentifier("home-probe")
+            if !mock { Text(probe.date.formatted(date:.abbreviated,time:.shortened)).font(.caption).foregroundStyle(.secondary) }
+        }
+    }
+
+    private func orientedProbeLabel(_ probe:GameRecord) -> String {
+        "\(probe.kind.rawValue) · \(probe.target) · \(probe.samples.count) محاولات"
+    }
+
+    private var actions: some View {
+        LazyVGrid(columns:[GridItem(.adaptive(minimum:typeSize.isAccessibilitySize ? 150 : 110))],spacing:8) {
+            Button { store.tab = MessiTab.bands.rawValue } label: {
+                quickAction("الترددات",MessiDesign.Symbol.bands)
+            }
+            NavigationLink { AimingView(store:store) } label: {
+                quickAction("توجيه الأنتينا",MessiDesign.Symbol.antenna)
+            }.accessibilityIdentifier("home-aim")
+            Button { store.tab = MessiTab.diagnostics.rawValue } label: {
+                quickAction("التشخيص",MessiDesign.Symbol.advanced)
+            }
+        }.buttonStyle(.plain)
+    }
+
+    private func quickAction(_ label:String,_ icon:String) -> some View {
+        VStack(spacing:5) {
+            Image(systemName:icon).foregroundStyle(MessiDesign.accent).accessibilityHidden(true)
+            Text(label).fixedSize(horizontal:false,vertical:true)
+        }.font(.subheadline.weight(.medium))
+            .frame(maxWidth:.infinity,minHeight:58)
+            .padding(6)
+            .background(MessiDesign.panel,in:RoundedRectangle(cornerRadius:12))
+    }
+
+    private func recommendation(_ text:String) -> some View {
+        VStack(alignment:.leading,spacing:8) {
+            Label("ملاحظة من القراءة الحالية",systemImage:"lightbulb").font(.headline)
+            Text(text).font(.footnote)
+            NavigationLink("قارن من شاشة التوجيه") { AimingView(store:store) }
+                .frame(minHeight:44)
+        }.surface()
+    }
+
+    private func quality(_ data:DashboardEvidence) -> some View {
+        VStack(alignment:.leading,spacing:8) {
+            Text("الإشارة الحالية").font(.headline)
+            if data.primary.isEmpty { Text("لا توجد قراءة مؤكدة").foregroundStyle(.secondary) }
+            ForEach(data.primary) { cell in
+                if professional {
+                    SignalCard(cell:cell)
+                } else {
+                    HStack {
+                        Text(cell.nr ? "5G" : "4G").foregroundStyle(cell.nr ? MessiDesign.nr : MessiDesign.lte)
+                            .accessibilityIdentifier("signal-" + (cell.nr ? "5G" : "4G"))
+                        Text(cell.band ?? "التردد غير معروف")
+                        Spacer(minLength:4)
+                        DashboardNumber(title:"قوة الإشارة",value:cell.metrics[.rsrp],unit:"dBm")
+                    }.font(.subheadline.bold())
+                }
+            }
+            if store.connected != nil {
+                NavigationLink("كل الحوامل وقياساتها") { CarrierList(store:store) }.frame(minHeight:44)
+            }
+        }.surface()
+    }
+}
+
+private struct DashboardNumber: View {
+    let title: String
+    let value: Double?
+    let unit: String
+
+    var body: some View {
+        let number = value.map(technicalNumber)
+        VStack(alignment:.leading,spacing:4) {
+            Text(title).font(.caption.weight(.medium))
+            if let number {
+                HStack(alignment:.firstTextBaseline,spacing:4) {
+                    Text(number).font(.title3.bold().monospacedDigit())
+                    Text(unit).font(.caption)
+                }.environment(\.layoutDirection,.leftToRight)
+            } else {
+                Text("غير متاح").font(.footnote).foregroundStyle(.secondary)
+            }
+        }.frame(maxWidth:.infinity,alignment:.leading)
+            .padding(9).background(MessiDesign.canvas,in:RoundedRectangle(cornerRadius:10))
+            .accessibilityElement(children:.ignore)
+            .accessibilityLabel(title)
+            .accessibilityValue(number.map { $0 + " " + unit } ?? "غير متاح")
+    }
+}
+
+// A private simulator fixture. It never changes a RouterStore or starts a request.
+enum DashboardFixture {
+    static var enabled: Bool {
+        #if DEBUG && targetEnvironment(simulator)
+        CommandLine.arguments.contains("-offline-radio") && CommandLine.arguments.contains("-dashboard-fixture")
+        #else
+        false
+        #endif
+    }
+    static let fields = [
+        "network_type":"ENDC","net_select":"WL_AND_5G","wan_active_band":"B3",
+        "wan_active_channel":"1300","lte_pci":"1e","lte_rsrp":"-96","lte_snr":"-2",
+        "lte_rsrq":"-13","lte_rssi":"-71","nr5g_action_band":"n78","nr5g_action_channel":"640000",
+        "nr5g_pci":"1a","Z5g_rsrp":"-91","Z5g_RSRQ":"-11","Z5g_SINR":"18"
+    ]
+    static var log: CellLog {
+        let date = Date(timeIntervalSince1970:1_700_000_000)
+        var log = CellLog()
+        for (index,rsrp) in ["-100","-98","-96"].enumerated() {
+            var sample = fields
+            sample["lte_rsrp"] = rsrp
+            sample["lte_snr"] = String(index-4)
+            sample["Z5g_rsrp"] = String(-93+index)
+            log.record(sample,at:date.addingTimeInterval(Double(index)*2))
+        }
+        return log
+    }
+}

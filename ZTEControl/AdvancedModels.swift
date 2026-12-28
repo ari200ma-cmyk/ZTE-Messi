@@ -1,0 +1,1176 @@
+import Foundation
+#if canImport(Darwin)
+import Darwin
+#else
+import Glibc
+#endif
+
+enum RadioNumber {
+    static func double(_ raw: String?, range: ClosedRange<Double>) -> Double? {
+        guard let raw, let n = Double(raw.trimmingCharacters(in: .whitespacesAndNewlines)), n.isFinite, range.contains(n) else { return nil }
+        return n
+    }
+    static func uint(_ raw: String?) -> UInt64? {
+        guard let raw else { return nil }
+        return UInt64(raw.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+    static func hex(_ raw: String?) -> UInt64? {
+        guard var raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else { return nil }
+        if raw.hasPrefix("0x") { raw.removeFirst(2) }
+        return UInt64(raw, radix: 16)
+    }
+}
+
+struct TrafficMeter {
+    private var previous: (date: Date, rx: UInt64?, tx: UInt64?)?
+    private(set) var down: Double?
+    private(set) var up: Double?
+    private(set) var peakDown: Double?
+    private(set) var peakUp: Double?
+    private(set) var sessionRX: UInt64?
+    private(set) var sessionTX: UInt64?
+    private(set) var monthlyRX: UInt64?
+    private(set) var monthlyTX: UInt64?
+    private(set) var sessionSeconds: UInt64?
+    mutating func record(_ f: [String:String], at date: Date) {
+        let rx = RadioNumber.uint(f["realtime_rx_bytes"])
+        let tx = RadioNumber.uint(f["realtime_tx_bytes"])
+        sessionRX = rx; sessionTX = tx
+        monthlyRX = RadioNumber.uint(f["monthly_rx_bytes"])
+        monthlyTX = RadioNumber.uint(f["monthly_tx_bytes"])
+        let seconds = RadioNumber.uint(f["realtime_time"])
+        if let seconds, let old = sessionSeconds, seconds < old { pause() }
+        sessionSeconds = seconds
+        down = nil; up = nil
+        if let old = previous {
+            let elapsed = date.timeIntervalSince(old.date)
+            if (0.5...10).contains(elapsed) {
+                down = Self.rate(before:old.rx,after:rx,elapsed:elapsed)
+                up = Self.rate(before:old.tx,after:tx,elapsed:elapsed)
+            }
+        }
+        previous = (date,rx,tx)
+        if let down { peakDown = max(peakDown ?? down,down) }
+        if let up { peakUp = max(peakUp ?? up,up) }
+    }
+    private static func rate(before: UInt64?, after: UInt64?, elapsed: Double) -> Double? {
+        guard let before, let after, after >= before else { return nil }
+        let value = Double(after-before)*8/elapsed/1_000_000
+        return value.isFinite && value <= 100_000 ? value : nil
+    }
+    mutating func pause() { previous = nil; down = nil; up = nil }
+    mutating func resetPeak() { peakDown = nil; peakUp = nil }
+}
+
+struct SignalSample: Identifiable {
+    let id = UUID()
+    let time: Date
+    let lteRSRP: Double?
+    let nrRSRP: Double?
+    let lteSINR: Double?
+    let nrSINR: Double?
+    init(fields: [String:String], date: Date) {
+        time = date
+        let cells = MeasuredCell.current(fields).filter { $0.active && !$0.secondary }
+        let lte = cells.first { !$0.nr }
+        let nr = cells.first { $0.nr }
+        lteRSRP = lte?.metrics[.rsrp]
+        nrRSRP = nr?.metrics[.rsrp]
+        lteSINR = lte?.metrics[.sinr]
+        nrSINR = nr?.metrics[.sinr]
+    }
+}
+
+struct TowerIdentity {
+    let value: UInt64
+    var eNodeB: UInt64 { value / 256 }
+    var sector: UInt64 { value % 256 }
+    init?(hex: String?) {
+        guard let n = RadioNumber.hex(hex), n > 0, n <= 0x0FFFFFFF else { return nil }
+        value = n
+    }
+}
+
+
+extension RadioNumber {
+    static func ltePCI(_ raw:String?) -> Int? {
+        guard let text = raw?.trimmingCharacters(in:.whitespacesAndNewlines).lowercased(), !text.isEmpty else { return nil }
+        let digits = text.hasPrefix("0x") ? String(text.dropFirst(2)) : text
+        guard !digits.isEmpty, digits.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else { return nil }
+        let isHex = text.hasPrefix("0x") || digits.utf8.contains { (97...102).contains($0) }
+        guard let value = Int(digits,radix:isHex ? 16 : 10), (0...503).contains(value) else { return nil }
+        return value
+    }
+
+    static func ltePCIIsUnambiguous(_ raw:String?) -> Bool {
+        guard let pci = ltePCI(raw) else { return false }
+        guard let oldHex = RadioNumber.hex(raw), oldHex <= 503 else { return true }
+        return pci == Int(oldHex)
+    }
+}
+struct NeighborCell: Identifiable, Equatable {
+    let pci: Int
+    let channel: Int
+    let rsrp: Double?
+    let rsrq: Double?
+    let hasUnverifiedFormat: Bool
+    var isLockable: Bool { !hasUnverifiedFormat && band != nil && (rsrp != nil || rsrq != nil) }
+    var id: String { "\(channel)-\(pci)" }
+    // 3GPP TS 36.101, table 5.7.3-1. Downlink EARFCN only.
+    private static let downlink: [(band:Int, range:ClosedRange<Int>)] = [
+        (1,0...599), (2,600...1199), (3,1200...1949), (4,1950...2399), (5,2400...2649), (6,2650...2749),
+        (7,2750...3449), (8,3450...3799), (9,3800...4149), (10,4150...4749), (11,4750...4949),
+        (12,5010...5179), (13,5180...5279), (14,5280...5379), (17,5730...5849), (18,5850...5999),
+        (19,6000...6149), (20,6150...6449), (21,6450...6599), (22,6600...7399), (23,7500...7699),
+        (24,7700...8039), (25,8040...8689), (26,8690...9039), (27,9040...9209), (28,9210...9659),
+        (29,9660...9769), (30,9770...9869), (31,9870...9919), (32,9920...10359),
+        (33,36000...36199), (34,36200...36349), (35,36350...36949), (36,36950...37549), (37,37550...37749),
+        (38,37750...38249), (39,38250...38649), (40,38650...39649), (41,39650...41589), (42,41590...43589),
+        (43,43590...45589), (44,45590...46589), (45,46590...46789), (46,46790...54539), (47,54540...55239),
+        (48,55240...56739), (49,56740...58239), (50,58240...59089), (51,59090...59139),
+        (65,65536...66435), (66,66436...67335), (67,67336...67535), (68,67536...67835),
+        (69,67836...68335), (70,68336...68585), (71,68586...68935)
+    ]
+    var band: String? {
+        Self.downlink.first { $0.range.contains(channel) }.map { "B\($0.band)" }
+    }
+
+    init?(pci: Int, channel: Int, rsrp: Double?, rsrq: Double?, hasUnverifiedFormat:Bool = false) {
+        guard (0...503).contains(pci), (0...262143).contains(channel) else { return nil }
+        self.pci = pci; self.channel = channel; self.rsrp = rsrp; self.rsrq = rsrq
+        self.hasUnverifiedFormat = hasUnverifiedFormat
+    }
+    static func parse(_ raw: String?) -> [Self] {
+        guard let raw else { return [] }
+        var cells: [String:Self] = [:]
+        for row in raw.split(separator:";").prefix(256) {
+            let p = row.split(separator:",",omittingEmptySubsequences:false).map { $0.trimmingCharacters(in:.whitespacesAndNewlines) }
+            guard p.count >= 4, let channel = Int(p[0]), let pci = RadioNumber.ltePCI(p[1]) else { continue }
+            let rsrp = RadioNumber.double(p[3],range:SignalMetric.rsrp.range)
+            let rsrq = RadioNumber.double(p[2],range:SignalMetric.rsrq.range)
+            // The fifth column in the known wire layout is an opaque decimal value.
+            // It does not establish a signal metric or a radio technology.
+            let knownLayout = p.count == 4 || (p.count == 5 &&
+                p[4].range(of:#"\A-?[0-9]+(?:\.[0-9]+)?\z"#,options:.regularExpression) != nil &&
+                Double(p[4])?.isFinite == true)
+            let unverified = !knownLayout || (!p[3].isEmpty && rsrp == nil) || (!p[2].isEmpty && rsrq == nil)
+            let id = "\(channel)-\(pci)"
+            guard let cell = Self(pci:pci,channel:channel,rsrp:rsrp,rsrq:rsrq,
+                                  hasUnverifiedFormat:unverified || cells[id]?.hasUnverifiedFormat == true) else { continue }
+            cells[id] = cell
+        }
+        return sort(Array(cells.values))
+    }
+    static func sort(_ cells: [Self]) -> [Self] {
+        cells.sorted { a,b in
+            if a.rsrp == b.rsrp { return a.id < b.id }
+            return (a.rsrp ?? -1000) > (b.rsrp ?? -1000)
+        }
+    }
+}
+
+
+private struct ServingLTE {
+    var ids: Set<String> = []
+    var alternatives: Set<String> = []
+    var unresolvedChannels: Set<Int> = []
+    var incomplete = false
+
+    init(_ radio:RadioSnapshot) {
+        guard radio.liveLTE else { return }
+        include(channel:radio.channel(nr:false),rawPCI:radio.fields["lte_pci"])
+        if radio.lteCAActive {
+            let secondary = radio.secondary
+            let reported = radio.fields["lte_multi_ca_scell_info"]?.split(separator:";").count ?? 0
+            if secondary.isEmpty || reported > secondary.count { incomplete = true }
+            for carrier in secondary {
+                include(channel:Int(carrier.channel),rawPCI:carrier.pciRaw)
+            }
+        }
+    }
+
+    private mutating func include(channel:Int?,rawPCI:String?) {
+        guard let channel else { incomplete = true; return }
+        guard let pci = RadioNumber.ltePCI(rawPCI) else {
+            incomplete = true
+            unresolvedChannels.insert(channel)
+            return
+        }
+        ids.insert("\(channel)-\(pci)")
+        if let legacy = RadioNumber.hex(rawPCI), legacy <= 503, Int(legacy) != pci {
+            alternatives.insert("\(channel)-\(legacy)")
+        }
+    }
+
+    func couldBeServing(_ cell:NeighborCell) -> Bool {
+        ids.contains(cell.id) || alternatives.contains(cell.id) || unresolvedChannels.contains(cell.channel)
+    }
+}
+
+struct NeighborReading {
+    enum State { case unavailable, noLTE, notReported, empty, servingOnly, unknownServing, unrecognized, available }
+    let time: Date
+    let state: State
+    let cells: [NeighborCell]
+    private let serving: ServingLTE
+
+    init(fields: [String:String], at time: Date) {
+        self.time = time
+        let radio = RadioSnapshot(fields:fields)
+        let serving = ServingLTE(radio)
+        self.serving = serving
+        guard radio.liveLTE else {
+            state = radio.attachment == .sa ? .noLTE : .unavailable
+            cells = []
+            return
+        }
+        guard let value = fields["ngbr_cell_info"] else {
+            state = .notReported; cells = []
+            return
+        }
+        guard !value.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else {
+            state = .empty; cells = []
+            return
+        }
+        let observed = NeighborCell.parse(value)
+        guard !observed.isEmpty else {
+            state = .unrecognized; cells = []
+            return
+        }
+        let uncertain = serving.incomplete || observed.contains { serving.alternatives.contains($0.id) }
+        cells = observed.filter { !serving.couldBeServing($0) }
+        if uncertain {
+            state = .unknownServing
+        } else {
+            state = cells.isEmpty ? .servingOnly : .available
+        }
+    }
+
+    func couldBeServing(_ cell:NeighborCell) -> Bool { serving.couldBeServing(cell) }
+    func isFresh(at now:Date) -> Bool { (0...10).contains(now.timeIntervalSince(time)) }
+}
+
+struct NeighborLog {
+    struct Entry: Identifiable {
+        let cell: NeighborCell
+        let first: Date
+        let last: Date
+        let bestRSRP: Double?
+        let bestRSRQ: Double?
+        var id: String { cell.id }
+    }
+
+    private var byIdentity: [String:Entry] = [:]
+    func entry(for id:String) -> Entry? { byIdentity[id] }
+    func cell(for id:String) -> NeighborCell? { byIdentity[id]?.cell }
+    var entries: [Entry] {
+        byIdentity.values.sorted { $0.last == $1.last ? $0.id < $1.id : $0.last > $1.last }
+    }
+
+    mutating func record(_ reading:NeighborReading) {
+        guard reading.state == .available else { return }
+        for cell in reading.cells {
+            let previous = byIdentity[cell.id]
+            if let previous, previous.last > reading.time { continue }
+            // Retain the latest row for warnings and lock checks, but never
+            // promote measurements from an unrecognized wire format.
+            let peakRSRP = [previous?.bestRSRP,cell.hasUnverifiedFormat ? nil : cell.rsrp].compactMap { $0 }.max()
+            let peakRSRQ = [previous?.bestRSRQ,cell.hasUnverifiedFormat ? nil : cell.rsrq].compactMap { $0 }.max()
+            byIdentity[cell.id] = Entry(cell:cell,first:previous?.first ?? reading.time,last:reading.time,
+                                        bestRSRP:peakRSRP,bestRSRQ:peakRSRQ)
+        }
+        if byIdentity.count > 256 {
+            byIdentity = Dictionary(uniqueKeysWithValues:entries.prefix(256).map { ($0.id,$0) })
+        }
+    }
+}
+
+enum ConfigurationMatch: Equatable { case matched, different, unknown }
+enum CarrierActivity: String { case active = "نشط", idle = "خامل / مبلّغ", unobserved = "غير مبلّغ" }
+// A generic value and a mode-specific value are different sources even when
+// numerically equal. Never compare one side of a write against another source.
+enum NRMaskSource: Equatable {
+    case nsa, sa, generic(NetworkMode?), shared
+}
+enum NRMaskReading {
+    case unavailable, conflict, known(Set<Int>,NRMaskSource)
+    var source:NRMaskSource? {
+        if case .known(_,let source) = self { return source }
+        return nil
+    }
+    var bands:Set<Int>? {
+        if case .known(let bands,_) = self { return bands }
+        return nil
+    }
+    var conflictDetected:Bool {
+        if case .conflict = self { return true }
+        return false
+    }
+    init(_ snapshot:RadioSnapshot) {
+        let f = snapshot.fields, mode = NetworkMode.confirmed(f)
+        let nsa = snapshot.attachment == .nsa || mode == .nsa
+        let sa = snapshot.attachment == .sa || mode == .sa
+        let incompatible = (mode == .lte || mode == .wcdma) && (nsa || sa || snapshot.attachment == .nr)
+        guard !incompatible, !snapshot.modeUncertain, !(nsa && sa) else { self = .conflict; return }
+        func parse(_ key:String) -> Set<Int>? {
+            guard let raw = f[key], !raw.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else { return nil }
+            let values = raw.components(separatedBy:",").map { Int($0.trimmingCharacters(in:.whitespaces)) }
+            guard values.allSatisfy({ (1...1024).contains($0 ?? 0) }) else { return [] }
+            return Set(values.compactMap { $0 })
+        }
+        let generic = parse("nr5g_band_mask")
+        let standalone = parse("nr5g_sa_band_lock"), nonStandalone = parse("nr5g_nsa_band_lock")
+        if nsa || sa {
+            let specific = sa ? standalone : nonStandalone
+            if let specific {
+                guard !specific.isEmpty, generic == nil || generic == specific else { self = .conflict; return }
+                self = .known(specific,sa ? .sa : .nsa)
+            } else if let generic, !generic.isEmpty {
+                self = .known(generic,.generic(sa ? .sa : .nsa))
+            } else { self = generic == nil ? .unavailable : .conflict }
+        } else {
+            let available = [generic,standalone,nonStandalone].compactMap { $0 }
+            guard let value = available.first else { self = .unavailable; return }
+            guard !value.isEmpty, available.allSatisfy({ $0 == value }) else { self = .conflict; return }
+            if generic != nil { self = .known(value,.generic(mode)) }
+            else if standalone != nil && nonStandalone != nil { self = .known(value,.shared) }
+            else { self = .unavailable }
+        }
+    }
+}
+
+struct BandAudit {
+    let configuration: ConfigurationMatch
+    let active: Set<Int>
+    let idle: Set<Int>
+    let unobserved: Set<Int>
+    init(snapshot: RadioSnapshot, nr: Bool, bands: Set<Int>, automatic: Bool, comparable:Bool = true) {
+        let reported = comparable ? Self.configured(snapshot, nr:nr) : nil
+        let requested = automatic ? Set(nr ? RouterProtocol.nrAutoBands : RouterProtocol.lteBands) : bands
+        if let reported { configuration = reported == requested ? .matched : .different }
+        else { configuration = .unknown }
+        let live = Self.active(snapshot,nr:nr)
+        active = requested.intersection(live)
+        let reportedSecondary = nr ? Set<Int>() : Set(snapshot.secondary.map(\.band))
+        idle = requested.intersection(reportedSecondary).subtracting(live)
+        unobserved = automatic ? [] : requested.subtracting(active).subtracting(idle)
+    }
+    static func configured(_ snapshot: RadioSnapshot, nr: Bool) -> Set<Int>? {
+        let f = snapshot.fields
+        if nr { return NRMaskReading(snapshot).bands }
+        guard let mask = RadioNumber.hex(f["lte_band_lock"]), mask != 0 else { return nil }
+        return Set((1...64).filter { mask & (UInt64(1) << ($0-1)) != 0 })
+    }
+    static func active(_ snapshot: RadioSnapshot,nr:Bool) -> Set<Int> {
+        if nr {
+            guard snapshot.liveNR, let band = snapshot.nr, let n = Int(band.dropFirst()) else { return [] }
+            return [n]
+        }
+        guard snapshot.liveLTE, let band = snapshot.lte, let n = Int(band.dropFirst()) else { return [] }
+        var result:Set<Int> = [n]
+        if snapshot.lteCAActive { result.formUnion(snapshot.secondary.map(\.band)) }
+        return result
+    }
+    static func activity(_ snapshot: RadioSnapshot,nr:Bool,band:Int) -> CarrierActivity {
+        if active(snapshot,nr:nr).contains(band) { return .active }
+        if !nr && snapshot.secondary.contains(where:{ $0.band == band }) { return .idle }
+        return .unobserved
+    }
+    var label: String {
+        switch configuration {
+        case .matched: return "القناع المبلّغ مطابق للاختيار"
+        case .different: return "القناع المبلّغ مختلف عن الاختيار"
+        case .unknown: return "لم يبلّغ الراوتر قناعًا قابلًا للتحقق"
+        }
+    }
+}
+
+enum NetworkMode: String, CaseIterable, Identifiable {
+    case auto = "WL_AND_5G"
+    case autoAlt = "4G_AND_5G"
+    case networkAuto = "NETWORK_auto"
+    case nsa = "LTE_AND_5G"
+    case sa = "Only_5G"
+    case lte = "Only_LTE"
+    case wcdma = "Only_WCDMA"
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .auto,.autoAlt,.networkAuto: return "تلقائي 4G/5G"
+        case .nsa: return "5G NSA"
+        case .sa: return "5G SA فقط"
+        case .lte: return "4G فقط"
+        case .wcdma: return "3G فقط"
+        }
+    }
+    static func reported(_ fields:[String:String]) -> Set<String> {
+        Set(["net_select","net_select_mode","current_network_mode"].compactMap {
+            fields[$0]?.trimmingCharacters(in:.whitespacesAndNewlines).uppercased()
+        }.filter { !$0.isEmpty })
+    }
+    static func confirmed(_ fields:[String:String]) -> Self? {
+        let modes = reported(fields)
+        guard modes.count == 1, let value = modes.first else { return nil }
+        return allCases.first { $0.rawValue.uppercased() == value }
+    }
+    static func parseModes(_ config:String) -> Set<Self> {
+        FirmwareConfig(config)?.modes ?? []
+    }
+}
+// A deliberately small grammar over lexically sanitized source. A declaration
+// is evidence only if the whole document is static. Never evaluate the script.
+private enum FirmwareValue {
+    case string(String), scalar(String), field(String,String)
+    case object([String:FirmwareValue]), array([FirmwareValue])
+    var text:String? { if case .string(let s) = self { return s }; return nil }
+    var number:String? {
+        switch self { case .string(let s),.scalar(let s): return s; default: return nil }
+    }
+}
+
+private struct FirmwareLiteral {
+    typealias Object = [String:FirmwareValue]
+    private var tokens:ArraySlice<String>
+    init?(_ source:String) {
+        guard source.utf8.count <= 262144,
+              let token = try? NSRegularExpression(pattern:#"'[^']*'|"[^"]*"|[A-Za-z0-9_$]+|[^\s]"#) else { return nil }
+        var result = [String]()
+        token.enumerateMatches(in:source,range:NSRange(source.startIndex...,in:source)) { match,_,stop in
+            if result.count >= 32768 { stop.pointee = true; return }
+            if let match, let span = Range(match.range,in:source) { result.append(String(source[span])) }
+        }
+        guard result.count < 32768 else { return nil }
+        tokens = result[...]
+    }
+    private mutating func take(_ symbol:String) -> Bool {
+        guard tokens.first == symbol else { return false }
+        tokens.removeFirst()
+        return true
+    }
+    private func string(_ token:String) -> String? {
+        guard token.first == "'" || token.first == "\"" else { return nil }
+        return String(token.dropFirst().dropLast())
+    }
+    private func identifier(_ token:String) -> Bool {
+        guard let c = token.first else { return false }
+        return c.isLetter || c == "_" || c == "$"
+    }
+    private mutating func object(_ depth:Int, input:String?, braced:Bool) -> Object? {
+        var fields = Object()
+        while true {
+            if braced ? take("}") : tokens.isEmpty { return fields }
+            guard let raw = tokens.popFirst(), identifier(raw) || string(raw) != nil else { return nil }
+            let key = string(raw) ?? raw
+            guard !key.isEmpty, key != "__proto__", fields[key] == nil, take(":"),
+                  let value = value(depth+1,input:input) else { return nil }
+            fields[key] = value
+            if !take(",") { return (braced ? take("}") : tokens.isEmpty) ? fields : nil }
+        }
+    }
+    private mutating func value(_ depth:Int,input:String?) -> FirmwareValue? {
+        guard depth <= 12 else { return nil }
+        if take("{") { return object(depth,input:input,braced:true).map(FirmwareValue.object) }
+        if take("[") {
+            var list = [FirmwareValue]()
+            while !take("]") {
+                guard let next = value(depth+1,input:input) else { return nil }
+                list.append(next)
+                if !take(",") { return take("]") ? .array(list) : nil }
+            }
+            return .array(list)
+        }
+        guard let raw = tokens.popFirst() else { return nil }
+        if let s = string(raw) { return .string(s) }
+        if raw == input, take("."), let name = tokens.popFirst(), identifier(name) { return .field(raw,name) }
+        if ["true","false","null"].contains(raw) || raw.allSatisfy({ $0.isNumber }) { return .scalar(raw) }
+        return nil
+    }
+    mutating func document() -> Object? {
+        while take("var") || take("const") || take("let") {
+            guard let name = tokens.popFirst(), identifier(name), take("=") else { return nil }
+            if let raw = tokens.first, string(raw) != nil {
+                tokens.removeFirst()
+                guard take(";") else { return nil }
+                continue
+            }
+            guard take("{"), let fields = object(0,input:nil,braced:true) else { return nil }
+            _ = take(";")
+            return tokens.isEmpty ? fields : nil
+        }
+        let braced = take("{")
+        guard let fields = object(0,input:nil,braced:braced), tokens.isEmpty else { return nil }
+        return fields
+    }
+    private mutating func returnedCommand(input:String?) -> String? {
+        guard take("{"), let fields = object(0,input:input,braced:true),
+              let command = fields["goformId"]?.text else { return nil }
+        func forwarded(_ key:String) -> Bool {
+            guard case .field(let base,let name) = fields[key] else { return false }
+            return base == input && key == name
+        }
+        switch command {
+        case "BAND_SELECT":
+            guard fields.count == 5, fields["is_gw_band"]?.number == "0", fields["gw_band_mask"]?.number == "0",
+                  fields["is_lte_band"]?.number == "1", forwarded("lte_band_mask") else { return nil }
+        case "WAN_PERFORM_NR5G_BAND_LOCK":
+            guard fields.count == 2, forwarded("nr5g_band_mask") else { return nil }
+        default: guard fields.count == 1 else { return nil }
+        }
+        return command
+    }
+    // Parse complete declarations. No identifier is looked up outside the
+    // enclosing function, and no JS (including expressions) is evaluated.
+    private mutating func variable() -> String? {
+        guard let name = tokens.popFirst(), identifier(name) else { return nil }
+        return name
+    }
+    private mutating func assignments(input:String?,arguments:[String]) -> String? {
+        guard let input, take("var"), let request = variable(), !arguments.contains(request),
+              take("="), take("{"), take("}"), take(";"), take("return") else { return nil }
+        var names = Set<String>()
+        var command:String?
+        while take(request) {
+            if tokens.first != "." { break }
+            guard take("."), let key = variable(), names.insert(key).inserted, take("=") else { return nil }
+            switch key {
+            case "isTest": guard take("ci") else { return nil }
+            case "goformId":
+                guard let raw = tokens.popFirst(), let value = string(raw), !value.isEmpty else { return nil }
+                command = value
+            default:
+                guard take(input), take("."), take(key) else { return nil }
+            }
+            guard take(","), tokens.first == request else { return nil }
+        }
+        guard let command else { return nil }
+        var required:Set<String> = ["goformId","isTest"]
+        switch command {
+        case "BAND_SELECT": required.formUnion(["lte_band_mask","is_lte_band","gw_band_mask","is_gw_band"])
+        case "WAN_PERFORM_NR5G_BAND_LOCK": required.insert("nr5g_band_mask")
+        default: break
+        }
+        return names == required ? command : nil
+    }
+    private mutating func builder() -> (name:String,command:String)? {
+        guard take("function"), let name = variable(), take("(") else { return nil }
+        var arguments = [String]()
+        if !take(")") {
+            repeat {
+                guard let parameter = variable(), !arguments.contains(parameter), arguments.count < 2 else { return nil }
+                arguments.append(parameter)
+            } while take(",")
+            guard take(")") else { return nil }
+        }
+        guard take("{") else { return nil }
+        let command = take("return") ? returnedCommand(input:arguments.first)
+            : assignments(input:arguments.first,arguments:arguments)
+        _ = take(";")
+        guard let command, take("}") else { return nil }
+        return (name,command)
+    }
+    // Standalone services must consist entirely of simple, unique declarations.
+    // A declaration embedded in an expression or followed by a mutation fails.
+    mutating func declarations() -> Set<String> {
+        var names = Set<String>(), commands = Set<String>()
+        while !tokens.isEmpty {
+            guard let request = builder(), names.insert(request.name).inserted else { return [] }
+            commands.insert(request.command)
+            _ = take(";")
+        }
+        return commands
+    }
+    mutating func wrapper() -> String? {
+        guard take("function") else { return nil }
+        if tokens.first != "(" && variable() == nil { return nil }
+        guard take("("), take(")"), take("{"), let request = builder() else { return nil }
+        _ = take(";")
+        if take("return") {
+            // A module exporting its sole literal builder.
+            guard take(request.name) else { return nil }
+        } else {
+            // Native B11: the only declarations in this scope are the builder
+            // and the response handler. Both must be passed to the dispatcher
+            // unchanged. A later hoisted declaration also invalidates the scope.
+            guard take("function"), let handler = variable(),
+                  Set([handler,request.name,"s","arguments"]).count == 4,
+                  take("("), let input = variable(), take(")"), take("{"),
+                  take("return"), take(input), take("|"), take("|"), take("ui") else { return nil }
+            _ = take(";")
+            guard take("}") else { return nil }
+            _ = take(";")
+            guard take("return"), take("s"), take("("), take("arguments"), take(","), take("{"), take("}"),
+                  take(","), take(request.name), take(","), take(handler), take(","), take("null"),
+                  take(","), take("!"), take("0"), take(")") else { return nil }
+        }
+        _ = take(";")
+        guard take("}"), tokens.isEmpty else { return nil }
+        return request.command
+    }
+}
+
+private struct FirmwareConfig {
+    let fields:FirmwareLiteral.Object
+    init?(_ text:String) {
+        guard var parser = FirmwareLiteral(text), let fields = parser.document() else { return nil }
+        self.fields = fields
+    }
+    var modes:Set<NetworkMode> {
+        guard case .array(let items) = fields["AUTO_MODES"] else { return [] }
+        var modes = Set<NetworkMode>()
+        for item in items {
+            guard case .object(let row) = item, let raw = row["value"]?.text, !raw.isEmpty else { return [] }
+            if let mode = NetworkMode(rawValue:raw) { modes.insert(mode) }
+        }
+        return modes
+    }
+    var bridge:Bool { fields["bridge"]?.text == "LTE_BRIDGE" && fields["LTE_BRIDGE"] == nil }
+}
+
+enum ServiceRead: Error, Equatable {
+    case pending, read, missing, unavailable, oversized, encoding, wrongContent, malformed, expired, http(Int)
+    var label:String {
+        switch self {
+        case .pending: return "لم يُفحص الملف بعد"
+        case .read: return "تمت قراءة الملف"
+        case .missing: return "الملف فارغ أو غير موجود"
+        case .unavailable: return "تعذّر الوصول إلى الملف"
+        case .oversized: return "حجم الملف يتجاوز حد القراءة"
+        case .encoding: return "ترميز النص غير مقروء"
+        case .wrongContent: return "وصلت صفحة أو بيانات بدل ملف الواجهة"
+        case .malformed: return "تعذّر تحليل نص الواجهة"
+        case .expired: return "انتهت الجلسة، أعد الاتصال"
+        case .http(let status): return "تعذّرت القراءة · HTTP " + String(status)
+        }
+    }
+}
+
+struct RouterCapabilities {
+    var serviceRead:ServiceRead = .pending
+    var rebootInModule = false
+    var restartEvidence:String {
+        if reboot { return rebootInModule ? "وُجد أمر إعادة التشغيل في ملف محلي إضافي" : "وُجد أمر إعادة التشغيل في service.js" }
+        if serviceRead == .pending { return "افحص التوافق أولًا" }
+        return inspected ? "لم يظهر طلب إعادة تشغيل بصيغة مؤكدة" : "لم تكتمل القراءة للتحقق من إعادة التشغيل"
+    }
+    var lteBands = false
+    var nrBands = false
+    var inspected = false
+    var modeCommand = false
+    var modes = Set<NetworkMode>()
+    var lteCell = false
+    var nrCell = false
+    var bridge = false
+    var wan = false
+    var dns = false
+    var reboot = false
+    // Scan ASCII JS delimiters in one pass, without executing code. A regexp can
+    // end in an escaped slash and a delimiter (\/ / without the space). Treating
+    // those two slashes as a comment discards the rest of a minified service.
+    private static func code(_ source:String,keepPaths:Bool = false) -> String? {
+        // Normalize ECMAScript line separators before masking block comments.
+        let bytes = Array(source.replacingOccurrences(of:"\u{2028}",with:"\n")
+            .replacingOccurrences(of:"\u{2029}",with:"\n").utf8)
+        var out = bytes, i = 0
+        func word(_ b:UInt8) -> Bool {
+            (65...90).contains(b) || (97...122).contains(b) || (48...57).contains(b) || b == 95 || b == 36 || b >= 128
+        }
+        func mask(from start:Int,comment:Bool = false) {
+            for j in start..<i where bytes[j] != 10 && bytes[j] != 13 { out[j] = 32 }
+            if !comment { out[start] = 63 } // opaque expression, never a static value
+        }
+        func quoted(_ quote:UInt8,depth:Int) -> Bool {
+            i += 1
+            while i < bytes.count {
+                let b = bytes[i]
+                i += 1
+                if b == quote { return true }
+                if b == 92 { i += 1; continue }
+                if quote == 96 && b == 36 && i < bytes.count && bytes[i] == 123 {
+                    i += 1
+                    guard scan(depth:depth+1) else { return false }
+                } else if quote != 96 && (b == 10 || b == 13) { return false }
+            }
+            return false
+        }
+        func regexp() -> Bool {
+            i += 1
+            var inClass = false
+            while i < bytes.count {
+                let b = bytes[i]
+                i += 1
+                if b == 92 { i += 1; continue }
+                if b == 10 || b == 13 { return false }
+                if b == 91 { inClass = true }
+                if b == 93 { inClass = false }
+                if b == 47 && !inClass {
+                    while i < bytes.count && word(bytes[i]) { i += 1 }
+                    return true
+                }
+            }
+            return false
+        }
+        func scan(depth:Int) -> Bool {
+            guard depth <= 12 else { return false }
+            var operand = true, control = false
+            var stack = [(closing:UInt8, control:Bool)]()
+            while i < bytes.count {
+                let start = i, b = bytes[i]
+                let next:UInt8 = i+1 < bytes.count ? bytes[i+1] : 0
+                if b <= 32 { i += 1; continue }
+                if b == 47 && next == 47 {
+                    i += 2
+                    while i < bytes.count && bytes[i] != 10 && bytes[i] != 13 { i += 1 }
+                    mask(from:start,comment:true)
+                } else if b == 47 && next == 42 {
+                    i += 2
+                    while i+1 < bytes.count && !(bytes[i] == 42 && bytes[i+1] == 47) { i += 1 }
+                    guard i+1 < bytes.count else { return false }
+                    i += 2; mask(from:start,comment:true)
+                } else if b == 34 || b == 39 || b == 96 {
+                    guard quoted(b,depth:depth) else { return false }
+                    if b == 96 || !bytes[(start+1)..<(i-1)].allSatisfy({ word($0) || (keepPaths && ($0 == 47 || $0 == 46 || $0 == 45)) }) {
+                        mask(from:start)
+                        // Preserve a static string's type for labels such as
+                        // "4G only", without retaining executable-looking text.
+                        if b != 96 { out[start] = 39; out[start+1] = 39 }
+                    }
+                    operand = false
+                } else if b == 47 && operand {
+                    guard regexp() else { return false }
+                    mask(from:start); operand = false
+                } else if word(b) {
+                    repeat { i += 1 } while i < bytes.count && word(bytes[i])
+                    let token = String(decoding:bytes[start..<i],as:UTF8.self)
+                    switch token {
+                    case "if","while","for","with","switch","catch": control = true; operand = true
+                    case "break","continue","return","case","throw","typeof","void","new","delete","in","of","instanceof","yield","await","else","do":
+                        operand = true
+                    default: operand = false
+                    }
+                } else {
+                    i += 1
+                    switch b {
+                    case 123,40,91:
+                        stack.append((b == 123 ? 125 : (b == 40 ? 41 : 93),control))
+                        operand = true
+                    case 125,41,93:
+                        if depth > 0 && b == 125 && stack.isEmpty { return true }
+                        guard let opening = stack.popLast(), opening.closing == b else { return false }
+                        operand = b == 125 || (b == 41 && opening.control)
+                    case 46: operand = false
+                    case 43,45: if b == next { i += 1 } else { operand = true }
+                    default: operand = true
+                    }
+                    control = false
+                }
+            }
+            return depth == 0 && stack.isEmpty
+        }
+        guard scan(depth:0) else { return nil }
+        return String(decoding:out,as:UTF8.self)
+    }
+
+    enum DeviceConfig { case absent, invalid, path(String) }
+    static func deviceConfig(in source:String) -> DeviceConfig {
+        guard let text = code(source,keepPaths:true) else { return .invalid }
+        guard text.contains("DEVICE") else { return .absent }
+        guard let config = FirmwareConfig(text) else { return .invalid }
+        guard let device = config.fields["DEVICE"] else { return .absent }
+        guard let path = device.text,
+              path.range(of:#"\A[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*\z"#,options:.regularExpression) != nil else { return .invalid }
+        return .path("js/config/" + path + "/config.js")
+    }
+
+    static func modules(in source:String) -> [String] {
+        let quoted = #"['"](/?js/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+\.js)['"]"#
+        guard let regex = try? NSRegularExpression(pattern:quoted) else { return [] }
+        guard let safe = code(source,keepPaths:true) else { return [] }
+        return regex.matches(in:safe,range:NSRange(safe.startIndex...,in:safe)).compactMap {
+            guard let range = Range($0.range(at:1),in:safe) else { return nil }
+            let path = String(safe[range])
+            return path.hasPrefix("/") ? String(path.dropFirst()) : path
+        }
+    }
+
+    private static func commands(in source:String) -> Set<String> {
+        guard source.contains("goformId") else { return [] }
+        // The lexer above already masked comments, regexes, strings containing
+        // delimiters and templates. Mark ASI before the token cursor drops spaces.
+        func parser(_ body:String) -> FirmwareLiteral? {
+            FirmwareLiteral(body.replacingOccurrences(of:#"(?<![\w$])return[ \t]*[\r\n]"#,
+                with:"return ?",options:.regularExpression))
+        }
+        var result = Set<String>()
+        if source.utf8.count <= 65536, var file = parser(source) {
+            result = file.declarations()
+            if !result.isEmpty { return result }
+        }
+        // Locate candidate wrappers, then consume their entire balanced scope.
+        // Bound work per candidate even in large, unrelated minified bundles.
+        // Look ahead for the inner declaration without consuming its token.
+        // It can itself be the first wrapper in an enclosing module.
+        let header = #"(?<![\w$])function\b\s*(?:[A-Za-z_$][A-Za-z_$0-9]*)?\s*\(\s*\)\s*(\{)\s*(?=function\b)"#
+        if let re = try? NSRegularExpression(pattern:header) {
+            let bytes = source.utf8
+            re.enumerateMatches(in:source,range:NSRange(source.startIndex...,in:source)) { match,_,_ in
+                guard let match, let start = Range(match.range,in:source)?.lowerBound,
+                      let open = Range(match.range(at:1),in:source)?.lowerBound else { return }
+                var depth = 0
+                for index in bytes[open...].prefix(8192).indices {
+                    if bytes[index] == 123 { depth += 1 }
+                    if bytes[index] == 125 {
+                        depth -= 1
+                        if depth == 0 {
+                            let body = source[start...index]
+                            if body.contains("goformId"), var scope = parser(String(body)), let command = scope.wrapper() {
+                                result.insert(command)
+                            }
+                            break
+                        }
+                    }
+                }
+            }
+        }
+        // Legacy declarative services: only a sole, immutable descriptor,
+        // never an arbitrary variable within a script or an unused band object.
+        if source.utf8.count < 512,
+           source.range(of:#"\A\s*(var|const|let)\s+[A-Za-z_$][\w$]*\s*=\s*\{[^{};]*\}\s*;?\s*\z"#,options:.regularExpression) != nil,
+           var parser = FirmwareLiteral(source), let fields = parser.document(), fields.count == 1,
+           let command = fields["goformId"]?.text,
+           ["SET_BEARER_PREFERENCE","OPERATION_MODE","APN_PROC_EX"].contains(command) {
+            result.insert(command)
+        }
+        return result
+    }
+
+    static func from(service:String,config:String,modules:[String] = [],complete:Bool = true,localConfig:String? = nil) -> Self {
+        let primary = code(service)
+        let sources = ([primary] + modules.map { code($0) }).compactMap { $0 }
+        // A fully scanned file may still contain no usable static declaration.
+        let documents = [config] + [localConfig].compactMap { $0 }
+        let scanned = documents.compactMap { code($0,keepPaths:true) }
+        let configs = scanned.compactMap(FirmwareConfig.init)
+        let parsed = sources.count == modules.count + 1 && scanned.count == documents.count
+        let valid = configs.count == documents.count
+        let modes = configs.filter { $0.fields["AUTO_MODES"] != nil }
+        let bridges = configs.filter { $0.fields["bridge"] != nil || $0.fields["LTE_BRIDGE"] != nil }
+        let commands = Set(sources.flatMap { Self.commands(in:$0) })
+        func supports(_ command:String) -> Bool { commands.contains(command) }
+        let modeCommand = supports("SET_BEARER_PREFERENCE")
+        return Self(serviceRead:service.isEmpty ? .missing : (primary == nil ? .malformed : .read),
+             lteBands:supports("BAND_SELECT"),
+             nrBands:supports("WAN_PERFORM_NR5G_BAND_LOCK"),inspected:complete && parsed && !service.isEmpty,
+             modeCommand:modeCommand,modes:modeCommand && valid && modes.count == 1 ? modes[0].modes : [],
+             lteCell:supports("LTE_LOCK_CELL_SET"),nrCell:supports("NR5G_LOCK_CELL_SET"),
+             bridge:supports("OPERATION_MODE") && valid && bridges.count == 1 && bridges[0].bridge,
+             wan:supports("CONNECT_NETWORK"),dns:supports("APN_PROC_EX"),reboot:supports("REBOOT_DEVICE"))
+    }
+}
+
+struct DNSChoice: Equatable {
+    let primary: String
+    let secondary: String
+    let automatic: Bool
+    init?(primary: String, secondary: String, automatic: Bool) {
+        let a = primary.trimmingCharacters(in:.whitespacesAndNewlines), b = secondary.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard automatic || (Self.validIPv4(a) && (b.isEmpty || Self.validIPv4(b))) else { return nil }
+        self.primary = automatic ? "" : a; self.secondary = automatic ? "" : b; self.automatic = automatic
+    }
+    static func validIPv4(_ value:String) -> Bool {
+        var address = in_addr()
+        return !value.utf8.contains(0) && value != "0.0.0.0" && value != "255.255.255.255" &&
+            value.withCString { inet_pton(AF_INET,$0,&address) } == 1
+    }
+}
+
+struct APNChange {
+    static let fields = "Current_index,m_profile_name,profile_name,apn_mode,pdp_type,pdp_type_roaming,wan_apn,wan_dial,apn_select,pdp_select,pdp_addr,ppp_auth_mode,ppp_username,ppp_passwd,ipv6_wan_apn,ipv6_pdp_type,ipv6_ppp_auth_mode,ipv6_ppp_username,ipv6_ppp_passwd,ipv6_dns_mode,ipv6_prefer_dns_manual,ipv6_standby_dns_manual,dns_mode,prefer_dns_manual,standby_dns_manual,loginfo"
+    let save: [String:String]
+    let activate: [String:String]
+    private static func validIPv6(_ value:String) -> Bool {
+        var address = in6_addr()
+        return !value.utf8.contains(0) && value.withCString { inet_pton(AF_INET6,$0,&address) } == 1
+    }
+    private static func validAPN(_ apn:String) -> Bool {
+        guard !apn.isEmpty else { return false }
+        return apn.split(separator:".",omittingEmptySubsequences:false).allSatisfy { label in
+            !label.isEmpty && label.utf8.count <= 63 && label.first != "-" && label.last != "-" &&
+            label.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }
+        }
+    }
+    private static func masked(_ value:String) -> Bool {
+        !value.isEmpty && value.allSatisfy { $0 == "*" || $0 == "•" || $0 == "●" }
+    }
+    private static func credentials(_ mode:String,_ user:String,_ password:String) -> Bool {
+        let user = user.trimmingCharacters(in:.whitespacesAndNewlines)
+        let password = password.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard !masked(user), !masked(password) else { return false }
+        switch mode.lowercased() {
+        case "none": return true
+        case "pap","chap","pap_chap","pap_or_chap","auto": return !user.isEmpty && !password.isEmpty
+        default: return false
+        }
+    }
+    init?(fields f: [String:String],dns:DNSChoice) {
+        switch f["pdp_select"]?.lowercased() {
+        case "manual","static":
+            guard let address = f["pdp_addr"], DNSChoice.validIPv4(address) else { return nil }
+        case nil,"","auto","dynamic": break
+        default: return nil
+        }
+        guard f["apn_mode"]?.lowercased() == "manual", let rawIndex = f["Current_index"], let index = Int(rawIndex), (0...32).contains(index),
+              let name = [f["m_profile_name"],f["profile_name"]].compactMap({$0}).first(where:{
+                  !$0.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty && $0.rangeOfCharacter(from:.controlCharacters) == nil
+              }),
+              let pdp = f["pdp_type"], ["IP","IPv4","IPv4v6","IPV4V6"].contains(pdp),
+              let roaming = f["pdp_type_roaming"], ["IP","IPv4","IPv6","IPv4v6","IPV4V6"].contains(roaming),
+              let apn = f["wan_apn"], Self.validAPN(apn),
+              let auth = f["ppp_auth_mode"], !auth.isEmpty, let username = f["ppp_username"], let password = f["ppp_passwd"],
+              Self.credentials(auth,username,password) else { return nil }
+        let dual = pdp.uppercased() == "IPV4V6" || roaming.uppercased().contains("V6") || f["ipv6_wan_apn"]?.isEmpty == false
+        let v6Keys = ["ipv6_wan_apn","ipv6_pdp_type","ipv6_ppp_auth_mode","ipv6_ppp_username","ipv6_ppp_passwd","ipv6_dns_mode","ipv6_prefer_dns_manual","ipv6_standby_dns_manual"]
+        if dual {
+            guard v6Keys.allSatisfy({ f[$0] != nil }),
+                  let pdp6 = f["ipv6_pdp_type"], ["IPV6","IPV4V6"].contains(pdp6.uppercased()),
+                  ["ipv6_wan_apn","ipv6_ppp_auth_mode","ipv6_dns_mode"].allSatisfy({
+                    f[$0]?.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty == false
+                  }), let u = f["ipv6_ppp_username"], let p = f["ipv6_ppp_passwd"],
+                  Self.credentials(f["ipv6_ppp_auth_mode"] ?? "",u,p) else { return nil }
+            guard let apn6 = f["ipv6_wan_apn"], Self.validAPN(apn6),
+                  let primary = f["ipv6_prefer_dns_manual"], let secondary = f["ipv6_standby_dns_manual"],
+                  let mode = f["ipv6_dns_mode"]?.lowercased(), ["auto","manual"].contains(mode),
+                  (mode == "auto" && primary.isEmpty) || Self.validIPv6(primary),
+                  secondary.isEmpty || Self.validIPv6(secondary) else { return nil }
+        }
+        var body = ["goformId":"APN_PROC_EX","apn_action":"save","apn_mode":"manual","profile_name":name,
+                    "pdp_type":pdp,"pdp_type_roaming":roaming,"wan_apn":apn,"index":String(index),
+                    "dns_mode":dns.automatic ? "auto" : "manual","prefer_dns_manual":dns.primary,"standby_dns_manual":dns.secondary]
+        for key in ["wan_dial","apn_select","pdp_select","pdp_addr","ppp_auth_mode","ppp_username","ppp_passwd"] + (dual ? v6Keys : []) {
+            if let value = f[key] { body[key] = value }
+        }
+        save = body
+        activate = ["goformId":"APN_PROC_EX","apn_action":"set_default","set_default_flag":"1","apn_mode":"manual",
+                    "pdp_type":pdp,"pdp_type_roaming":roaming,"index":String(index)]
+    }
+}
+struct ProbeSummary {
+    let samples: [Double?]
+    var average: Double? {
+        let valid = samples.compactMap { $0 }
+        return valid.isEmpty ? nil : valid.reduce(0,+)/Double(valid.count)
+    }
+    var jitter: Double? {
+        let valid = samples.compactMap { $0 }
+        guard valid.count > 1 else { return nil }
+        return zip(valid.dropFirst(),valid).map { abs($0.0-$0.1) }.reduce(0,+)/Double(valid.count-1)
+    }
+    var failurePercent: Double? {
+        samples.isEmpty ? nil : 100*Double(samples.filter{$0 == nil}.count)/Double(samples.count)
+    }
+}
+
+struct AuditSelection: Equatable {
+    let bands: Set<Int>
+    let automatic: Bool
+    var nrSource:NRMaskSource? = nil
+    func result(_ fields:[String:String],nr:Bool) -> BandAudit {
+        let radio = RadioSnapshot(fields:fields)
+        let comparable = !nr || (nrSource != nil && nrSource == NRMaskReading(radio).source)
+        return BandAudit(snapshot:radio,nr:nr,bands:bands,automatic:automatic,comparable:comparable)
+    }
+}
+
+enum AdvancedCommand: Equatable, Identifiable {
+    case mode(NetworkMode), dns(DNSChoice), lteCell(Int,Int,Bool), nrCell(Int,Int,Int,Int,Bool)
+    case bridge(Bool), wan(Bool), reboot, resetBands
+    var id: String { title }
+    var title: String {
+        switch self {
+        case .mode(let mode): return "تغيير الوضع إلى " + mode.title
+        case .dns(let dns): return dns.automatic ? "استعادة DNS التلقائي" : "تغيير DNS"
+        case .lteCell(_,_,let clear): return clear ? "إلغاء قفل خلية 4G" : "قفل خلية 4G"
+        case .nrCell(_,_,_,_,let clear): return clear ? "إلغاء قفل خلية 5G" : "قفل خلية 5G"
+        case .bridge(let enabled): return enabled ? "تفعيل وضع الجسر" : "استعادة وضع الراوتر"
+        case .wan(let connect): return connect ? "اتصال بيانات الشبكة" : "قطع بيانات الشبكة"
+        case .reboot: return "إعادة تشغيل الراوتر"
+        case .resetBands: return "استعادة ترددات 4G و5G"
+        }
+    }
+    var warning: String {
+        switch self {
+        case .lteCell(let pci,let channel,let clear):
+            return (clear ? "" : "PCI \(pci) · EARFCN \(channel)\n") + "قد ينقطع الاتصال وقد يحتاج الفيرموير إعادة التشغيل أو إعادة ضبط الراوتر لإلغاء القفل. لن تتم إعادة التشغيل تلقائيًا."
+        case .nrCell(let pci,let channel,let band,let scs,let clear):
+            return (clear ? "" : "PCI \(pci) · ARFCN \(channel) · n\(band) · SCS \(scs)\n") + "قد يؤدي قفل الخلية إلى انقطاع الاتصال. تأكد من القيم ودعم إصدار الفيرموير."
+        case .dns(let dns):
+            return (dns.automatic ? "DNS التلقائي" : dns.primary + (dns.secondary.isEmpty ? "" : " / " + dns.secondary)) + "\nيتطلب ملف APN يدويًا مكتملًا. لن يُحوّل التطبيق ملفًا تلقائيًا. قد ينقطع الإنترنت."
+        case .bridge:
+            return "قد تفقد الوصول إلى الراوتر وتحتاج اتصال Ethernet لتعيد وضع الراوتر. لا تستخدمه دون معرفة طريقة الاستعادة."
+        case .resetBands:
+            return "يُطبّق قناع التلقائي المعروف لهذا التطبيق على 4G ثم 5G بأمرين مستقلين؛ ليست قائمة قدرات مؤكدة للفيرموير. قد ينقطع الإنترنت."
+        case .reboot: return "سينقطع اتصال جميع الأجهزة مؤقتًا. يتابع التطبيق عودة القراءة بعد طلب واحد، وقد تحتاج إلى إعادة الاتصال يدويًا."
+        case .wan,.mode: return "قد ينقطع اتصال الإنترنت. لن يعاد إرسال الأمر تلقائيًا."
+        }
+    }
+    func readback(_ fields:[String:String]) -> String {
+        guard !fields.isEmpty else { return "بانتظار قراءة جديدة من الراوتر" }
+        func result(_ matched: Bool?) -> String {
+            guard let matched else { return "لم تتوفر قراءة للتحقق" }
+            return matched ? "الإعداد المبلّغ مطابق للطلب" : "الإعداد المبلّغ لم يطابق الطلب بعد"
+        }
+        switch self {
+        case .mode(let mode):
+            return result(NetworkMode.confirmed(fields).map { $0 == mode })
+        case .dns(let dns):
+            guard let mode = fields["dns_mode"], !mode.isEmpty else { return result(nil) }
+            guard ["auto","manual"].contains(mode) else { return result(nil) }
+            if mode == "manual" {
+                guard let a = fields["prefer_dns_manual"], let b = fields["standby_dns_manual"],
+                      DNSChoice(primary:a,secondary:b,automatic:false) != nil else { return result(nil) }
+            }
+            return result(dns.automatic ? mode == "auto" : mode == "manual" && fields["prefer_dns_manual"] == dns.primary && (fields["standby_dns_manual"] == dns.secondary))
+        case .lteCell(let pci,let channel,let clear):
+            guard let p = fields["lte_pci_lock"], let c = fields["lte_earfcn_lock"] else { return result(nil) }
+            let candidates = Set([Int(p),RadioNumber.hex(p).flatMap { Int(exactly:$0) }]
+                .compactMap { $0 }.filter { (0...503).contains($0) })
+            guard let earfcn = RadioSnapshot.channel(c,nr:false), candidates.count == 1,
+                  let actual = candidates.first else { return result(nil) }
+            return result(clear ? actual == 0 && earfcn == 0 : actual == pci && earfcn == channel)
+        case .nrCell(let pci,let channel,let band,let scs,let clear):
+            guard let raw = fields["nr5g_cell_lock"] else { return result(nil) }
+            let parts = raw.components(separatedBy:",").compactMap { Int($0) }
+            guard parts.count == 4, raw.components(separatedBy:",").count == 4,
+                  raw == "0,0,0,0" || ((0...1007).contains(parts[0]) && (1...3279165).contains(parts[1]) &&
+                  (1...1024).contains(parts[2]) && [15,30,60,120,240].contains(parts[3])) else { return result(nil) }
+            return result(clear ? raw == "0,0,0,0" : raw == [pci,channel,band,scs].map{String($0)}.joined(separator:","))
+        case .bridge(let enabled):
+            guard let mode = fields["opms_wan_mode"], !mode.isEmpty else { return result(nil) }
+            let value = mode.uppercased()
+            return result(enabled ? value == "LTE_BRIDGE" : value == "PPP")
+        case .wan(let connect):
+            guard let status = fields["ppp_status"]?.lowercased(), !status.isEmpty else { return result(nil) }
+            if ["disconnected","ppp_disconnected"].contains(status) { return result(!connect) }
+            if ["connected","ppp_connected"].contains(status) { return result(connect) }
+            return result(nil)
+        case .reboot: return "عاد الرد من الراوتر؛ لم نتأكد من حدوث إعادة التشغيل"
+        case .resetBands: return "راجع نتائج التحقق من قناعَي 4G و5G"
+        }
+    }
+}
+
+enum RouterOperation: String {
+    case connection = "الاتصال"
+    case status = "قراءة الحالة"
+    case neighbor = "قراءة الجوار"
+    case capability = "توافق الفيرموير"
+    case bands = "تطبيق الترددات"
+    case restart = "إعادة التشغيل"
+}
+
+enum DiagnosticState: String {
+    case connected = "اتصال مؤكد"
+    case disconnected = "غير متصل"
+    case session = "جلسة الإدارة غير صالحة"
+    case readFailed = "تعذّرت القراءة"
+    case missingField = "المعلومة غير متاحة في الرد"
+    case unknownData = "الصيغة أو الهوية غير مؤكدة"
+    case fresh = "وصلت قراءة حديثة"
+    case checking = "جارٍ التحقق"
+    case unannounced = "الأمر غير معلن"
+    case incompleteEvidence = "فحص الدعم غير مكتمل"
+    case blocked = "لم يُرسل الطلب"
+    case refused = "رفض الراوتر الطلب"
+    case unconfirmed = "تعذّر تأكيد نتيجة الطلب"
+    case accepted = "قُبل الطلب ولم تتأكد القراءة اللاحقة"
+    case match = "القيمة بعد القراءة مطابقة"
+    case different = "القيمة بعد القراءة مختلفة"
+    case waiting = "بانتظار عودة الراوتر"
+    case returned = "عاد الراوتر وتأكدت القراءة"
+    case timeout = "انتهت المهلة دون تأكيد العودة"
+
+    static func from(_ error:Error) -> Self {
+        switch error {
+        case RouterError.noSession, RouterError.loginRejected: return .session
+        case RouterError.staleReading, RouterError.changedNRCell: return .blocked
+        case RouterError.unsupported: return .unannounced
+        case RouterError.capabilityReadFailed: return .incompleteEvidence
+        case RouterError.rejected: return .refused
+        default: return .unconfirmed
+        }
+    }
+}
+
+struct DiagnosticReport {
+    struct Event: Identifiable {
+        let id = UUID()
+        let time: Date
+        let operation: RouterOperation
+        let state: DiagnosticState
+    }
+
+    private(set) var events: [Event] = []
+    mutating func record(_ operation:RouterOperation,_ state:DiagnosticState,at time:Date = Date()) {
+        // Periodic sampling should not fill the report with the same outcome.
+        if events.first(where:{ $0.operation == operation })?.state == state { return }
+        events.insert(Event(time:time,operation:operation,state:state),at:0)
+        if events.count > 32 { events.removeLast(events.count - 32) }
+    }
+
+    var summary: String {
+        let iso = ISO8601DateFormatter()
+        return (["ZTE Messi — تشخيص محلي"] + events.map {
+            "\(iso.string(from:$0.time))   \($0.operation.rawValue)   \($0.state.rawValue)"
+        }).joined(separator:"\n")
+    }
+}
+
+struct RouterAdministration {
+    // Device UI references document these fields on some MC-family builds.
+    // A missing reply remains unknown. Read no credential, client list or SIM identifier.
+    static let keys = [
+        "apn_mode","m_profile_name","Current_index","wan_apn","ipv6_wan_apn","pdp_type","pdp_type_roaming",
+        "ipv6_pdp_type","simcard_roam","modem_main_state","ConnectionMode",
+        "wifi_access_sta_num","wifi_chip1_ssid1_ssid","wifi_chip2_ssid1_ssid",
+        "wifi_chip1_ssid1_max_access_num","wifi_chip2_ssid1_max_access_num",
+        "wifi_chip1_ssid1_access_sta_num","wifi_chip2_ssid1_access_sta_num","wifi_chip1_ssid1_wifi_coverage"
+    ]
+    private let fields: [String:String]
+    let time: Date
+
+    init(fields:[String:String],at time:Date) {
+        self.fields = fields.filter { Self.keys.contains($0.key) }
+        self.time = time
+    }
+
+    func text(_ key:String) -> String? {
+        guard let value = fields[key]?.trimmingCharacters(in:.whitespacesAndNewlines), !value.isEmpty else { return nil }
+        let clean = value.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) }
+        let result = String(String.UnicodeScalarView(clean).prefix(100))
+        return result.isEmpty ? nil : result
+    }
+
+    func count(_ key:String) -> String? {
+        guard let value = text(key).flatMap(Int.init), (0...4096).contains(value) else { return nil }
+        return String(value)
+    }
+
+    var roaming: String? {
+        switch text("simcard_roam") {
+        case "Home": return "على الشبكة المحلية"
+        case "Internal": return "تجوال محلي"
+        case "International": return "تجوال دولي"
+        default: return nil
+        }
+    }
+
+    var modemState: String? {
+        switch text("modem_main_state") {
+        case "modem_online": return "المودم متصل"
+        case "modem_offline": return "المودم غير متصل"
+        case "modem_detected": return "تعرّف الراوتر على المودم"
+        case "modem_undetected": return "المودم غير مكتشف"
+        case "modem_sim_state": return "جارٍ التحقق من الشريحة"
+        default: return nil
+        }
+    }
+}

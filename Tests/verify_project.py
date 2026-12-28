@@ -1,0 +1,69 @@
+"""Structural check only; run Swift checks and xcodebuild on macOS."""
+from pathlib import Path
+import re, plistlib, json, xml.etree.ElementTree as ET, hashlib
+root=Path(__file__).resolve().parents[1]
+api=(root/'ZTEControl/RouterAPI.swift').read_text()
+ui=(root/'ZTEControl/ZTEControlApp.swift').read_text()
+profile=(root/'ZTEControl/Profiles.swift').read_text()
+pbx=(root/'ZTEControl.xcodeproj/project.pbxproj').read_text()
+definitions=set(re.findall(r'^\s*([A-F0-9]{24}) =',pbx,re.M))
+references=set(re.findall(r'\b[A-F0-9]{24}\b',pbx))
+assert references==definitions and len(definitions)==55,(references-definitions,len(definitions))
+for path in re.findall(r'path = ([\w.]+);',pbx):
+    if path.endswith(('.swift','.plist','.xcassets')):
+        assert (root/'ZTEControl'/path).exists() or (root/'UITests'/path).exists(),path
+with (root/'ZTEControl/Info.plist').open('rb') as f:
+    info=plistlib.load(f)
+assert 'NSLocalNetworkUsageDescription' in info and info['CFBundleDisplayName']=='zte Messi'
+ET.parse(root/'ZTEControl.xcodeproj/xcshareddata/xcschemes/ZTEControl.xcscheme')
+for asset in root.rglob('Contents.json'): json.loads(asset.read_text())
+for field in ['BAND_SELECT','WAN_PERFORM_NR5G_BAND_LOCK','lte_band_mask','nr5g_band_mask','LD','SHA256','stok','AD']:
+    assert field in api,field
+mask=int(re.search(r'lteAutoMask: UInt64 = (0x[0-9A-F]+)',api).group(1),16)
+for band in [28,8,3,1,40,20,41,38]:
+    assert mask & (1<<(band-1)),band
+assert sum(1<<(i-1) for i in (1,3,20))==0x80005
+assert sum(1<<(i-1) for i in (28,8,3,1,40))==0x8008000085
+assert '"STC":[1,3,8,28,40]' in profile
+assert '"Mobily":[1,3,20,38,41]' in profile
+nr_auto_bands=set(map(int,re.search(r"static let nrAutoBands = \[([0-9, ]+)\]",api).group(1).split(",")))
+assert 40 not in nr_auto_bands
+assert 'nrBands = (nrAutoBands + [40]).sorted()' in api
+assert '(auto ? nrAutoBands : bands.sorted())' in api
+nr_bands=nr_auto_bands|{40}
+for carrier, expected in {"STC":{40,77,78},"Mobily":{41,77,78},"Zain":{41,78}}.items():
+    match=re.search(r'"'+carrier+r'": \[([0-9, ]+)\]',api)
+    assert set(map(int,match.group(1).split(",")))==expected
+    assert expected <= nr_bands
+assert 'draft.presets' in ui and 'RouterProtocol.saudiNRCores' in profile
+assert '[77,78,41,40,28,1]' in profile and 'draft.current.toggle(band)' in ui
+assert '3.3–4.2 GHz' in api and '3.3–3.8 GHz' in api
+
+assert 'kSecAttrAccessibleWhenUnlockedThisDeviceOnly' in profile
+assert 'config.allowsCellularAccess = false' in api
+assert 'completionHandler(nil)' in api
+assert 'WKWebView' not in api+ui+profile
+assert 'struct RadioSnapshot' in api and 'case active, waiting, single, unknown' in api
+assert 'net_select' in api and 'Z5g_rsrq' in api
+assert 'loginViaGET: true' in api
+assert 'func changeCombined' in profile and 'DisclosureGroup("خيارات الدمج"' in ui
+assert 'store.apply(item)' in ui and '.alert(item:$request)' in ui
+assert 'struct CombinedBandView' not in ui and 'struct JointBandPicker' not in ui
+assert 'NavigationStack { BandView(store:store) }' in ui
+assert '.disabled(!store.ready || !draft.current.valid)' in ui
+assert 'denials >= 2' in profile and 'startPolling(immediate: true)' in profile
+section=profile.split('func changeCombined',1)[1]
+assert section.index('RouterProtocol.lteMask') < section.index('current.setLTE')
+assert section.index('RouterProtocol.nrMask') < section.index('current.setLTE') < section.index('current.setNR')
+assert 'modeBlocksDual' in section
+diag=(root/'Diagnostics/Router_ReadOnly_Diagnostic.js').read_text()
+assert 'method:"GET"' in diag and 'redirect:"error"' in diag
+assert 'goform_set_cmd_process' not in diag
+assert 'https://' not in diag
+
+swift_checks=(root/'Tests/ProtocolChecks.swift').read_text()
+expected_hash=hashlib.sha256((hashlib.sha256(b'test-password').hexdigest().upper()+'TEST-CHALLENGE').encode()).hexdigest().upper()
+expected_ad=hashlib.md5((hashlib.md5(b'AB').hexdigest()+'C').encode()).hexdigest()
+assert expected_hash in swift_checks and expected_ad in swift_checks
+print('PASS: project references, property list, scheme, assets, endpoint fields, carrier presets, reference test vectors, credential/transport constraints.')
+print('NOT RUN: Swift compilation, iOS simulator, signed IPA, live router.')

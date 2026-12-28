@@ -1,0 +1,17 @@
+from pathlib import Path
+root=Path(__file__).resolve().parents[1]
+api=(root/'ZTEControl/RouterAPI.swift').read_text()
+store=(root/'ZTEControl/Profiles.swift').read_text()
+ui=(root/'ZTEControl/ZTEControlApp.swift').read_text()
+for key in ('realtime_rx_bytes','realtime_tx_bytes','ngbr_cell_info','cell_id','nr5g_nsa_band_lock','lte_pci_lock','dns_mode','lte_multi_ca_scell_sig_info'):
+    assert key in api.split('static let statusFields',1)[1].split('\n',1)[0], f'missing telemetry: {key}'
+for name in ('TrafficMeter','BandAudit','NeighborCell','APNChange','NetworkMode','ProbeSummary'):
+    assert name in (root/'ZTEControl/AdvancedModels.swift').read_text(), name
+for name in ('setNetworkMode','setDNS','setLTECell','setNRCell','setBridge','reboot','connectWAN','discoverCapabilities'):
+    assert 'func '+name in api, name
+assert 'recordTelemetry' in store and 'startScan' in store and 'runProbe' in store
+assert 'AdvancedView(store:store)' in ui
+assert (root/'Tests/AdvancedChecks.swift').is_file()
+print('PASS: advanced telemetry, commands, models and UI wiring')
+probe=(root/'ZTEControl/NetworkProbe.swift').read_text()
+assert 'ICMPEchoPacket' in probe and 'IP_BOUND_IF' in probe, 'Missing interface-restricted ICMP echo'
