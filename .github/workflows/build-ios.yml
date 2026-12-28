@@ -16,7 +16,7 @@ jobs:
         run: bash Tests/build.sh --static-only
   build:
     needs: checks
-    runs-on: macos-latest
+    runs-on: macos-26-intel
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
