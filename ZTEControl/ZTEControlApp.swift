@@ -1,5 +1,6 @@
 import SwiftUI
 import Network
+import Darwin
 
 @main struct ZTEControlApp: App {
     private var simulatorWidth: CGFloat? {
@@ -32,30 +33,109 @@ import Network
     }
 }
 
+// Ignore Internet reachability metadata, DNS and interface list order. Capture
+// the local IPv4 route of the Wi-Fi interface that the path actually uses.
+private extension WiFiObservation {
+    static func sample(_ path:NWPath) -> Self {
+        switch path.status {
+        case .unsatisfied: return .unavailable
+        case .requiresConnection: return .pending
+        case .satisfied: break
+        @unknown default: return .unavailable
+        }
+        guard path.usesInterfaceType(.wifi), !path.usesInterfaceType(.cellular) else { return .unavailable }
+        let interfaces = path.availableInterfaces.filter { $0.type == .wifi }
+        guard path.supportsIPv4, interfaces.count == 1, let wifi = interfaces.first else { return .pending }
+        let gateways = Set(path.gateways.compactMap { endpoint -> Data? in
+            guard case .hostPort(.ipv4(let ip),_) = endpoint else { return nil }
+            return ip.rawValue
+        })
+        return localIPv4(name:wifi.name,index:Int(wifi.index),gateways:gateways)
+    }
+
+    static func localIPv4(name:String,index:Int,gateways:Set<Data>) -> Self {
+        var head:UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&head) == 0, let first = head else { return .pending }
+        defer { freeifaddrs(first) }
+        var cursor = head
+        var result:WiFiRoute?
+        while let item = cursor {
+            let entry = item.pointee
+            cursor = entry.ifa_next
+            guard let ifname = entry.ifa_name, String(cString:ifname) == name,
+                  Int(if_nametoindex(ifname)) == index, index > 0,
+                  let addr = entry.ifa_addr, Int32(addr.pointee.sa_family) == AF_INET,
+                  let mask = entry.ifa_netmask else { continue }
+            let ip = addr.withMemoryRebound(to:sockaddr_in.self,capacity:1) { $0.pointee.sin_addr.s_addr }
+            let bits = mask.withMemoryRebound(to:sockaddr_in.self,capacity:1) { $0.pointee.sin_addr.s_addr }
+            guard ip != 0, bits != 0, result == nil else { return .pending }
+            result = WiFiRoute(index:index,address:ip,mask:bits,gateways:gateways)
+        }
+        guard let result else { return .pending }
+        return .usable(result)
+    }
+}
+
 @MainActor private final class WiFiPathObserver: ObservableObject {
     @Published private(set) var status = "غير معروف"
-    @Published private(set) var revision = 0
-    private(set) var available = false
+    @Published private(set) var available = false
     private let monitor = NWPathMonitor(requiredInterfaceType: .wifi)
-    init() {
+    private weak var store:RouterStore?
+    private var retry:Task<Void,Never>?
+    private var received = false
+    private var lastRoute:WiFiRoute?
+
+    func start(_ store:RouterStore) {
+        guard self.store == nil else { return }
+        self.store = store
         monitor.pathUpdateHandler = { [weak self] path in
-            let state: String
-            switch path.status {
-            case .satisfied: state = "مسار Wi-Fi متاح"
-            case .requiresConnection: state = "يتطلب اتصالًا"
-            case .unsatisfied: state = "مسار Wi-Fi غير متاح"
-            @unknown default: state = "غير معروف"
-            }
-            let usable = path.status == .satisfied && path.usesInterfaceType(.wifi)
-            Task { @MainActor [weak self] in
-                self?.status = state
-                self?.available = usable
-                self?.revision += 1
-            }
+            let sample = WiFiObservation.sample(path)
+            // Preserve every ordered transition. SwiftUI can coalesce multiple
+            // published values before running onChange, including loss + return.
+            DispatchQueue.main.async { self?.accept(sample) }
         }
-        monitor.start(queue: DispatchQueue(label: "zte.wifi-path"))
+        monitor.start(queue:DispatchQueue(label:"zte.wifi-path"))
     }
-    deinit { monitor.cancel() }
+
+    func recheck() {
+        guard received else { return }
+        accept(.sample(monitor.currentPath))
+    }
+
+    private func accept(_ sample:WiFiObservation) {
+        received = true
+        let event = sample.compared(to:lastRoute)
+        store?.observeWiFi(event)
+        switch event {
+        case .usable(let route):
+            lastRoute = route
+            status = "مسار Wi-Fi متاح"
+            available = true
+        case .unavailable:
+            lastRoute = nil
+            status = "مسار Wi-Fi غير متاح"
+            available = false
+        case .pending:
+            status = "بانتظار استقرار مسار Wi-Fi"
+            available = false
+            guard retry == nil else { return }
+            // Address assignment can finish after the path callback. Re-read
+            // local state only, without a reachability probe or login.
+            retry = Task { [weak self] in
+                for _ in 0..<5 {
+                    do { try await Task.sleep(for:.seconds(1)) } catch { return }
+                    guard let self else { return }
+                    let next = WiFiObservation.sample(self.monitor.currentPath).compared(to:self.lastRoute)
+                    if next != .pending { self.accept(next); return }
+                }
+                self?.accept(.unavailable)
+            }
+            return
+        }
+        retry?.cancel()
+        retry = nil
+    }
+    deinit { monitor.cancel(); retry?.cancel() }
 }
 
 struct ContentView: View {
@@ -154,11 +234,9 @@ struct ContentView: View {
             }.tabItem { Label("الإعدادات",systemImage:MessiDesign.Symbol.settings) }.tag(MessiTab.settings.rawValue)
         }.tint(MessiDesign.accent)
 
-            .onAppear { if wifiPath.revision > 0 && store.connected == nil { store.pathChanged(available:wifiPath.available) } }
-            .onChange(of:wifiPath.revision) { revision in
-                if revision > 0 { store.pathChanged(available:wifiPath.available) }
-            }
+            .onAppear { wifiPath.start(store) }
             .onChange(of:scenePhase) { phase in
+                if phase == .active { wifiPath.recheck() }
                 store.setForeground(phase == .active)
             }
     }
@@ -288,6 +366,7 @@ struct BandView: View {
     private var subtitle: String {
         if store.connected == nil { return store.message.isEmpty ? "اتصل بالراوتر لتطبيق اختيارك" : store.message }
         if store.lastUpdate == nil { return store.message }
+        if let reason = store.readOnlyReason { return reason }
         if !store.targetVerified { return "للقراءة فقط • تعذّر تأكيد الطراز" }
         return store.connected?.name ?? "متصل"
     }

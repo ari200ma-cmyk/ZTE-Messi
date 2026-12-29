@@ -3,6 +3,7 @@ import CryptoKit
 
 enum RouterError: LocalizedError {
     case incompatibleDevice, invalidAddress, invalidResponse, noChallenge, loginRejected, noSession, rejected(String), invalidBands, unsupported, capabilityReadFailed, invalidConfiguration, staleReading, changedNRCell
+    case activationInterrupted
     var errorDescription: String? {
         switch self {
         case .incompatibleDevice: return "لم يتأكد طراز MC801A من معلومات الجهاز. التحكم بالترددات متوقف لحماية إعدادات الراوتر."
@@ -11,6 +12,7 @@ enum RouterError: LocalizedError {
         case .noChallenge: return "لم يرسل الراوتر رمز المصادقة LD. قد تختلف نسخة الفيرموير."
         case .loginRejected: return "رفض الراوتر تسجيل الدخول. تحقق من كلمة المرور وأغلق جلسات الإدارة الأخرى."
         case .noSession: return "لا توجد جلسة إدارة مؤكدة. أعد الاتصال."
+        case .activationInterrupted: return "قُبل حفظ الملف وانقطع الاتصال أثناء التفعيل. تحقّق من APN قبل أي محاولة أخرى."
         case .rejected(let reason): return "لم يؤكد الراوتر نجاح العملية: \(reason). تحقق قبل تكرارها."
         case .unsupported: return "لم تعلن واجهة الفيرموير عن هذا الأمر بصيغته المعروفة."
         case .capabilityReadFailed: return "تعذّر إكمال قراءة ملفات واجهة الفيرموير. أعد المحاولة للتحقق من الدعم."
@@ -463,10 +465,15 @@ actor RouterAPI {
         let values = try await read((RouterAdministration.keys + ["loginfo"]).joined(separator:","))
         return values.filter { allowed.contains($0.key) }
     }
-    func info() async throws -> Fields {
+    func info(retryingAfterInterruption:Bool = false) async throws -> Fields {
         guard authenticated else { throw RouterError.noSession }
         let values = try await read(Self.identityFields)
         let verified = Self.identityValues(values)
+        // Only recovery may retry an empty reply, with writes blocked and no
+        // telemetry published. A normal identity recheck remains fail-closed.
+        if retryingAfterInterruption && targetVerified && verified.isEmpty {
+            throw RouterError.invalidResponse
+        }
         if targetVerified && verified != identity {
             // Never silently bind an existing authorization to another router.
             invalidateSession()
@@ -713,6 +720,7 @@ actor RouterAPI {
         try await action(change.save)
         guard await shouldContinue() else { throw RouterError.rejected("حُفظ الملف؛ لم يُطلب تفعيله لأن الاتصال أو حالة التطبيق تغيرت.") }
         do { try await action(change.activate) }
+        catch is URLError { throw RouterError.activationInterrupted }
         catch { throw RouterError.rejected("قُبل حفظ الملف، ولم يتأكد تفعيله. راجع إعدادات APN قبل المحاولة.") }
     }
     func connectWAN(_ connect:Bool) async throws {

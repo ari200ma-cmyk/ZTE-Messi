@@ -95,7 +95,9 @@ struct DashboardView: View {
             } else if !store.message.isEmpty {
                 Text(store.message).font(.caption).foregroundStyle(.secondary)
             }
-            if fresh && !mock && !store.targetVerified {
+            if let reason = store.readOnlyReason, fresh && !mock {
+                Label(reason,systemImage:"lock").font(.caption)
+            } else if fresh && !mock && !store.targetVerified {
                 Label("وضع قراءة فقط · الطراز غير مؤكد",systemImage:"lock").font(.caption)
             }
             if !connected && !store.busy {

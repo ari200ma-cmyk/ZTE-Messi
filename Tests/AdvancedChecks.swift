@@ -914,3 +914,59 @@ func verifyNeighborHistoryQuality() {
     precondition(rows.allSatisfy { log.entry(for:$0.id)?.last == $0.last })
     precondition(zip(rows,rows.dropFirst()).allSatisfy { $0.last > $1.last || ($0.last == $1.last && $0.id < $1.id) })
 }
+
+@MainActor func verifyAdministrationRecovery() async throws {
+    for test in ["activationTimeout","activationReplaced","adminExpired","adminRace"] {
+        let store = RouterStore(), api = try RouterAPI(address:"192.168.0.1")
+        let wire = AdvancedFixture(failActivate:true)
+        let home = WiFiRoute(index:4,address:0xc0a80002,mask:0xffffff00,gateways:[])
+        store.observeWiFi(.usable(home))
+        await api.simulate { req in
+            let q = URLComponents(url:req.url!,resolvingAgainstBaseURL:false)?.queryItems ?? []
+            let cmd = q.first { $0.name == "cmd" }?.value ?? ""
+            let reply = try await wire.respond(req)
+            if cmd.hasPrefix("apn_mode,") && test == "adminExpired" {
+                return (Data(#"{"loginfo":" no "}"#.utf8),reply.1)
+            }
+            if cmd.hasPrefix("apn_mode,") && test == "adminRace" {
+                await store.observeWiFi(.unavailable)
+                return (Data(#"{"wan_apn":"should-not-publish"}"#.utf8),reply.1)
+            }
+            if await wire.posts.count == 2 {
+                if cmd.hasPrefix("hardware_version,") && test == "activationReplaced" {
+                    return (Data(#"{"model_name":"MC888"}"#.utf8),reply.1)
+                }
+                if cmd.hasPrefix("lte_pci,") {
+                    return (Data(#"{"network_type":"LTE","wan_active_band":"B7","lte_rsrp":"-112"}"#.utf8),reply.1)
+                }
+            }
+            return reply
+        }
+        try await api.login(password:"fixture")
+        let info = try await api.info(), fields = try await api.status()
+        store.useSimulation(api,info:info,snapshot:fields)
+        await store.discoverAdvanced()
+        let id = store.connected!.id, original = store.epoch
+        let isDNS = test.hasPrefix("activation")
+        if isDNS {
+            let dns = DNSChoice(primary:"1.1.1.1",secondary:"",automatic:false)!
+            await store.applyAdvanced(.dns(dns),router:id,confirmedEpoch:original)
+            for _ in 0..<200 {
+                if !store.refreshing && (store.lastUpdate != nil || store.connected == nil) { break }
+                try await Task.sleep(for:.milliseconds(5))
+            }
+        } else { await store.readAdministration() }
+        let posts = await wire.posts.count
+        let unknown = test == "activationTimeout"
+        let passed = posts == (isDNS ? 2 : 0) && !store.canApply && store.epoch != original &&
+            store.administration == nil && (unknown ? store.connected != nil && store.lastUpdate != nil :
+                store.connected == nil && store.fields.isEmpty)
+        print("ADMIN",test,"POST",posts,"ready",store.canApply,"sameEpoch",store.epoch == original,"band",store.fields["wan_active_band"] ?? "-","pass",passed)
+        precondition(passed,test)
+        if unknown { precondition(store.advancedResult.contains("APN")) }
+        await store.applyAdvanced(.reboot,router:id,confirmedEpoch:original)
+        let after = await wire.posts.count
+        precondition(after == posts)
+        await store.disconnect()
+    }
+}

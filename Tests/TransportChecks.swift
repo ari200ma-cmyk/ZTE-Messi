@@ -114,7 +114,8 @@ private actor Fixture {
                 await store.refresh()
                 precondition(store.canApply)
             } else {
-                precondition(store.connected != nil && store.polling)
+                // Explicit loginfo=no invalidates the session on the first reply.
+                precondition(store.connected == nil && !store.polling)
                 await store.refresh()
                 precondition(store.connected == nil && !store.polling)
             }
@@ -201,6 +202,12 @@ private actor Fixture {
 }
 
 private actor RestoreWire {
+    let omitProof:Bool
+    let rejectNR:Bool
+    init(omitProof:Bool = false, rejectNR:Bool = false) {
+        self.omitProof = omitProof
+        self.rejectNR = rejectNR
+    }
     var lte = "0x1"
     var nr = "78"
     var writes = [String]()
@@ -211,10 +218,15 @@ private actor RestoreWire {
         if req.httpMethod == "POST" {
             let fields = URLComponents(string:"?" + String(decoding:req.httpBody!,as:UTF8.self))!.queryItems!
             if let value = fields.first(where:{$0.name=="lte_band_mask"})?.value {lte = value; writes.append("4G="+lte)}
-            if let value = fields.first(where:{$0.name=="nr5g_band_mask"})?.value {nr = value; writes.append("5G="+nr)}
             body = ["result":"success"]
+            if let value = fields.first(where:{$0.name=="nr5g_band_mask"})?.value {
+                writes.append("5G="+value)
+                if rejectNR { body = ["result":"failure"] }
+                else { nr = value }
+            }
         } else if u.absoluteString.contains("lte_pci") {
             body = ["network_type":"ENDC","net_select":"LTE_AND_5G","loginfo":"yes","lte_band_lock":lte,"nr5g_band_mask":nr]
+            if omitProof && writes.count >= 2 { body.removeValue(forKey:"loginfo") }
         } else {
             return try await boot.respond(req)
         }
@@ -532,6 +544,11 @@ private actor RestartFixture {
             precondition(lockPosts == 0)
         }
         await store.discoverAdvanced()
+        if scenario == .returns {
+            let route = WiFiRoute(index:4,address:0xc0a80002,mask:0xffffff00,gateways:[])
+            store.observeWiFi(.usable(route))
+            await fixture.setOnWrite { await store.observeWiFi(.usable(route)) }
+        }
         if scenario == .moved { await fixture.setOnWrite { await store.pathChanged(available:true) } }
         await store.applyAdvanced(.reboot,router:store.connected!.id,confirmedEpoch:store.epoch)
         let posts = await fixture.posts
@@ -952,4 +969,310 @@ private actor B11Wire {
         await store.disconnect()
     }
     precondition(failures.isEmpty,"B11 binding and second step: \(failures)")
+}
+
+// Feed the same events the iOS observer forwards, including a loss and a
+// replacement in a single turn. No request leaves the simulated transport.
+private actor WiFiFixture {
+    let wire = Fixture(12)
+    var logins = 0, infos = 0, statuses = 0, writes = 0
+    var scenario = ""
+    private var onKeys:(@Sendable () async -> Void)?
+    func configure(_ name:String, onKeys:(@Sendable () async -> Void)? = nil) {
+        scenario = name
+        self.onKeys = onKeys
+    }
+    func respond(_ req:URLRequest) async throws -> (Data,URLResponse) {
+        let query = URLComponents(url:req.url!,resolvingAgainstBaseURL:false)?.queryItems ?? []
+        let cmd = query.first { $0.name == "cmd" }?.value ?? ""
+        if query.contains(where: { $0.name == "goformId" && $0.value == "LOGIN" }) { logins += 1 }
+        if req.httpMethod == "POST" { writes += 1 }
+        if cmd.hasPrefix("wa_inner_version,") { await onKeys?() }
+        let (data,response) = try await wire.respond(req)
+        if cmd.hasPrefix("hardware_version,") {
+            infos += 1
+            if scenario == "identity" { return (Data(#"{"model_name":"MC888"}"#.utf8),response) }
+        }
+        guard cmd.hasPrefix("lte_pci,") else { return (data,response) }
+        statuses += 1
+        if scenario == "timeout" { throw URLError(.timedOut) }
+        var f = try JSONDecoder().decode([String:String].self,from:data)
+        if scenario == "denied" { f["loginfo"] = " NO " }
+        if scenario == "unknown" { f.removeValue(forKey:"loginfo") }
+        f["wan_active_band"] = "B3"; f["nr5g_action_band"] = "n77"
+        f["wan_active_channel"] = "1300"; f["nr5g_action_channel"] = "656640"
+        f["lte_rsrp"] = "-91"; f["Z5g_rsrp"] = "-99"
+        f["lte_band_lock"] = writes > 0 ? "0x4" : "0x5"
+        return (try JSONEncoder().encode(f),response)
+    }
+}
+@MainActor func verifyWiFiContinuity() async throws {
+    let home = WiFiRoute(index:4,address:0xc0a80002,mask:0xffffff00,gateways:[Data([192,168,0,1])])
+    var moved = home, gateway = home, address = home, mask = home
+    moved.index = 5
+    gateway.gateways = [Data([192,168,0,254])]
+    address.address = 0xc0a80102
+    mask.mask = 0xffff0000
+    let other = moved
+    var missingGateway = home
+    missingGateway.gateways = []
+    precondition(WiFiObservation.usable(missingGateway).compared(to:home) == .pending)
+    precondition(WiFiObservation.usable(home).compared(to:home) == .usable(home))
+    for name in ["same","metadata","pending","gatewayGap","background","switch","v4","mask","gateway","cellular",
+                 "rapid","identity","denied","unknown","timeout","keys","band","afterLoss","pendingSwitch"] {
+        let store = RouterStore(), mock = WiFiFixture()
+        store.observeWiFi(.usable(home))
+        let api = try RouterAPI(address:"192.168.0.1")
+        await api.simulate { try await mock.respond($0) }
+        try await api.login(password:"test-password")
+        let info = try await api.info(), f = try await api.status()
+        store.useSimulation(api,info:info,snapshot:f)
+        store.startPolling()
+        let id = store.connected!.id, epoch = store.epoch
+        let pending = BandRequest(router:id,draft:BandDraft(lte:BandChoice(values:[3])),both:false,epoch:epoch)
+        func waitForRead() async throws {
+            for _ in 0..<150 {
+                if !store.refreshing && (store.lastUpdate != nil || store.connected == nil || store.failedReads > 0) { return }
+                try await Task.sleep(for:.milliseconds(10))
+            }
+            preconditionFailure(name)
+        }
+        switch name {
+        case "same","metadata":
+            for _ in 0..<5 { store.observeWiFi(.usable(home)) }
+            precondition(store.epoch == epoch && store.polling && store.canApply && store.fields == f)
+            await store.refresh()
+            let count = await mock.statuses
+            precondition(count == 2 && store.connected?.id == id)
+        case "band","keys":
+            await mock.configure(name) { await store.observeWiFi(.usable(name == "keys" ? other : home)) }
+            await store.apply(pending)
+            if name == "band" {
+                precondition(store.polling && store.connected?.id == id && store.fields["lte_band_lock"] == "0x4")
+            } else { precondition(store.connected == nil && !store.polling) }
+        case "switch","v4","mask","gateway","cellular","rapid","pendingSwitch":
+            if name == "rapid" || name == "cellular" { store.observeWiFi(.unavailable) }
+            if name == "pendingSwitch" { store.observeWiFi(.pending) }
+            if name != "cellular" {
+                let route = ["v4":address,"mask":mask,"gateway":gateway,"rapid":home][name] ?? moved
+                store.observeWiFi(.usable(route))
+            }
+            await store.apply(pending)
+            precondition(store.connected == nil && store.fields.isEmpty && !store.polling && !store.canApply,name)
+        default:
+            if name == "background" {
+                store.setForeground(false)
+                store.observeWiFi(.usable(home))
+            } else if name == "gatewayGap" {
+                store.observeWiFi(WiFiObservation.usable(missingGateway).compared(to:home))
+            } else {
+                store.observeWiFi(.pending)
+                store.observeWiFi(.pending)
+            }
+            await store.refresh()
+            await store.apply(pending)
+            let paused = await mock.statuses
+            precondition(paused == 1 && store.fields.isEmpty && !store.canApply && !store.polling && store.epoch != epoch,name)
+            await mock.configure(name)
+            if name == "afterLoss" { store.observeWiFi(.unavailable) }
+            if name == "background" { store.setForeground(true) }
+            else { store.observeWiFi(.usable(home)) }
+            try await waitForRead()
+            if ["identity","denied","afterLoss"].contains(name) {
+                precondition(store.connected == nil && store.fields.isEmpty && !store.polling,name)
+            } else {
+                if name == "unknown" || name == "timeout" {
+                    precondition(!store.canApply && store.polling,name)
+                    await store.changeBands(nr:false,bands:[3],auto:false)
+                    await mock.configure("recovered")
+                    await store.refresh()
+                }
+                let infos = await mock.infos
+                let radio = RadioSnapshot(fields:store.fields)
+                precondition(infos >= 2 && store.connected?.id == id && store.canApply && store.polling,name)
+                precondition(radio.liveLTE && radio.liveNR && radio.lte == "B3" && radio.nr == "n77",name)
+            }
+            await store.apply(pending)
+        }
+        let logins = await mock.logins, posts = await mock.writes
+        precondition(logins == 1 && posts == (name == "band" ? 1 : 0),name)
+        print("Wi-Fi",name,"manual logins",logins,"POST",posts,"polling",store.polling,"ready",store.canApply)
+        await store.disconnect()
+    }
+}
+
+// One authenticated fixture, no automatic challenge, login, or replay allowed.
+private actor RecoveryWire {
+    let backend = B11Wire(.service)
+    var mode = ""
+    var logins = 0, posted = 0, infos = 0
+    var during:(@Sendable () async -> Void)?
+    func set(_ name:String, during:(@Sendable () async -> Void)? = nil) {
+        mode = name; self.during = during
+    }
+    func respond(_ request:URLRequest) async throws -> (Data,URLResponse) {
+        let q = URLComponents(url:request.url!,resolvingAgainstBaseURL:false)?.queryItems ?? []
+        let cmd = q.first { $0.name == "cmd" }?.value ?? ""
+        if q.contains(where:{ $0.name == "goformId" && $0.value == "LOGIN" }) { logins += 1 }
+        if request.httpMethod == "POST" { posted += 1 }
+        if cmd.hasPrefix("apn_mode,") && mode == "admin" { throw URLError(.timedOut) }
+        if cmd.hasPrefix("lte_pci,"), mode == "outage" { throw URLError(.networkConnectionLost) }
+        if cmd.hasPrefix("hardware_version,") {
+            infos += 1
+            if mode == "timeout" { throw URLError(.timedOut) }
+            if mode == "raceInfo" { await during?() }
+        }
+        let (data,response) = try await backend.respond(request)
+        if request.httpMethod == "POST", mode == "lostReply" { throw URLError(.timedOut) }
+        if cmd.hasPrefix("hardware_version,") {
+            if mode == "changed" { return (Data(#"{"model_name":"MC888"}"#.utf8),response) }
+            if mode == "missingInfo" { return (Data("{}".utf8),response) }
+        }
+        guard cmd.hasPrefix("lte_pci,") else { return (data,response) }
+        if mode == "raceStatus" { await during?() }
+        var fields = try JSONDecoder().decode([String:String].self,from:data)
+        if ["missing","lostReply","partial"].contains(mode) { fields.removeValue(forKey:"loginfo") }
+        if mode == "denied" { fields["loginfo"] = " NO " }
+        if mode == "changed" || mode == "raceStatus" {
+            fields["wan_active_band"] = "B7"; fields["lte_rsrp"] = "-112"
+        }
+        return (try JSONEncoder().encode(fields),response)
+    }
+}
+
+@MainActor func verifyRecoveryBoundary() async throws {
+    let route = WiFiRoute(index:4,address:0xc0a80002,mask:0xffffff00,gateways:[])
+    let cases = ["normal","single","dual","admin","missingInfo","timeout","changed","denied",
+                 "raceInfo","raceStatus","reboot","lostReply","partial","emptyRecheck"]
+    for test in cases {
+        let store = RouterStore(), mock = RecoveryWire(), api = try RouterAPI(address:"192.168.0.1")
+        store.observeWiFi(.usable(route))
+        await api.simulate { try await mock.respond($0) }
+        try await api.login(password:"fixture")
+        let info = try await api.info(), fields = try await api.status()
+        store.useSimulation(api,info:info,snapshot:fields)
+        await store.discoverAdvanced()
+        let id = store.connected!.id, start = store.epoch
+        let draft = BandDraft(lte:BandChoice(values:[3]),nr:BandChoice(values:[78]))
+        func submit(_ epoch:Int, dual:Bool = false) async {
+            await store.apply(BandRequest(router:id,draft:draft,both:dual,epoch:epoch))
+        }
+        if test == "emptyRecheck" {
+            store.details = [:]
+            store.lastUpdate = nil
+            await mock.set("missingInfo")
+            await store.refresh()
+            precondition(store.connected == nil && !store.polling && store.epoch != start &&
+                         !store.canApply && store.fields.isEmpty && store.lastUpdate == nil)
+            let attempts = await mock.posted
+            precondition(attempts == 0)
+            continue
+        }
+        if test == "partial" {
+            await mock.set("partial")
+            await store.refresh()
+            precondition(store.canApply && store.epoch == start && store.fields["loginfo"] == nil)
+            await store.disconnect()
+            continue
+        }
+        let isRestart = test == "reboot" || test == "lostReply"
+        if isRestart {
+            await mock.set(test == "reboot" ? "missing" : test)
+            await store.applyAdvanced(.reboot,router:id,confirmedEpoch:start)
+        } else {
+            await mock.set(test == "admin" ? "admin" : "outage")
+            switch test {
+            case "admin": await store.readAdministration()
+            case "single","dual": await submit(start,dual:test == "dual")
+            default: await store.refresh()
+            }
+            precondition(!store.canApply && store.fields.isEmpty && store.epoch != start,test)
+            await mock.set(["normal","single","dual","admin"].contains(test) ? "missing" : test) {
+                await MainActor.run {
+                    if test == "raceInfo" { store.setForeground(false) }
+                    if test == "raceStatus" { store.observeWiFi(.unavailable) }
+                }
+            }
+            await store.refresh()
+        }
+        let count = test == "dual" ? 2 : (isRestart || test == "single" ? 1 : 0)
+        let before = await mock.posted
+        precondition(before == count && !store.canApply && !store.canRestart && store.epoch != start,test)
+        precondition(store.fields["wan_active_band"] != "B7" && store.fields["lte_rsrp"] != "-112",test)
+        if ["changed","denied","raceStatus"].contains(test) {
+            precondition(store.connected == nil && !store.polling && store.fields.isEmpty,test)
+        } else if test == "raceInfo" {
+            precondition(!store.polling && store.fields.isEmpty && store.lastUpdate == nil)
+        } else {
+            if ["timeout","missingInfo"].contains(test) {
+                precondition(store.fields.isEmpty && store.lastUpdate == nil && store.polling,test)
+            } else {
+                precondition(store.lastUpdate != nil && store.message.contains("فقط") && store.readOnlyReason == store.message,test)
+            }
+            let unverified = store.epoch
+            await submit(unverified)
+            await store.applyAdvanced(.reboot,router:id,confirmedEpoch:unverified)
+            await mock.set("ok")
+            await store.refresh()
+            precondition(store.canApply && store.canRestart && store.polling && store.readOnlyReason == nil,test)
+            await submit(start)
+            await submit(unverified)
+            let after = await mock.posted
+            precondition(after == count,test)
+            // Only a new confirmation following verified recovery may write.
+            await store.applyAdvanced(.reboot,router:id,confirmedEpoch:store.epoch)
+            let confirmed = await mock.posted
+            precondition(confirmed == count+1,test)
+        }
+        let logins = await mock.logins
+        precondition(logins == 1,test)
+        await store.disconnect()
+    }
+    print("RECOVERY",cases.count,"interruption, identity, session, race and fresh confirmation scenarios passed")
+}
+
+// Exercise both confirmation handlers with identical post-write telemetry.
+// The NR rejection records the attempt but keeps the old NR mask.
+@MainActor func verifyResetSessionContinuity() async throws {
+    let lte = try RouterProtocol.lteMask([],auto:true)
+    let nr = try RouterProtocol.nrMask([],auto:true)
+    let reset = ["4G="+lte,"5G="+nr]
+    for admin in [false,true] {
+        for rejectNR in [false,true] {
+            for missing in [false,true] {
+                let wire = RestoreWire(omitProof:missing,rejectNR:rejectNR)
+                let store = RouterStore(), api = try RouterAPI(address:"192.168.0.1")
+                await api.simulate { try await wire.respond($0) }
+                try await api.login(password:"test-password")
+                let info = try await api.info(), initial = try await api.status()
+                store.useSimulation(api,info:info,snapshot:initial)
+                await store.discoverAdvanced()
+                precondition(store.canApply && initial["loginfo"] == "yes")
+                let id = store.connected!.id, start = store.epoch
+                if admin {
+                    await store.applyAdvanced(.resetBands,router:id,confirmedEpoch:start)
+                } else {
+                    let auto = BandDraft(lte:.auto,nr:.auto)
+                    await store.apply(BandRequest(router:id,draft:auto,both:true,epoch:start))
+                }
+                // Administration starts its first poll asynchronously.
+                for _ in 0..<300 {
+                    if !store.refreshing && store.lastUpdate != nil && store.fields["lte_band_lock"] == lte { break }
+                    try await Task.sleep(for:.milliseconds(5))
+                }
+                let before = await wire.writes
+                precondition(before == reset && store.fields["lte_band_lock"] == lte)
+                precondition(store.fields["nr5g_band_mask"] == (rejectNR ? "78" : nr))
+                precondition(!store.refreshing && store.lastUpdate != nil && store.connected?.id == id)
+                precondition((store.fields["loginfo"] == nil) == missing)
+                let ready = store.canApply, readOnly = store.readOnlyReason != nil, changed = store.epoch != start
+                let b3 = BandDraft(lte:BandChoice(values:[3]))
+                await store.apply(BandRequest(router:id,draft:b3,both:false,epoch:store.epoch))
+                let after = await wire.writes
+                precondition(after == (missing ? reset : reset + ["4G=0x4"]), "Unexpected B3 authorization after auto reset")
+                precondition(ready == !missing && readOnly == missing && changed == missing)
+                await store.disconnect()
+            }
+        }
+    }
 }

@@ -71,7 +71,7 @@ jobs:
         if: ${{ always() && (steps.ui_tests.outcome == 'success' || steps.ui_tests.outcome == 'failure') }}
         uses: actions/upload-artifact@v7
         with:
-          name: v072-xctest-attempt-${{ github.run_attempt }}
+          name: v073-xctest-attempt-${{ github.run_attempt }}
           path: ui-results/
           retention-days: 7
           if-no-files-found: warn

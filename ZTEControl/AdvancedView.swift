@@ -225,6 +225,9 @@ struct AdvancedView: View {
     var body: some View {
         ScrollView {
             VStack(alignment:.leading,spacing:14) {
+                if let reason = store.readOnlyReason {
+                    Label(reason,systemImage:"lock").font(.footnote)
+                }
                 if !store.restartResult.isEmpty {
                     Label(store.restartResult,systemImage:"arrow.clockwise")
                         .font(.footnote).surface().accessibilityIdentifier("router-restart-status")

@@ -70,6 +70,7 @@ import Foundation
         try await verifyB11BindingAndSecondStep()
         try await verifyProfileSafety()
         try await verifyIndependentRestore()
+        try await verifyResetSessionContinuity()
         try await verifyStaleLTEConfirmation()
         try verifyAdvancedModels()
         try await verifyAdvancedTransport()
@@ -80,5 +81,8 @@ import Foundation
         try await verifyNRConfirmation()
         verifyNeighborHistoryQuality()
         print("Protocol and EN-DC fixture checks passed")
+        try await verifyWiFiContinuity()
+        try await verifyRecoveryBoundary()
+        try await verifyAdministrationRecovery()
     }
 }
