@@ -16,7 +16,7 @@ jobs:
         run: bash Tests/build.sh --static-only
   build:
     needs: checks
-    runs-on: macos-26-intel
+    runs-on: macos-26
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v6
@@ -27,6 +27,7 @@ jobs:
         run: bash Tests/build.sh --after-static
       - name: Run iPhone UI tests without a live router
         id: ui_tests
+        timeout-minutes: 45
         run: |
           set -euo pipefail
           mkdir -p ui-results
@@ -37,7 +38,7 @@ jobs:
           printf '%s\n' 'Language ar; locale ar_SA; snapshots use offline fixtures with compact width.' >> ui-results/environment.txt
           xcrun simctl bootstatus "$device" -b
           xcrun simctl status_bar "$device" override --time '9:41'
-          xcodebuild -project ZTEControl.xcodeproj -scheme ZTEControl -configuration Debug -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO -derivedDataPath build-ui -resultBundlePath ui-results/MessiUI.xcresult CODE_SIGNING_ALLOWED=NO test
+          xcodebuild -project ZTEControl.xcodeproj -scheme ZTEControl -configuration Debug -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO -test-timeouts-enabled YES -derivedDataPath build-ui -resultBundlePath ui-results/MessiUI.xcresult CODE_SIGNING_ALLOWED=NO test
       - name: Read native test results and export attachments
         if: ${{ always() && (steps.ui_tests.outcome == 'success' || steps.ui_tests.outcome == 'failure') }}
         run: |
