@@ -24,10 +24,12 @@ enum WiFiObservation:Equatable, Sendable {
     // A gateway can temporarily vanish from the callback during renewal.
     // Never erase a previously observed gateway or authorize from its absence.
     func compared(to previous:WiFiRoute?) -> Self {
+        // Gateway metadata is reachability detail, not route identity: its
+        // temporary absence must not revoke a working local route.
         if case .usable(let current) = self, let previous,
            previous.index == current.index, previous.address == current.address,
-           previous.mask == current.mask, !previous.gateways.isEmpty, current.gateways.isEmpty {
-            return .pending
+           previous.mask == current.mask {
+            return .usable(previous)
         }
         return self
     }
@@ -218,7 +220,8 @@ enum Credentials {
             interruptReading()
             message = "بانتظار استقرار مسار Wi-Fi…"
         case .usable(let route):
-            if let previous = wifiRoute, previous != route {
+            if let previous = wifiRoute,
+               previous.index != route.index || previous.address != route.address || previous.mask != route.mask {
                 pathChanged(available:true)
             }
             let returning = !wifiAvailable
@@ -374,7 +377,11 @@ enum Credentials {
         profiles.removeAll { $0.id == p.id }; Credentials.remove(p.id); persist()
     }
     func connect(_ p: RouterProfile) async {
-        guard wifiAvailable, foreground, !busy, profiles.contains(p) else { return }
+        guard foreground, !busy, profiles.contains(p) else { return }
+        guard wifiAvailable else {
+            message = "لا توجد شبكة Wi-Fi محلية بعد. اتصل بواي فاي الراوتر وفعّل إذن الشبكة المحلية ثم حاول مجددًا."
+            return
+        }
         busy = true; defer { busy = false }
         epoch += 1
         let original = epoch
