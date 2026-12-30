@@ -36,21 +36,26 @@ import Darwin
 // Ignore Internet reachability metadata, DNS and interface list order. Capture
 // the local IPv4 route of the Wi-Fi interface that the path actually uses.
 private extension WiFiObservation {
+    // The router is reached over the local Wi-Fi link, so Internet
+    // reachability must not gate detection: a path can be unsatisfied or
+    // share cellular (Wi-Fi Assist) while the MC801A is still reachable
+    // at its private address. A Wi-Fi interface with a private IPv4
+    // address is enough to attempt the local connection; URLSession is
+    // already restricted to non-cellular, private-IP requests.
     static func sample(_ path:NWPath) -> Self {
-        switch path.status {
-        case .unsatisfied: return .unavailable
-        case .requiresConnection: return .pending
-        case .satisfied: break
-        @unknown default: return .unavailable
-        }
-        guard path.usesInterfaceType(.wifi), !path.usesInterfaceType(.cellular) else { return .unavailable }
         let interfaces = path.availableInterfaces.filter { $0.type == .wifi }
-        guard path.supportsIPv4, interfaces.count == 1, let wifi = interfaces.first else { return .pending }
+            .sorted { $0.name == "en0" && $1.name != "en0" }
+        guard !interfaces.isEmpty else { return .unavailable }
         let gateways = Set(path.gateways.compactMap { endpoint -> Data? in
             guard case .hostPort(.ipv4(let ip),_) = endpoint else { return nil }
             return ip.rawValue
         })
-        return localIPv4(name:wifi.name,index:Int(wifi.index),gateways:gateways)
+        for wifi in interfaces {
+            if case .usable(let route) = localIPv4(name:wifi.name,index:Int(wifi.index),gateways:gateways) {
+                return .usable(route)
+            }
+        }
+        return .pending
     }
 
     static func localIPv4(name:String,index:Int,gateways:Set<Data>) -> Self {
@@ -58,7 +63,6 @@ private extension WiFiObservation {
         guard getifaddrs(&head) == 0, let first = head else { return .pending }
         defer { freeifaddrs(first) }
         var cursor = head
-        var result:WiFiRoute?
         while let item = cursor {
             let entry = item.pointee
             cursor = entry.ifa_next
@@ -68,11 +72,17 @@ private extension WiFiObservation {
                   let mask = entry.ifa_netmask else { continue }
             let ip = addr.withMemoryRebound(to:sockaddr_in.self,capacity:1) { $0.pointee.sin_addr.s_addr }
             let bits = mask.withMemoryRebound(to:sockaddr_in.self,capacity:1) { $0.pointee.sin_addr.s_addr }
-            guard ip != 0, bits != 0, result == nil else { return .pending }
-            result = WiFiRoute(index:index,address:ip,mask:bits,gateways:gateways)
+            // Skip unset and link-local addresses; accept the first private
+            // IPv4 even when the interface carries additional aliases.
+            let host = UInt32(bigEndian: ip)
+            let firstOctet = host >> 24, secondOctet = (host >> 16) & 0xFF
+            let isPrivate = firstOctet == 10
+                || (firstOctet == 172 && (16...31).contains(secondOctet))
+                || (firstOctet == 192 && secondOctet == 168)
+            guard ip != 0, bits != 0, isPrivate else { continue }
+            return .usable(WiFiRoute(index:index,address:ip,mask:bits,gateways:gateways))
         }
-        guard let result else { return .pending }
-        return .usable(result)
+        return .pending
     }
 }
 
