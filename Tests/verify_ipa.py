@@ -3,6 +3,9 @@ from pathlib import Path
 from artifact_path import artifact_path
 path = Path(sys.argv[1])
 assert path.name == Path(artifact_path()).name
+source_plist = plistlib.loads((Path(__file__).resolve().parents[1]/"ZTEControl/Info.plist").read_bytes())
+version = source_plist["CFBundleShortVersionString"]
+build = source_plist["CFBundleVersion"]
 root = "Payload/ZTEControl.app/"
 with zipfile.ZipFile(path) as archive:
     assert archive.testzip() is None
@@ -13,7 +16,7 @@ with zipfile.ZipFile(path) as archive:
     plist = plistlib.loads(archive.read(root+"Info.plist"))
     assert plist["CFBundleIdentifier"] == "com.nasser.ztecontrol"
     assert plist["CFBundleDisplayName"] == "zte Messi"
-    assert plist["CFBundleShortVersionString"] == "0.7.6" and plist["CFBundleVersion"] == "19"
+    assert plist["CFBundleShortVersionString"] == version and plist["CFBundleVersion"] == build
     assert plist["CFBundleSupportedPlatforms"] == ["iPhoneOS"] and plist["UIDeviceFamily"] == [1]
     assert plist["MinimumOSVersion"] == "16.0" and plist["NSLocalNetworkUsageDescription"]
     assert plist["CFBundleExecutable"] == "ZTEControl" and root+"Assets.car" in names
@@ -35,7 +38,7 @@ with zipfile.ZipFile(path) as archive:
     for argument in (b"-sa-with-stale-lte",b"-band-fixture",b"-neighbor-fixture",b"-neighbor-scan-fixture",b"-nr-lock-fixture",b"nr-lock-switch-fixture",b"-bands-capture-grid"):
         assert argument not in code
     assert b"DO-NOT-SAVE" not in code
-report = f"""### zte Messi 0.7.6 (19)
+report = f"""### zte Messi {version} ({build})
 - Passed project, diagnostic, protocol and 23 offline transport scenarios plus advanced model and command fixtures
 - Unsigned IPA checked for iPhoneOS, arm64, iOS 16+, app icon assets and archive integrity
 - No live device or router test

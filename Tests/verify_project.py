@@ -2,6 +2,11 @@
 from pathlib import Path
 import re, plistlib, json, xml.etree.ElementTree as ET, hashlib
 root=Path(__file__).resolve().parents[1]
+# Fail early if the README headline drifts from the shipped version.
+with (root/'ZTEControl/Info.plist').open('rb') as f:
+    _info=plistlib.load(f)
+_readme_head=(root/'README.md').read_text().splitlines()[0]
+assert _readme_head.startswith(f"# ZTE Messi {_info['CFBundleShortVersionString']} ({_info['CFBundleVersion']})"),_readme_head
 api=(root/'ZTEControl/RouterAPI.swift').read_text()
 ui=(root/'ZTEControl/ZTEControlApp.swift').read_text()
 profile=(root/'ZTEControl/Profiles.swift').read_text()
