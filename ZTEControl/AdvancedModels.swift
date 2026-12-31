@@ -888,7 +888,7 @@ struct DNSChoice: Equatable {
 }
 
 struct APNChange {
-    static let fields = "Current_index,m_profile_name,profile_name,apn_mode,pdp_type,pdp_type_roaming,wan_apn,wan_dial,apn_select,pdp_select,pdp_addr,ppp_auth_mode,ppp_username,ppp_passwd,ipv6_wan_apn,ipv6_pdp_type,ipv6_ppp_auth_mode,ipv6_ppp_username,ipv6_ppp_passwd,ipv6_dns_mode,ipv6_prefer_dns_manual,ipv6_standby_dns_manual,dns_mode,prefer_dns_manual,standby_dns_manual,loginfo"
+    static let fields = "Current_index,m_profile_name,profile_name,apn_mode,pdp_type,pdp_type_roaming,wan_apn,wan_dial,apn_select,pdp_select,pdp_addr,ppp_auth_mode,ppp_username,ppp_passwd,ipv6_wan_apn,ipv6_pdp_type,ipv6_ppp_auth_mode,ipv6_ppp_username,ipv6_ppp_passwd,ipv6_dns_mode,ipv6_prefer_dns_manual,ipv6_standby_dns_manual,dns_mode,prefer_dns_manual,standby_dns_manual"
     let save: [String:String]
     let activate: [String:String]
     private static func validIPv6(_ value:String) -> Bool {

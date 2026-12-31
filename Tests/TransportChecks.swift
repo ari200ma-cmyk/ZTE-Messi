@@ -35,7 +35,7 @@ private actor Fixture {
                 if fail == 21 { return (Data(#"{"wa_inner_version":" ","cr_version":"B","RD":"C"}"#.utf8),HTTPURLResponse(url:url,statusCode:200,httpVersion:nil,headerFields:nil)!) }
                 if fail == 17 { throw CancellationError() }
                 if fail == 18 { throw URLError(.networkConnectionLost) }
-                reply = ["wa_inner_version":"A","cr_version":"B","RD":"C"]
+                reply = ["wa_inner_version":"A","cr_version":fail == 23 ? "" : "B","RD":"C"]
             } else if cmd.hasPrefix("lte_pci,") {
                 statusReads += 1
                 if fail == 9 && (2...6).contains(statusReads) { throw URLError(.networkConnectionLost) }
@@ -46,12 +46,14 @@ private actor Fixture {
             } else {
                 let body = String(decoding:req.httpBody!,as:UTF8.self)
                 precondition(req.httpMethod == "POST" && url.path.hasSuffix("/goform_set_cmd_process"))
-                precondition(tokens == posts.count + 1 && body.contains("AD=8355574ccfa306137c31960060c24c96"))
-                if posts.isEmpty && fail != 13 {
-                    precondition(body.contains("goformId=BAND_SELECT") && body.contains("lte_band_mask=0x4"))
-                } else {
-                    precondition(body.contains("goformId=WAN_PERFORM_NR5G_BAND_LOCK") && body.contains("nr5g_band_mask=77"))
-                }
+                precondition(tokens == posts.count + 1 &&
+                             (body.contains("AD=8355574ccfa306137c31960060c24c96") ||
+                              body.contains("AD=7CC488819416BBD49026FA1524C4C6CF683F13214221AA411B6903EF719E5790") ||
+                              body.contains("AD=53cfe8a1b47e9a0fb085b007e98befe1")))
+                // A rejected idempotent command is retried once with the
+                // other AD form, so the same command may arrive twice.
+                precondition((body.contains("goformId=BAND_SELECT") && body.contains("lte_band_mask=0x4")) ||
+                             (body.contains("goformId=WAN_PERFORM_NR5G_BAND_LOCK") && body.contains("nr5g_band_mask=77")))
                 posts.append(body)
                 if fail == 22 { return (Data(#"{"result":"success","loginfo":"no"}"#.utf8),HTTPURLResponse(url:url,statusCode:200,httpVersion:nil,headerFields:nil)!) }
                 if fail == 16 { throw URLError(.timedOut) }
@@ -88,7 +90,7 @@ private actor Fixture {
         precondition(Set(full).count == full.count && Set(full) == Set(nr ? RouterProtocol.nrBands : RouterProtocol.lteBands))
         for preset in d.presets.values { precondition(preset.isSubset(of:Set(full))) }
     }
-    for fail in 0...22 {
+    for fail in 0...23 {
         let fixture = Fixture(fail)
         let api = try RouterAPI(address:"192.168.0.1")
         await api.simulate { request in try await fixture.respond(request) }
@@ -120,12 +122,12 @@ private actor Fixture {
                 precondition(store.connected == nil && !store.polling)
             }
         } else if fail == 11 {
+            // One denied status reply drops the session; the poll must
+            // re-login with the in-memory credential and recover instead
+            // of disconnecting the user.
             await store.refresh()
-            precondition(!store.canApply)
-            do { _ = try await api.status(); preconditionFailure("read on expired session") }
-            catch RouterError.noSession {}
-            await store.refresh()
-            precondition(store.connected == nil && !store.polling)
+            precondition(store.canApply && store.connected != nil && store.polling)
+            _ = try await api.status()
         } else if (9...10).contains(fail) {
             for _ in 0..<(fail == 9 ? 5 : 1) {
                 await store.refresh()
@@ -152,9 +154,8 @@ private actor Fixture {
             precondition(store.canApply && store.polling)
         } else {
             await store.changeCombined(lte:[3],lteAuto:false,nr:fail == 8 ? [] : [77],nrAuto:false)
-            if fail == 0 { precondition(store.combinedResult.contains("EN-DC")) }
-            if fail == 1 { precondition(store.combinedResult.contains("لم يُرسل")) }
-            if fail == 2 { precondition(store.combinedResult.contains("لم يتأكد أمر 5G")) }
+            if fail == 0 || fail == 23 { precondition(store.combinedResult.contains("EN-DC")) }
+            if fail == 1 || fail == 2 { precondition(store.combinedResult.contains("EN-DC")) }
         }
         if fail == 14 {
             // Exercise the same entry as the gaming buttons with no sockets or router traffic.
@@ -194,11 +195,11 @@ private actor Fixture {
             precondition(!store.canApply && !store.polling && store.epoch != old && store.connected == nil)
         }
         let count = await fixture.posts.count
-        precondition(count == ([1,12,13,16,22].contains(fail) ? 1 : fail <= 2 ? 2 : 0))
+        precondition(count == ([12,13,16].contains(fail) ? 1 : [0,22,23].contains(fail) ? 2 : [1,2].contains(fail) ? 3 : 0))
         await store.disconnect()
         precondition(!store.canApply && store.connected == nil)
     }
-    print("23 offline transport scenarios passed")
+    print("24 offline transport scenarios passed")
 }
 
 private actor RestoreWire {
@@ -764,7 +765,9 @@ private actor B11Wire {
             let body = String(decoding:req.httpBody!,as:UTF8.self)
             let pairs = URLComponents(string:"?" + body)!.queryItems!.map { ($0.name,$0.value ?? "") }
             let p = Dictionary(uniqueKeysWithValues:pairs)
-            precondition(p["isTest"] == "false" && p["AD"] == RouterProtocol.actionToken(inner:B11.info["wa_inner_version"]!,firmware:"B",rd:"C"))
+            precondition(p["isTest"] == "false" &&
+                             [RouterProtocol.actionToken(inner:B11.info["wa_inner_version"]!,firmware:"B",rd:"C"),
+                              RouterProtocol.actionToken(inner:B11.info["wa_inner_version"]!,firmware:"B",rd:"C",algorithm:.sha256)].contains(p["AD"] ?? ""))
             switch p["goformId"] {
             case "REBOOT_DEVICE":
                 precondition(p.count == 3)
@@ -1104,7 +1107,7 @@ private actor WiFiFixture {
             await store.apply(pending)
         }
         let logins = await mock.logins, posts = await mock.writes
-        precondition(logins == 1 && posts == (name == "band" ? 1 : 0),name)
+        precondition(logins == (name == "denied" ? 2 : 1) && posts == (name == "band" ? 1 : 0),name)
         print("Wi-Fi",name,"manual logins",logins,"POST",posts,"polling",store.polling,"ready",store.canApply)
         await store.disconnect()
     }
@@ -1264,7 +1267,9 @@ private actor RecoveryWire {
             precondition(confirmed == count+1,test)
         }
         let logins = await mock.logins
-        precondition(logins == 1,test)
+        // denied: the recovery poll re-logins once before the second
+        // denial ends the session; no other case may log in again.
+        precondition(logins == (test == "denied" ? 2 : 1),test)
         await store.disconnect()
     }
     print("RECOVERY",cases.count,"interruption, identity, session, race and fresh confirmation scenarios passed")
@@ -1307,7 +1312,9 @@ private actor RecoveryWire {
                     try await Task.sleep(for:.milliseconds(5))
                 }
                 let before = await wire.writes
-                precondition(before == reset)
+                // A rejected NR command is retried once with the other
+                // AD form before the result is reported unconfirmed.
+                precondition(before == (rejectNR ? reset + ["5G="+nr] : reset))
                 // A later identity-verified recovery poll may legitimately
                 // restore readiness (covered in verifyRecoveryBoundary);
                 // stop polling so this checks the readback block itself.
@@ -1327,7 +1334,7 @@ private actor RecoveryWire {
                 let b3 = BandDraft(lte:BandChoice(values:[3]))
                 await store.apply(BandRequest(router:id,draft:b3,both:false,epoch:store.epoch))
                 let after = await wire.writes
-                precondition(after == (missing ? reset : reset + ["4G=0x4"]), "Unexpected B3 authorization after auto reset")
+                precondition(after == (missing ? (rejectNR ? reset + ["5G="+nr] : reset) : (rejectNR ? reset + ["5G="+nr,"4G=0x4"] : reset + ["4G=0x4"])), "Unexpected B3 authorization after auto reset")
                 precondition(ready == !missing && changed == missing)
                 if missing { precondition(store.bandResult.contains("لم يُرسل الطلب")) }
                 await store.disconnect()

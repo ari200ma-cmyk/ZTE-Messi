@@ -348,7 +348,7 @@ private actor AdvancedFixture {
     do { try await api.setLTE([3],auto:false); preconditionFailure("unadvertised band command") } catch RouterError.unsupported {}
     do { try await api.setNetworkMode(.lte); preconditionFailure("no write authorization") } catch RouterError.staleReading {}
     let confirmed = try await api.status()
-    await api.authorize(reading:Date().addingTimeInterval(-12),context:confirmed) { true }
+    await api.authorize(reading:Date().addingTimeInterval(-32),context:confirmed) { true }
     do { try await api.setNetworkMode(.lte); preconditionFailure("expired write authorization") } catch RouterError.staleReading {}
     await api.authorize(reading:Date(),context:confirmed) { true }
     try await api.setNetworkMode(.lte)

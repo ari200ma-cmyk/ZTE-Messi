@@ -128,6 +128,7 @@ enum Credentials {
     @Published var bandResult = ""
     private var bandVerification: (nr:Bool,selection:AuditSelection)?
     @Published private(set) var failedReads = 0
+    private var consecutiveRecoveries = 0
     @Published private(set) var diagnosticReport = DiagnosticReport()
     @Published private(set) var lastReliableRead: Date?
     @Published private(set) var administration: RouterAdministration?
@@ -205,7 +206,7 @@ enum Credentials {
         case .steady: break
         }
         fields = values; lastUpdate = time; lastReliableRead = time
-        failedReads = 0
+        failedReads = 0; consecutiveRecoveries = 0
         note(.status,.fresh)
         recordTelemetry(values,at:time,readStartedAt:started)
         message = readOnlyReason ?? "تم الاتصال"
@@ -269,13 +270,13 @@ enum Credentials {
         guard let owner else { return api == nil && connected == nil }
         guard let reading else { return false }
         return current === api && owner == connected?.id && !needsRecoveryProof && targetVerified &&
-            lastUpdate == reading && fields == snapshot && (0...10).contains(Date().timeIntervalSince(reading))
+            lastUpdate == reading && fields == snapshot && (0...30).contains(Date().timeIntervalSince(reading))
     }
     private func validEpoch(_ original:Int) -> Bool {
         original == epoch && wifiAvailable && foreground && busy
     }
     var polling: Bool { poll != nil }
-    var retryDelay: Int { [2,2,4,8,15][min(failedReads,4)] }
+    var retryDelay: Int { [3,3,5,10,15][min(failedReads,4)] }
     var ready: Bool { foreground && wifiAvailable && !needsRecoveryProof && connected != nil && targetVerified && (lastUpdate.map { (0...10).contains(Date().timeIntervalSince($0)) } ?? false) && !busy }
     private var foreground = true
     var targetVerified: Bool { RouterProtocol.isTarget(details) }
@@ -451,8 +452,23 @@ enum Credentials {
         guard foreground, wifiAvailable, let current = api, !refreshing, !busy, !Task.isCancelled else { return }
         await refreshStatus(current)
     }
+    // The router drops the management session on its own (single-session
+    // firmware: rejected write, timeout, another login). Re-login with the
+    // in-memory credential and prove the same identity instead of ending
+    // the connection and forcing the user to reconnect. Capped so a router
+    // that kills every session immediately cannot cause a login loop; the
+    // cap resets on every successful publish.
+    private func recoverAndRefresh(_ current:RouterAPI,original:Int) async -> Bool {
+        guard consecutiveRecoveries < 3 else { return false }
+        consecutiveRecoveries += 1
+        do { try await current.recoverSession() } catch { return false }
+        guard current === api, foreground, epoch == original, !Task.isCancelled else { return false }
+        note(.connection,.connected)
+        await refreshStatus(current,allowRecovery:false)
+        return true
+    }
     // Polls and combined LTE/NR readbacks share identity and recovery checks.
-    private func refreshStatus(_ current:RouterAPI) async {
+    private func refreshStatus(_ current:RouterAPI,allowRecovery:Bool = true) async {
         let original = epoch
         let readStartedAt = Date()
         refreshing = true; defer { refreshing = false }
@@ -490,6 +506,7 @@ enum Credentials {
                     return
                 } catch RouterError.noSession {
                     guard current === api, epoch == original else { return }
+                    if allowRecovery, await recoverAndRefresh(current,original:original) { return }
                     await endSession(current,expired:true)
                     return
                 } catch {
@@ -509,6 +526,7 @@ enum Credentials {
                 return
             }
             if case RouterError.noSession = error {
+                if allowRecovery, await recoverAndRefresh(current,original:original) { return }
                 await endSession(current,expired:true)
                 return
             }
@@ -955,9 +973,15 @@ enum Credentials {
         default: break
         }
         // setDNS can wrap an expired session in a partial-save error.
+        // Only end the connection when the transport session is actually
+        // gone. A session-flavoured error while the session is still alive
+        // (for example a rejected write the router answered) interrupts
+        // reading for re-proof instead of disconnecting the user; the
+        // next poll re-proves identity or re-logins automatically.
         let valid = await current.hasSession()
-        guard current === api, !valid || DiagnosticState.from(error) == .session else { return }
-        await endSession(current,expired:true)
+        guard current === api else { return }
+        if !valid { await endSession(current,expired:true) }
+        else if DiagnosticState.from(error) == .session { interruptReading() }
     }
     private func endSession(_ current:RouterAPI,expired:Bool = false) async {
         stopPolling()
