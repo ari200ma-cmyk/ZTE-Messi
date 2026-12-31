@@ -361,7 +361,8 @@ struct BandView: View {
     @State private var more = false
     @State private var joint = false
     @State private var request: BandRequest?
-    @State private var seededEpoch = -1
+    @State private var seededLTEEpoch = -1
+    @State private var seededNREpoch = -1
     @State private var notice = ""
     @State private var addRouter = false
     @State private var showNetworkMode = false
@@ -449,7 +450,7 @@ struct BandView: View {
                          secondaryButton:.cancel(Text("إلغاء")))
         }
         .onChange(of:store.connected?.id) { _ in
-            request = nil; notice = ""; seededEpoch = -1
+            request = nil; notice = ""; seededLTEEpoch = -1; seededNREpoch = -1
             if store.connected == nil { draft = BandDraft(); joint = false; more = false }
         }
         .onChange(of:store.lastUpdate) { _ in seedDraftFromConfigured() }
@@ -656,19 +657,32 @@ struct BandView: View {
     }
     // Start from the mask the router already reports so the user edits a
     // real selection instead of facing a locked apply button with an empty
-    // draft. Seed once per connection epoch and never overwrite a choice.
+    // draft. Seed each generation once per connection epoch, but do not
+    // consume the attempt while its mask is missing or unreadable: retry
+    // on later readings. A choice the user already made is never
+    // overwritten and also settles that generation for this epoch.
     private func seedDraftFromConfigured() {
-        guard store.connected != nil, store.lastUpdate != nil, seededEpoch != store.epoch else { return }
-        seededEpoch = store.epoch
-        if !draft.lte.valid, let configured = BandAudit.configured(snapshot,nr:false),
-           configured.isSubset(of:Set(RouterProtocol.lteBands)) {
-            draft.lte = BandChoice(values:configured)
+        guard store.connected != nil, store.lastUpdate != nil else { return }
+        var seeded = false
+        if seededLTEEpoch != store.epoch {
+            if draft.lte.valid { seededLTEEpoch = store.epoch }
+            else if let configured = BandAudit.configured(snapshot,nr:false), !configured.isEmpty,
+                    configured.isSubset(of:Set(RouterProtocol.lteBands)) {
+                draft.lte = BandChoice(values:configured)
+                seededLTEEpoch = store.epoch
+                seeded = true
+            }
         }
-        if !draft.nr.valid, let configured = BandAudit.configured(snapshot,nr:true),
-           configured.isSubset(of:Set(RouterProtocol.nrBands)) {
-            draft.nr = BandChoice(values:configured)
+        if seededNREpoch != store.epoch {
+            if draft.nr.valid { seededNREpoch = store.epoch }
+            else if let configured = BandAudit.configured(snapshot,nr:true), !configured.isEmpty,
+                    configured.isSubset(of:Set(RouterProtocol.nrBands)) {
+                draft.nr = BandChoice(values:configured)
+                seededNREpoch = store.epoch
+                seeded = true
+            }
         }
-        more = !Set(draft.extras).isDisjoint(with:draft.current.values)
+        if seeded { more = !Set(draft.extras).isDisjoint(with:draft.current.values) }
     }
     private func stage(_ both: Bool) {
         guard let id = store.connected?.id else { return }
