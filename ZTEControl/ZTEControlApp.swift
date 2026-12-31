@@ -257,7 +257,7 @@ struct ContentView: View {
                 Text("اختر القياس الذي تحتاجه. يبدأ كل اختبار خارجي بطلبك.").foregroundStyle(.secondary)
                 if store.connected == nil {
                     Button("الأجهزة والإعدادات") { store.tab = MessiTab.settings.rawValue }
-                        .buttonStyle(.bordered).accessibilityIdentifier("advanced-connect")
+                        .buttonStyle(.bordered).accessibilityIdentifier("diagnostics-connect")
                 }
                 NavigationLink { AimingView(store:store) } label: {
                     Label("توجيه الأنتينا",systemImage:MessiDesign.Symbol.antenna).frame(minHeight:44).surface()

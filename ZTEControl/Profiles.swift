@@ -348,7 +348,9 @@ enum Credentials {
     init() {
         #if targetEnvironment(simulator)
         if CommandLine.arguments.contains("-offline-radio") {
-            // No RouterAPI, Keychain access or timer for simulator UI tests.
+            // No RouterAPI or Keychain access for simulator UI tests. A light
+            // heartbeat keeps the fixture reading inside the freshness window
+            // so slow simulators do not expire the evidence mid-test.
             connected = RouterProfile(name:"عينة اختبار",address:"192.168.0.1")
             fields = ["network_type":"LTE","lte_rsrp":"-91","wan_active_band":"B3","lte_pci":"1e","wan_active_channel":"1300"]
             let arguments = CommandLine.arguments
@@ -387,6 +389,13 @@ enum Credentials {
             }
             lastUpdate = Date()
             recordTelemetry(fields,at:Date())
+            Task { [weak self] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(for:.seconds(5))
+                    guard let self else { return }
+                    self.lastUpdate = Date()
+                }
+            }
             return
         }
         #endif

@@ -241,6 +241,7 @@ struct AdvancedView: View {
                                 dismiss()
                             } else {
                                 store.tab = MessiTab.settings.rawValue
+                                dismiss()
                             }
                         }.buttonStyle(.borderedProminent).accessibilityIdentifier("advanced-connect")
                     }.surface()
