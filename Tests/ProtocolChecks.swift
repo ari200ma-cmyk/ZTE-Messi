@@ -55,6 +55,23 @@ import Foundation
         precondition(RadioSnapshot(fields:idle).modeBlocksDual)
         precondition(RadioSnapshot(fields:idle).dual == .single)
         precondition(RadioSnapshot(fields:[:]).dual == .unknown)
+        // Automatic or unconfirmed configured mode never blocks applying
+        // both masks, whatever the momentary attachment; only a confirmed
+        // single-generation configured mode does.
+        for mode in ["WL_AND_5G","4G_AND_5G","NETWORK_auto"] {
+            for attachment in ["LTE","NO_SERVICE","SA"] {
+                let auto = ["network_type":attachment,"net_select":mode]
+                precondition(!RadioSnapshot(fields:auto).modeBlocksDual,"\(mode) \(attachment)")
+            }
+        }
+        let uncertain = ["network_type":"NO_SERVICE","net_select":"WL_AND_5G","net_select_mode":"Only_LTE"]
+        precondition(!RadioSnapshot(fields:uncertain).modeBlocksDual)
+        precondition(!RadioSnapshot(fields:["network_type":"LTE"]).modeBlocksDual)
+        for mode in ["Only_LTE","Only_5G","Only_WCDMA"] {
+            let single = ["network_type":"ENDC","net_select":mode]
+            precondition(RadioSnapshot(fields:single).modeBlocksDual,mode)
+        }
+        precondition(!RadioSnapshot(fields:["network_type":"SA","net_select":"LTE_AND_5G"]).modeBlocksDual)
         precondition(RouterRequestMetrics(duration: 0.123, httpStatus: 200)?.durationMS == 123)
         precondition(RouterRequestMetrics(duration: -1, httpStatus: 200) == nil)
         precondition(RouterRequestMetrics(duration: .infinity, httpStatus: nil) == nil)

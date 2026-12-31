@@ -95,7 +95,10 @@ import Foundation
     precondition(Set(cells.map(\.id)).count == 4)
     precondition(cells[0].metrics[.rssi] == -61 && cells[0].metrics[.sinr] == nil)
     precondition(cells[1].metrics[.rsrq] == -15 && cells[1].bandwidth == nil)
-    precondition(cells[2].metrics[.rsrp] == nil)
+    // One signal record for two secondaries matches positionally; the
+    // trailing carrier stays blank instead of blanking both.
+    precondition(cells[2].metrics[.rsrp] == -90 && cells[2].metrics[.sinr] == 9)
+    precondition(cells[3].metrics[.rsrp] == nil && cells[3].metrics[.sinr] == nil)
     // Real-firmware shape from the device report: B1 + B3 CA + n77 NSA,
     // while the three configured-mode fields disagree with each other.
     // Readings, bands and neighbours must stay visible; write-side mode
@@ -139,6 +142,11 @@ import Foundation
     let idleCA = reported.merging(["wan_lte_ca":"ca_deactivated"]) { _,new in new }
     let idleSecondary = MeasuredCell.current(idleCA).first { $0.secondary }
     precondition(idleSecondary?.active == false && idleSecondary?.metrics[.rsrp] == -96)
+    // Secondary RSRP uses the primary range: -35 is reported, -25 is not.
+    let strongSecondary = reported.merging(["lte_multi_ca_scell_sig_info":"-35,-12,7"]) { _,new in new }
+    precondition(MeasuredCell.current(strongSecondary).first { $0.secondary }?.metrics[.rsrp] == -35)
+    let implausibleSecondary = reported.merging(["lte_multi_ca_scell_sig_info":"-25,-12,7"]) { _,new in new }
+    precondition(MeasuredCell.current(implausibleSecondary).first { $0.secondary }?.metrics[.rsrp] == nil)
     var log = CellLog()
     log.record(signals,at:t)
     signals["lte_rsrp"] = "-85"
@@ -159,7 +167,12 @@ import Foundation
     precondition(MeasuredCell.current(invalid).allSatisfy { $0.nr || !$0.active })
     invalid = signals
     invalid["network_type"] = "LTE"
-    precondition(MeasuredCell.current(invalid).first(where:{ $0.nr })?.metrics.isEmpty == true)
+    // Reported NR metrics stay visible while activity is unconfirmed;
+    // the cell is not active, so series/rows/game context still exclude it.
+    let unconfirmedNR = MeasuredCell.current(invalid).first(where:{ $0.nr })
+    precondition(unconfirmedNR?.active == false && unconfirmedNR?.metrics[.rsrp] == -100 &&
+                 unconfirmedNR?.metrics[.rsrq] == -15)
+    precondition(!CellRow.rows(MeasuredCell.current(invalid)).contains { $0.generation == 5 })
     let before = GameContext(signals)
     precondition(before != nil)
     signals["lte_pci"] = "2a"
