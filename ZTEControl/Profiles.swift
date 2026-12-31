@@ -1271,6 +1271,28 @@ enum Credentials {
             advancedResult = "لم يُرسل الطلب: لا يوجد راوتر متصل. اتصل ثم أعد التأكيد."
             return
         }
+        // Mode and restart are capability-gated, and the band flow
+        // never scans on a router that reports its band masks. A
+        // confirmed tap must not die on an unscanned interface:
+        // discover first, then re-validate the confirmation.
+        if case .mode = command, capabilities.serviceRead == .pending { await discoverAdvanced() }
+        if command == .reboot, capabilities.serviceRead == .pending { await discoverAdvanced() }
+        if !canApply, current === api, connected?.id == router {
+            // Discovery may outlast the fresh-reading window and its
+            // defer restarts polling, so a poll refresh can already
+            // be running; wait for it instead of failing the guard.
+            for _ in 0..<2 {
+                while refreshing, current === api, connected?.id == router {
+                    do { try await Task.sleep(for:.milliseconds(80)) } catch { break }
+                }
+                if canApply || current !== api || connected?.id != router { break }
+                await refresh()
+            }
+        }
+        guard confirmedEpoch == epoch, current === api, connected?.id == router, canApply else {
+            advancedResult = "لم يُرسل الطلب: تغيّرت القراءة أثناء فحص توافق الفيرموير. راجع الحالة ثم أعد التأكيد."
+            return
+        }
         let snapshot = PreviousSettings(router:device,epoch:epoch,fields:fields)
         busy = true; stopPolling(); pauseAdvanced()
         // Consume all old confirmations before authorizing the single reboot.

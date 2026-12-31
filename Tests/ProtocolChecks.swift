@@ -71,6 +71,15 @@ import Foundation
         }
         let uncertain = ["network_type":"NO_SERVICE","net_select":"WL_AND_5G","net_select_mode":"Only_LTE"]
         precondition(!RadioSnapshot(fields:uncertain).modeBlocksDual)
+        // net_select is the configured bearer preference;
+        // net_select_mode is automatic/manual operator selection and
+        // must not veto it into an unconfirmed mode.
+        let operatorAuto = ["network_type":"ENDC","net_select":"LTE_AND_5G","net_select_mode":"auto_select",
+                            "current_network_mode":"LTE_AND_5G"]
+        precondition(NetworkMode.confirmed(operatorAuto) == .nsa)
+        precondition(!RadioSnapshot(fields:operatorAuto).modeUncertain)
+        let lteOperatorAuto = ["network_type":"LTE","net_select":"Only_LTE","net_select_mode":"auto_select"]
+        precondition(NetworkMode.confirmed(lteOperatorAuto) == .lte && RadioSnapshot(fields:lteOperatorAuto).modeBlocksDual)
         precondition(!RadioSnapshot(fields:["network_type":"LTE"]).modeBlocksDual)
         for mode in ["Only_LTE","Only_5G","Only_WCDMA"] {
             let single = ["network_type":"ENDC","net_select":mode]

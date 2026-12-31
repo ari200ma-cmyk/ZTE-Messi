@@ -258,6 +258,21 @@ struct AdvancedView: View {
                 }
             }.padding()
         }.background(MessiDesign.canvas).navigationTitle("التحكم المتقدم")
+        .task(id:store.connected?.id) {
+            // Opening the controls is the moment capabilities matter:
+            // scan the firmware interface once per connection instead
+            // of leaving mode and restart gated behind a manual check
+            // the band flow never triggers on a mask-reporting router.
+            // discoverAdvanced is a no-op while busy or without a
+            // fresh reading, so retry briefly instead of leaving the
+            // scan pending until the manual button is found.
+            for _ in 0..<15 {
+                guard store.connected != nil, store.capabilities.serviceRead == .pending else { return }
+                await store.discoverAdvanced()
+                guard store.capabilities.serviceRead == .pending else { return }
+                try? await Task.sleep(nanoseconds:2_000_000_000)
+            }
+        }
         .alert(item:$request) { item in
             Alert(title:Text(item.command.title + "؟"),message:Text(item.command.warning),
                   primaryButton:.destructive(Text("تأكيد")) { Task { await store.applyAdvanced(item.command,router:item.router,confirmedEpoch:item.epoch,observedLTE:item.observedLTE,observedNeighbor:item.observedNeighbor,nrSource:item.nrSource) } },
