@@ -761,7 +761,10 @@ actor RouterAPI {
         case "WAN_PERFORM_NR5G_BAND_LOCK":
             relevant = ["lte_band_lock","nr5g_band_mask","nr5g_nsa_band_lock","nr5g_sa_band_lock"]
         case "SET_BEARER_PREFERENCE":
-            relevant = ["net_select","net_select_mode","current_network_mode"]
+            // net_select is the configured bearer preference; the
+            // operator-selection and current-mode fields are
+            // differently scoped and flip without a bearer change.
+            relevant = ["net_select"]
         case "LTE_LOCK_CELL_SET","NR5G_LOCK_CELL_SET","CONNECT_NETWORK",
              "OPERATION_MODE","APN_PROC_EX","REBOOT_DEVICE":
             relevant = []

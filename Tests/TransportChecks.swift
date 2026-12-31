@@ -707,7 +707,7 @@ enum B11 {
 }
 
 @MainActor func verifyB11() async throws {
-    func parse(_ js:String) -> RouterCapabilities { .from(service:js,config:"") }
+    func parse(_ js:String,config:String = "") -> RouterCapabilities { .from(service:js,config:config) }
     var failed = [String]()
     precondition(!parse(B11.lte).inspected && !parse(B11.reboot).reboot)
     if !parse(B11.wrapped(B11.lte)).lteBands { failed.append("B11 LTE") }
@@ -732,6 +732,21 @@ enum B11 {
         if !RouterCapabilities.from(service:modeService,config:untrusted).modes.isEmpty { failed.append("ambiguous mode list") }
     }
     precondition(RouterCapabilities.from(service:B11.service,config:config).modes.isEmpty)
+    // Real MC801A wrapper shapes from the owner's service.js: the
+    // bearer command renames e.strBearerPreference, and the LTE cell
+    // lock returns an object literal with a success-mapping handler.
+    let bearer = #"function P(){function e(e,t){var n={};return n.isTest=ci,n.goformId="SET_BEARER_PREFERENCE",n.BearerPreference=e.strBearerPreference,n}function t(e){return e||ui}return s(arguments,{},e,t,null,!0)}"#
+    let bearerCap = parse(bearer)
+    if !bearerCap.modeCommand || bearerCap.modes != NetworkMode.documented { failed.append("real bearer wrapper") }
+    if parse(bearer,config:config).modes != [.lte,.nsa] { failed.append("parsed AUTO_MODES wins over fallback") }
+    let bearerWrongSource = bearer.replacingOccurrences(of:"e.strBearerPreference",with:"e.BearerPreference")
+    if parse(bearerWrongSource).modeCommand { failed.append("bearer wrong source accepted") }
+    let bearerExtra = bearer.replacingOccurrences(of:",n}function t",with:",n.extra=e.extra,n}function t")
+    if parse(bearerExtra).modeCommand { failed.append("bearer extra field accepted") }
+    let cell = #"function X_(){function e(e){return{isTest:ci,goformId:"LTE_LOCK_CELL_SET",lte_pci_lock:e.lte_pci_lock,lte_earfcn_lock:e.lte_earfcn_lock}}function t(e){return e&&"success"==e.result?e:ui}return s(arguments,{},e,t,null,!0)}"#
+    if !parse(cell).lteCell { failed.append("real LTE cell wrapper") }
+    let cellWrong = cell.replacingOccurrences(of:"e.lte_earfcn_lock",with:"e.lte_pci_lock")
+    if parse(cellWrong).lteCell { failed.append("LTE cell wrong forwarding accepted") }
     precondition(failed.isEmpty,"B11 regression: \(failed)")
     print("B11 service declarations passed including \(B11.invalid().count) negative fixtures")
 }

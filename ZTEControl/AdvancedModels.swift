@@ -424,11 +424,21 @@ enum NetworkMode: String, CaseIterable, Identifiable {
             fields[$0]?.trimmingCharacters(in:.whitespacesAndNewlines).uppercased()
         }.filter { !$0.isEmpty })
     }
+    // The three mode fields disagree on real firmware (net_select,
+    // net_select_mode and current_network_mode each reported a
+    // different value on the owner's MC801A), so a mode is confirmed
+    // only when every field that carries a known mode agrees on one.
+    // A field carrying a non-mode value such as auto_select (operator
+    // selection on some firmware) simply does not vote.
     static func confirmed(_ fields:[String:String]) -> Self? {
-        let modes = reported(fields)
-        guard modes.count == 1, let value = modes.first else { return nil }
-        return allCases.first { $0.rawValue.uppercased() == value }
+        func mode(_ key:String) -> Self? {
+            guard let raw = fields[key]?.trimmingCharacters(in:.whitespacesAndNewlines), !raw.isEmpty else { return nil }
+            return allCases.first { $0.rawValue.uppercased() == raw.uppercased() }
+        }
+        let modes = Set(["net_select","net_select_mode","current_network_mode"].compactMap(mode))
+        return modes.count == 1 ? modes.first : nil
     }
+    static var documented: Set<Self> { [.auto,.nsa,.lte] }
     static func parseModes(_ config:String) -> Set<Self> {
         FirmwareConfig(config)?.modes ?? []
     }
@@ -498,7 +508,7 @@ private struct FirmwareLiteral {
         guard let raw = tokens.popFirst() else { return nil }
         if let s = string(raw) { return .string(s) }
         if raw == input, take("."), let name = tokens.popFirst(), identifier(name) { return .field(raw,name) }
-        if ["true","false","null"].contains(raw) || raw.allSatisfy({ $0.isNumber }) { return .scalar(raw) }
+        if ["true","false","null","ci"].contains(raw) || raw.allSatisfy({ $0.isNumber }) { return .scalar(raw) }
         return nil
     }
     mutating func document() -> Object? {
@@ -520,9 +530,9 @@ private struct FirmwareLiteral {
     private mutating func returnedCommand(input:String?) -> String? {
         guard take("{"), let fields = object(0,input:input,braced:true),
               let command = fields["goformId"]?.text else { return nil }
-        func forwarded(_ key:String) -> Bool {
+        func forwarded(_ key:String,from source:String? = nil) -> Bool {
             guard case .field(let base,let name) = fields[key] else { return false }
-            return base == input && key == name
+            return base == input && (source ?? key) == name
         }
         switch command {
         case "BAND_SELECT":
@@ -530,6 +540,14 @@ private struct FirmwareLiteral {
                   fields["is_lte_band"]?.number == "1", forwarded("lte_band_mask") else { return nil }
         case "WAN_PERFORM_NR5G_BAND_LOCK":
             guard fields.count == 2, forwarded("nr5g_band_mask") else { return nil }
+        case "SET_BEARER_PREFERENCE":
+            // Real MC801A wrapper forwards e.strBearerPreference into
+            // the BearerPreference field; the names deliberately differ.
+            guard fields.count == 1 || (fields.count == 3 && fields["isTest"]?.number == "ci" &&
+                  forwarded("BearerPreference",from:"strBearerPreference")) else { return nil }
+        case "LTE_LOCK_CELL_SET":
+            guard fields.count == 1 || (fields.count == 4 && fields["isTest"]?.number == "ci" &&
+                  forwarded("lte_pci_lock") && forwarded("lte_earfcn_lock")) else { return nil }
         default: guard fields.count == 1 else { return nil }
         }
         return command
@@ -554,7 +572,10 @@ private struct FirmwareLiteral {
                 guard let raw = tokens.popFirst(), let value = string(raw), !value.isEmpty else { return nil }
                 command = value
             default:
-                guard take(input), take("."), take(key) else { return nil }
+                // The MC801A bearer wrapper renames its input field:
+                // n.BearerPreference=e.strBearerPreference.
+                let source = key == "BearerPreference" ? "strBearerPreference" : key
+                guard take(input), take("."), take(source) else { return nil }
             }
             guard take(","), tokens.first == request else { return nil }
         }
@@ -563,6 +584,8 @@ private struct FirmwareLiteral {
         switch command {
         case "BAND_SELECT": required.formUnion(["lte_band_mask","is_lte_band","gw_band_mask","is_gw_band"])
         case "WAN_PERFORM_NR5G_BAND_LOCK": required.insert("nr5g_band_mask")
+        case "SET_BEARER_PREFERENCE": required.insert("BearerPreference")
+        case "LTE_LOCK_CELL_SET": required.formUnion(["lte_pci_lock","lte_earfcn_lock"])
         default: break
         }
         return names == required ? command : nil
@@ -610,7 +633,16 @@ private struct FirmwareLiteral {
             guard take("function"), let handler = variable(),
                   Set([handler,request.name,"s","arguments"]).count == 4,
                   take("("), let input = variable(), take(")"), take("{"),
-                  take("return"), take(input), take("|"), take("|"), take("ui") else { return nil }
+                  take("return") else { return nil }
+            // Two static handler shapes on this firmware: pass the
+            // reply through, or map a success result to the reply.
+            if take(input) {
+                if !(take("|") && take("|") && take("ui")) {
+                    guard take("&"), take("&"), let raw = tokens.popFirst(), string(raw) == "success",
+                          take("="), take("="), take(input), take("."), take("result"),
+                          take("?"), take(input), take(":"), take("ui") else { return nil }
+                }
+            } else { return nil }
             _ = take(";")
             guard take("}") else { return nil }
             _ = take(";")
@@ -894,10 +926,21 @@ struct RouterCapabilities {
         let commands = Set(sources.flatMap { Self.commands(in:$0) })
         func supports(_ command:String) -> Bool { commands.contains(command) }
         let modeCommand = supports("SET_BEARER_PREFERENCE")
+        // A proven SET_BEARER_PREFERENCE wrapper is evidence enough for
+        // the documented MC801A bearer values (WL_AND_5G, LTE_AND_5G,
+        // Only_LTE) when the config list cannot be parsed; a parsed
+        // AUTO_MODES list still wins. The router reply and the
+        // net_select readback decide whether a change landed.
+        let parsedModes = modeCommand && valid && modes.count == 1 ? modes[0].modes : []
+        // Only the real wrapper shape (BearerPreference forwarded from
+        // strBearerPreference, as in this model's service.js) earns
+        // the documented-values fallback; a bare declarative literal
+        // with an ambiguous config list stays blocked.
+        let bearerWrapper = modeCommand && sources.contains { $0.contains("strBearerPreference") }
         return Self(serviceRead:service.isEmpty ? .missing : (primary == nil ? .malformed : .read),
              lteBands:supports("BAND_SELECT"),
              nrBands:supports("WAN_PERFORM_NR5G_BAND_LOCK"),inspected:complete && parsed && !service.isEmpty,
-             modeCommand:modeCommand,modes:modeCommand && valid && modes.count == 1 ? modes[0].modes : [],
+             modeCommand:modeCommand,modes:bearerWrapper && parsedModes.isEmpty ? NetworkMode.documented : parsedModes,
              lteCell:supports("LTE_LOCK_CELL_SET"),nrCell:supports("NR5G_LOCK_CELL_SET"),
              bridge:supports("OPERATION_MODE") && valid && bridges.count == 1 && bridges[0].bridge,
              wan:supports("CONNECT_NETWORK"),dns:supports("APN_PROC_EX"),reboot:supports("REBOOT_DEVICE"))
