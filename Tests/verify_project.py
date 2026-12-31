@@ -59,7 +59,10 @@ assert '.disabled(!store.ready || !draft.current.valid)' in ui
 readback=profile.split('private func refreshStatus',1)[1].split('func apply(',1)[0]
 assert 'startPolling(immediate: true)' in profile
 assert 'if case RouterError.noSession = error' in readback
-assert 'await endSession(current,expired:true)' in readback.split('if case RouterError.noSession = error',1)[1].split('return',1)[0]
+_nosession=readback.split('if case RouterError.noSession = error',1)[1].split('return',1)[0]
+assert 'await recoverAndRefresh(current,original:original)' in _nosession
+assert _nosession.index('recoverAndRefresh') < _nosession.index('await endSession(current,expired:true)')
+assert readback.count('await recoverAndRefresh(current,original:original)') == 2
 assert 'interruptReading()' in readback and 'await refreshStatus(current)' in profile.split('func changeCombined',1)[1].split('private func recordTelemetry',1)[0]
 assert 'try await verifyRecoveryBoundary()' in (root/'Tests/ProtocolChecks.swift').read_text()
 section=profile.split('func changeCombined',1)[1]

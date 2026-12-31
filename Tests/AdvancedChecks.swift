@@ -325,7 +325,7 @@ private actor AdvancedFixture {
             var c = URLComponents()
             c.percentEncodedQuery = String(decoding:req.httpBody ?? Data(),as:UTF8.self)
             let body = Dictionary(uniqueKeysWithValues:(c.queryItems ?? []).map{($0.name,$0.value ?? "")})
-            precondition(body["AD"] == RouterProtocol.actionToken(inner:B11.info["wa_inner_version"]!,firmware:"B",rd:"C"))
+            precondition(body["AD"] == RouterProtocol.actionToken(inner:B11.info["wa_inner_version"]!,firmware:"B",rd:"C",algorithm:.sha256))
             posts.append(body)
             if failActivate && body["apn_action"] == "set_default" { throw URLError(.timedOut) }
             result = ["result":failSave && body["apn_action"] == "save" ? "failure" : "success"]
@@ -792,7 +792,7 @@ private actor ReviewWire {
         ("restartModel",native,"",.reboot,0),("restartVersion",native,"",.reboot,0),
         ("first",apn,"",dns,0),("second",apn,"",dns,1),("stableDNS",apn,"",dns,2),
         ("NRlate",native,"",nil,1),("NRstale",native,"",nil,0),
-        ("NRmask",native,"",nil,0),("LTEmask",native,"",nil,0),("secondLate",apn,"",dns,1),
+        ("NRmask",native,"",nil,0),("LTEmask",native,"",nil,0),("secondLateWithinWindow",apn,"",dns,2),
         ("expired",native,"",nil,0),("denied",native,"",nil,0)
     ]
     for (name,service,config,command,expected) in cases {
@@ -814,7 +814,7 @@ private actor ReviewWire {
                     keys["wa_inner_version"] = "BD_UKH3GMC888V1.0.0B15"
                 }
                 if name == "restartVersion" { keys["wa_inner_version"] = "BD_UKH3GMC801AV1.0.0B16" }
-                if name == "secondLate" && written == 1 { try await Task.sleep(for:.milliseconds(700)) }
+                if name == "secondLateWithinWindow" && written == 1 { try await Task.sleep(for:.milliseconds(700)) }
                 if name == "NRmask" { keys["nr5g_nsa_band_lock"] = "41" }
                 if name == "LTEmask" { keys["lte_band_lock"] = "0x5" }
                 if name == "NRstale" { keys["net_select"] = "Only_LTE"; keys["network_type"] = "ENDC" }
@@ -835,7 +835,7 @@ private actor ReviewWire {
             let id = store.connected!.id, epoch = store.epoch
             if let command {
                 await store.discoverAdvanced()
-                if name == "secondLate" { store.lastUpdate = Date().addingTimeInterval(-9.5) }
+                if name == "secondLateWithinWindow" { store.lastUpdate = Date().addingTimeInterval(-9.5) }
                 await store.applyAdvanced(command,router:id,confirmedEpoch:epoch)
             } else {
                 if name == "NRlate" { store.lastUpdate = Date().addingTimeInterval(-9.5) }
@@ -849,7 +849,10 @@ private actor ReviewWire {
         }
         let posts = await wire.backend.posts, paths = await wire.paths
         precondition(!paths.contains("/js/config/old/config.js") && posts.count == expected,name)
-        if name == "second" || name == "secondLate" { precondition(posts.first?["apn_action"] == "save") }
+        if name == "second" { precondition(posts.first?["apn_action"] == "save") }
+        // The 700ms token delay after a 9.5s-old reading stays inside
+        // the 30s authorization window, so save and activate both post.
+        if name == "secondLateWithinWindow" { precondition(posts.compactMap { $0["apn_action"] } == ["save","set_default"]) }
         await store.disconnect()
     }
 }
@@ -1033,4 +1036,103 @@ func verifyNeighborHistoryQuality() {
         precondition(after == posts)
         await store.disconnect()
     }
+}
+
+// A dispatched non-idempotent command (reboot, APN save/activate) must
+// never be resent after the session drops: exactly one POST, no
+// re-login, and a sent-but-unconfirmed error.
+private actor DispatchWire {
+    let backend = AdvancedFixture()
+    let denyOnPost:Int
+    var posts = [String]()
+    var logins = 0
+    init(denyOnPost:Int) { self.denyOnPost = denyOnPost }
+    func respond(_ req:URLRequest) async throws -> (Data,URLResponse) {
+        let query = URLComponents(url:req.url!,resolvingAgainstBaseURL:false)?.queryItems ?? []
+        if query.contains(where:{ $0.name == "goformId" && $0.value == "LOGIN" }) { logins += 1 }
+        if req.httpMethod == "POST" {
+            var c = URLComponents()
+            c.percentEncodedQuery = String(decoding:req.httpBody ?? Data(),as:UTF8.self)
+            let body = Dictionary(uniqueKeysWithValues:(c.queryItems ?? []).map{($0.name,$0.value ?? "")})
+            posts.append(body["apn_action"] ?? body["goformId"] ?? "?")
+            if posts.count == denyOnPost {
+                return (Data(#"{"loginfo":"no"}"#.utf8),
+                        HTTPURLResponse(url:req.url!,statusCode:200,httpVersion:nil,headerFields:nil)!)
+            }
+            return (Data(#"{"result":"success"}"#.utf8),
+                    HTTPURLResponse(url:req.url!,statusCode:200,httpVersion:nil,headerFields:nil)!)
+        }
+        return try await backend.respond(req)
+    }
+}
+
+@MainActor func verifyNonIdempotentDispatch() async throws {
+    let dns = DNSChoice(primary:"1.1.1.1",secondary:"",automatic:false)!
+    for (name,denyOnPost,expected) in [("reboot",1,["REBOOT_DEVICE"]),
+                                       ("apnSave",1,["save"]),
+                                       ("apnActivate",2,["save","set_default"])] {
+        let wire = DispatchWire(denyOnPost:denyOnPost)
+        let api = try RouterAPI(address:"192.168.0.1")
+        await api.simulate { try await wire.respond($0) }
+        try await api.login(password:"fixture")
+        _ = try await api.info()
+        _ = try await api.discoverCapabilities()
+        let confirmed = try await api.status()
+        await api.authorize(reading:Date(),context:confirmed) { true }
+        do {
+            if name == "reboot" { try await api.reboot() }
+            else { try await api.setDNS(dns) { true } }
+            preconditionFailure("dispatched \(name) reported success")
+        } catch let failure as RestartDispatchFailure {
+            precondition(name == "reboot" && failure.dispatched)
+            guard case RouterError.dispatchedUnconfirmed = failure.cause else {
+                preconditionFailure("reboot cause was \(failure.cause)")
+            }
+        } catch RouterError.dispatchedUnconfirmed {
+            precondition(name == "apnSave")
+        } catch RouterError.rejected(let reason) {
+            precondition(name == "apnActivate" && reason.contains("ولم يتأكد تفعيله"))
+        }
+        let posts = await wire.posts, logins = await wire.logins
+        precondition(posts == expected && logins == 1,"\(name) posts=\(posts) logins=\(logins)")
+        await api.disconnect()
+    }
+    print("Non-idempotent dispatch: reboot/APN sent once, never resent after session drop")
+}
+
+// A transiently missing identity field is incomplete, not a different
+// device: the session survives and a later complete reply re-proves it.
+private actor IdentityWire {
+    let backend = AdvancedFixture()
+    var omit:String?
+    func setOmit(_ key:String?) { omit = key }
+    func respond(_ req:URLRequest) async throws -> (Data,URLResponse) {
+        let cmd = URLComponents(url:req.url!,resolvingAgainstBaseURL:false)?.queryItems?
+            .first(where:{ $0.name == "cmd" })?.value ?? ""
+        let reply = try await backend.respond(req)
+        guard cmd.hasPrefix("hardware_version,"), let omit else { return reply }
+        var fields = B11.info
+        fields.removeValue(forKey:omit)
+        return (try JSONEncoder().encode(fields),reply.1)
+    }
+}
+
+@MainActor func verifyPartialIdentity() async throws {
+    let wire = IdentityWire()
+    let api = try RouterAPI(address:"192.168.0.1")
+    await api.simulate { try await wire.respond($0) }
+    try await api.login(password:"fixture")
+    _ = try await api.info()
+    await wire.setOmit("web_version")
+    let partial = try await api.info()
+    precondition(partial["model_name"] == "MC801A" && partial["web_version"] != nil)
+    await wire.setOmit("model_name")
+    do { _ = try await api.info(); preconditionFailure("missing model accepted") }
+    catch RouterError.invalidResponse {}
+    precondition(await api.hasSession())
+    await wire.setOmit(nil)
+    _ = try await api.info()
+    precondition(await api.hasSession())
+    await api.disconnect()
+    print("Partial identity: missing field re-read, session preserved")
 }

@@ -46,10 +46,21 @@ private actor Fixture {
             } else {
                 let body = String(decoding:req.httpBody!,as:UTF8.self)
                 precondition(req.httpMethod == "POST" && url.path.hasSuffix("/goform_set_cmd_process"))
-                precondition(tokens == posts.count + 1 &&
-                             (body.contains("AD=8355574ccfa306137c31960060c24c96") ||
-                              body.contains("AD=7CC488819416BBD49026FA1524C4C6CF683F13214221AA411B6903EF719E5790") ||
-                              body.contains("AD=53cfe8a1b47e9a0fb085b007e98befe1")))
+                // SHA256 leads; a rejected idempotent command retries
+                // once with MD5, and that proven form then leads the
+                // next command. fail1 rejects LTE, fail2 rejects NR,
+                // fail23 has an empty cr_version (different inner hash).
+                let shaAD = "AD=7CC488819416BBD49026FA1524C4C6CF683F13214221AA411B6903EF719E5790"
+                let md5AD = "AD=8355574ccfa306137c31960060c24c96"
+                let expectedAD: String
+                switch (fail,posts.count) {
+                case (1,1),(2,2): expectedAD = md5AD
+                case (1,2): expectedAD = md5AD
+                case (23,_): expectedAD = "AD=" + RouterProtocol.actionToken(inner:"A",firmware:"",rd:"C",algorithm:.sha256)
+                default: expectedAD = shaAD
+                }
+                precondition(tokens == posts.count + 1 && body.contains(expectedAD),
+                             "AD sequence fail=\(fail) post=\(posts.count)")
                 // A rejected idempotent command is retried once with the
                 // other AD form, so the same command may arrive twice.
                 precondition((body.contains("goformId=BAND_SELECT") && body.contains("lte_band_mask=0x4")) ||
@@ -765,9 +776,11 @@ private actor B11Wire {
             let body = String(decoding:req.httpBody!,as:UTF8.self)
             let pairs = URLComponents(string:"?" + body)!.queryItems!.map { ($0.name,$0.value ?? "") }
             let p = Dictionary(uniqueKeysWithValues:pairs)
+            // SHA256 leads; only the declined retry uses MD5.
+            let expectedAlgorithm:RouterProtocol.TokenAlgorithm =
+                sample == .declined && writes.count == 1 ? .md5 : .sha256
             precondition(p["isTest"] == "false" &&
-                             [RouterProtocol.actionToken(inner:B11.info["wa_inner_version"]!,firmware:"B",rd:"C"),
-                              RouterProtocol.actionToken(inner:B11.info["wa_inner_version"]!,firmware:"B",rd:"C",algorithm:.sha256)].contains(p["AD"] ?? ""))
+                             p["AD"] == RouterProtocol.actionToken(inner:B11.info["wa_inner_version"]!,firmware:"B",rd:"C",algorithm:expectedAlgorithm))
             switch p["goformId"] {
             case "REBOOT_DEVICE":
                 precondition(p.count == 3)
@@ -1113,7 +1126,8 @@ private actor WiFiFixture {
     }
 }
 
-// One authenticated fixture, no automatic challenge, login, or replay allowed.
+// One authenticated fixture. Only the denied case may re-login once
+// through polling recovery; no command is ever replayed.
 private actor RecoveryWire {
     let backend = B11Wire(.service)
     var mode = ""
@@ -1170,14 +1184,21 @@ private actor RecoveryWire {
             await store.apply(BandRequest(router:id,draft:draft,both:dual,epoch:epoch))
         }
         if test == "emptyRecheck" {
+            // A transiently empty identity reply is incomplete, not a
+            // different device: the session survives, writes stay
+            // blocked until identity is re-read, nothing is posted.
             store.details = [:]
             store.lastUpdate = nil
             await mock.set("missingInfo")
             await store.refresh()
-            precondition(store.connected == nil && !store.polling && store.epoch != start &&
-                         !store.canApply && store.fields.isEmpty && store.lastUpdate == nil)
+            precondition(store.connected != nil && store.polling &&
+                         !store.canApply && !store.targetVerified)
             let attempts = await mock.posted
             precondition(attempts == 0)
+            await mock.set("ok")
+            await store.refresh()
+            precondition(store.targetVerified && store.canApply)
+            await store.disconnect()
             continue
         }
         if test == "partialIdentity" {

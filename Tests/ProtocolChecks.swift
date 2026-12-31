@@ -25,8 +25,11 @@ import Foundation
         precondition(RouterProtocol.saudiNRCores.values.allSatisfy { $0.isSubset(of: Set(RouterProtocol.nrBands)) })
         precondition(RouterProtocol.saudiNRExploratory.values.allSatisfy { $0.isSubset(of: Set(RouterProtocol.nrBands)) })
         precondition(RouterProtocol.loginHash(password:"test-password",challenge:"TEST-CHALLENGE") == "6E91DF3725841D03A287BD5320231D0E744A1DBCC72E3AD2F9A74AB155223F7E")
-        precondition(RouterProtocol.actionToken(inner:"A",firmware:"B",rd:"C") == "8355574ccfa306137c31960060c24c96")
+        precondition(RouterProtocol.actionToken(inner:"A",firmware:"B",rd:"C",algorithm:.md5) == "8355574ccfa306137c31960060c24c96")
         precondition(RouterProtocol.actionToken(inner:"A",firmware:"B",rd:"C",algorithm:.sha256) == "7CC488819416BBD49026FA1524C4C6CF683F13214221AA411B6903EF719E5790")
+        // SHA256 leads by default: login already proved it on B15, and an
+        // MD5 first write can kill that session.
+        precondition(RouterProtocol.actionToken(inner:"A",firmware:"B",rd:"C") == "7CC488819416BBD49026FA1524C4C6CF683F13214221AA411B6903EF719E5790")
         precondition(RouterProtocol.tokenAlgorithm(config:"WEB_ATTR_IF_SUPPORT_SHA256:2") == .sha256)
         precondition(RouterProtocol.tokenAlgorithm(config:"WEB_ATTR_IF_SUPPORT_SHA256:1") == .md5)
         precondition(RouterProtocol.tokenAlgorithm(config:"") == nil)
@@ -105,5 +108,7 @@ import Foundation
         try await verifyWiFiContinuity()
         try await verifyRecoveryBoundary()
         try await verifyAdministrationRecovery()
+        try await verifyNonIdempotentDispatch()
+        try await verifyPartialIdentity()
     }
 }

@@ -3,7 +3,7 @@ import CryptoKit
 
 enum RouterError: LocalizedError {
     case incompatibleDevice, invalidAddress, invalidResponse, noChallenge, loginRejected, noSession, rejected(String), invalidBands, unsupported, capabilityReadFailed, invalidConfiguration, staleReading, changedNRCell, tokenUnavailable
-    case activationInterrupted
+    case activationInterrupted, dispatchedUnconfirmed
     var errorDescription: String? {
         switch self {
         case .incompatibleDevice: return "لم يتأكد طراز MC801A من معلومات الجهاز. التحكم بالترددات متوقف لحماية إعدادات الراوتر."
@@ -13,6 +13,7 @@ enum RouterError: LocalizedError {
         case .loginRejected: return "رفض الراوتر تسجيل الدخول. تحقق من كلمة المرور وأغلق جلسات الإدارة الأخرى."
         case .noSession: return "لا توجد جلسة إدارة مؤكدة. أعد الاتصال."
         case .activationInterrupted: return "قُبل حفظ الملف وانقطع الاتصال أثناء التفعيل. تحقّق من APN قبل أي محاولة أخرى."
+        case .dispatchedUnconfirmed: return "أُرسل الطلب ولم يتأكد تنفيذه. تحقّق من حالة الراوتر قبل تكراره؛ لم يُعاد إرساله تلقائيًا."
         case .rejected(let reason): return "لم يؤكد الراوتر نجاح العملية: \(reason). تحقق قبل تكرارها."
         case .unsupported: return "لم تعلن واجهة الفيرموير عن هذا الأمر بصيغته المعروفة."
         case .capabilityReadFailed: return "تعذّر إكمال قراءة ملفات واجهة الفيرموير. أعد المحاولة للتحقق من الدعم."
@@ -122,7 +123,7 @@ struct RouterProtocol {
     // SHA256 build makes the router reject the write and drop the
     // session, so both forms are tried with a fresh RD each time.
     enum TokenAlgorithm: Sendable { case sha256, md5 }
-    static func actionToken(inner: String, firmware: String, rd: String, algorithm: TokenAlgorithm = .md5) -> String {
+    static func actionToken(inner: String, firmware: String, rd: String, algorithm: TokenAlgorithm = .sha256) -> String {
         switch algorithm {
         case .md5: return md5(md5(inner + firmware) + rd)
         case .sha256: return sha256(sha256(inner + firmware) + rd)
@@ -359,9 +360,10 @@ actor RouterAPI {
     }
     private var authenticated = false
     private var stok = ""
-    // Kept in memory only so a session the router drops mid-write can be
-    // re-established once and the confirmed command retried. Cleared on
-    // explicit disconnect, never persisted or logged.
+    // Kept in memory only so a session the router drops can be
+    // re-established once; only an idempotent confirmed command, or one
+    // not yet dispatched, is then retried. Cleared on explicit
+    // disconnect, never persisted or logged.
     private var credential: String?
     private var lastIdentity = Fields()
     private var preferredAlgorithm: TokenAlgorithm?
@@ -374,6 +376,51 @@ actor RouterAPI {
         return fields.filter { allowed.contains($0.key) }
             .mapValues { $0.trimmingCharacters(in:.whitespacesAndNewlines) }
             .filter { !$0.value.isEmpty }
+    }
+    // A transiently missing identity field must not destroy a healthy
+    // session: compare only fields present on both sides, require the
+    // model/inner-version fields the verified identity carries, and
+    // treat a short reply as incomplete (re-read) rather than a
+    // different device. A present field that differs, or observed
+    // fields that contradict the MC801A target, is a mismatch.
+    private enum IdentityVerdict { case match, incomplete, mismatch }
+    private static func identityVerdict(expected:Fields,observed:Fields) -> IdentityVerdict {
+        if observed.isEmpty { return .incomplete }
+        for key in ["model_name","wa_inner_version"] where expected[key] != nil && observed[key] == nil {
+            return .incomplete
+        }
+        let common = Set(expected.keys).intersection(observed.keys)
+        if common.contains(where:{ expected[$0] != observed[$0] }) { return .mismatch }
+        if common.isEmpty && !expected.isEmpty {
+            // No overlap to compare: incomplete, unless the reply
+            // explicitly names a different model.
+            return observed["model_name"] != nil && !RouterProtocol.isTarget(observed)
+                ? .mismatch : .incomplete
+        }
+        if !RouterProtocol.isTarget(observed),
+           ["model_name","product_name","hardware_version","software_version","wa_inner_version"]
+               .contains(where:{ observed[$0] != nil }) { return .mismatch }
+        if expected.isEmpty {
+            return RouterProtocol.isTarget(observed) ? .match : .mismatch
+        }
+        return common.isEmpty ? .incomplete : .match
+    }
+    // Read identity against the verified pin, re-reading once when the
+    // reply is merely incomplete. Mismatch invalidates; incomplete
+    // throws invalidResponse and leaves the session untouched.
+    private func verifiedIdentity(expected:Fields) async throws -> Fields {
+        for attempt in 0...1 {
+            let observed = Self.identityValues(try await read(Self.identityFields))
+            switch Self.identityVerdict(expected:expected,observed:observed) {
+            case .match: return observed
+            case .mismatch:
+                invalidateSession()
+                throw RouterError.incompatibleDevice
+            case .incomplete:
+                if attempt == 1 { throw RouterError.invalidResponse }
+            }
+        }
+        throw RouterError.invalidResponse
     }
     private var advancedCapabilities = RouterCapabilities()
     #if os(macOS)
@@ -537,14 +584,11 @@ actor RouterAPI {
         authorizedAt = savedAt
         authorizedRadio = savedRadio
         advancedCapabilities = savedCapabilities
-        let verified = Self.identityValues(try await read(Self.identityFields))
-        guard RouterProtocol.isTarget(verified),
-              expected.isEmpty || verified == expected else {
-            invalidateSession()
-            throw RouterError.incompatibleDevice
-        }
-        identity = verified
-        lastIdentity = verified
+        let verified = try await verifiedIdentity(expected:expected)
+        // Keep verified fields the recovery reply omitted; present
+        // fields were compared above.
+        identity = expected.merging(verified) { _,new in new }
+        lastIdentity = identity
     }
     // Re-login transparently when the router dropped the session between
     // commands, so a confirmed change is not lost to a dead session.
@@ -575,18 +619,23 @@ actor RouterAPI {
     }
     func info(retryingAfterInterruption:Bool = false) async throws -> Fields {
         guard authenticated else { throw RouterError.noSession }
+        if targetVerified {
+            // Compare against the verified pin: a present field that
+            // differs fails closed, a merely incomplete reply is
+            // re-read once and then reported invalid without ending
+            // the session. Never silently bind an existing
+            // authorization to another router.
+            let verified = try await verifiedIdentity(expected:identity)
+            identity = identity.merging(verified) { _,new in new }
+            lastIdentity = identity
+            return identity
+        }
         let values = try await read(Self.identityFields)
         let verified = Self.identityValues(values)
-        // Only recovery may retry an empty reply, with writes blocked and no
-        // telemetry published. A normal identity recheck remains fail-closed.
-        if retryingAfterInterruption && targetVerified && verified.isEmpty {
+        if retryingAfterInterruption && verified.isEmpty {
             throw RouterError.invalidResponse
         }
-        if targetVerified && verified != identity {
-            // Never silently bind an existing authorization to another router.
-            invalidateSession()
-            throw RouterError.incompatibleDevice
-        } else if RouterProtocol.isTarget(verified) {
+        if RouterProtocol.isTarget(verified) {
             identity = verified
             lastIdentity = verified
         }
@@ -686,8 +735,18 @@ actor RouterAPI {
         // not recognise, ending a healthy session before the write. The
         // stok cookie plus this identity comparison prove the session.
         var keys = try await read(Self.identityFields + "," + requested.joined(separator:","))
-        let current = Self.identityValues(keys)
-        guard current == expected, RouterProtocol.isTarget(current) else {
+        var current = Self.identityValues(keys)
+        if Self.identityVerdict(expected:expected,observed:current) == .incomplete {
+            // One re-read for a transiently short identity reply; the
+            // radio fields from the first read stay in keys.
+            let reread = try await read(Self.identityFields + "," + requested.joined(separator:","))
+            keys.merge(reread) { _,new in new }
+            current = Self.identityValues(keys)
+        }
+        switch Self.identityVerdict(expected:expected,observed:current) {
+        case .match: break
+        case .incomplete: throw RouterError.invalidResponse
+        case .mismatch:
             invalidateSession()
             throw RouterError.incompatibleDevice
         }
@@ -719,7 +778,7 @@ actor RouterAPI {
         }
         guard let inner, !rd.isEmpty else { throw RouterError.tokenUnavailable }
         try Task.checkCancellation()
-        guard generation == original, authenticated, !stok.isEmpty, identity == expected else { throw RouterError.noSession }
+        guard generation == original, authenticated, !stok.isEmpty, Self.identityVerdict(expected:expected,observed:identity) == .match else { throw RouterError.noSession }
         guard revision == authorizationRevision else { throw CancellationError() }
         try requireFreshAuthorization()
         if let observedNR, NRLockTarget(keys) != observedNR { throw RouterError.changedNRCell }
@@ -740,7 +799,10 @@ actor RouterAPI {
         // AD form and once after re-login; reboot and APN activation may not.
         let idempotent = ["BAND_SELECT","WAN_PERFORM_NR5G_BAND_LOCK","SET_BEARER_PREFERENCE",
                           "LTE_LOCK_CELL_SET","NR5G_LOCK_CELL_SET","CONNECT_NETWORK","OPERATION_MODE"].contains(command)
-        let first = preferredAlgorithm ?? .md5
+        // Login already proved SHA256 on this firmware family; an MD5
+        // first write can kill the session, so SHA256 leads unless a
+        // previous reply or the firmware config proved otherwise.
+        let first = preferredAlgorithm ?? .sha256
         var algorithms:[RouterProtocol.TokenAlgorithm] = idempotent ? [first,first == .md5 ? .sha256 : .md5] : [first]
         var recovered = false
         var index = 0
@@ -758,6 +820,11 @@ actor RouterAPI {
                 }
                 if index == algorithms.count - 1 { return reply }
                 index += 1
+            } catch RouterError.noSession where dispatched && !idempotent {
+                // The request already reached the router; resending a
+                // reboot or APN command after re-login could apply it
+                // twice. Report it sent-but-unconfirmed instead.
+                throw RouterError.dispatchedUnconfirmed
             } catch RouterError.noSession where !hasSession() && !recovered {
                 // The router dropped the session before or during the
                 // write (single-session firmware does this on rejection,

@@ -39,7 +39,7 @@ with zipfile.ZipFile(path) as archive:
         assert argument not in code
     assert b"DO-NOT-SAVE" not in code
 report = f"""### zte Messi {version} ({build})
-- Passed project, diagnostic, protocol and 23 offline transport scenarios plus advanced model and command fixtures
+- Passed project, diagnostic, protocol and 24 offline transport scenarios plus advanced model and command fixtures
 - Unsigned IPA checked for iPhoneOS, arm64, iOS 16+, app icon assets and archive integrity
 - No live device or router test
 - SHA-256 `{hashlib.sha256(path.read_bytes()).hexdigest()}`
