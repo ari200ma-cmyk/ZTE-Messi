@@ -490,6 +490,7 @@ private actor AdvancedFixture {
     let observed = fields.merging(["wan_active_channel":"1300","lte_pci":"1e"]) { _,new in new }
     store.useSimulation(api,info:info,snapshot:observed)
     await store.discoverAdvanced()
+    store.stopPolling()
     store.fields = observed
     let pending = CellRow.rows(MeasuredCell.current(store.fields)).first!
     let router = store.connected!.id, epoch = store.epoch
@@ -500,6 +501,7 @@ private actor AdvancedFixture {
     await store.applyAdvanced(command,router:router,confirmedEpoch:epoch,observedLTE:pending.id)
     let stalePosts = await fixture.posts
     precondition(stalePosts.isEmpty && store.advancedResult.contains("تغيّرت قراءة الخلية"))
+    store.stopPolling()
     store.fields = observed
     await store.applyAdvanced(command,router:router,confirmedEpoch:epoch,observedLTE:pending.id)
     let confirmed = await fixture.posts
@@ -656,11 +658,18 @@ private actor ReviewWire {
         await confirm()
         if epochs.contains(name) {
             // Session expiry now recovers by re-login instead of
-            // disconnecting: the staged confirmation is invalid, fields
-            // are cleared and writes stay blocked until re-proof, but
-            // the connection and known capabilities survive.
-            if store.canApply || store.canRestart || store.epoch == epoch || store.connected == nil ||
-                store.lastUpdate != nil || !store.fields.isEmpty { failures.append(name+"-session") }
+            // disconnecting: the staged confirmation is invalid and
+            // writes stay blocked until re-proof, but the connection
+            // and known capabilities survive. The immediate recovery
+            // poll may already have re-proven and republished by the
+            // time this runs, so accept either the cleared read-only
+            // state or the fully recovered one; the epoch must have
+            // moved either way so the staged confirmation is dead.
+            let blocked = !store.canApply && !store.canRestart &&
+                store.lastUpdate == nil && store.fields.isEmpty
+            let recovered = store.lastUpdate != nil && !store.fields.isEmpty
+            if store.epoch == epoch || store.connected == nil || !(blocked || recovered) ||
+                (command == .reboot && !store.capabilities.reboot) { failures.append(name+"-session") }
             await confirm()
             let epochPosts = await wire.backend.posts.count
             if epochPosts != 0 { failures.append(name+"-reuse") }
@@ -731,17 +740,20 @@ private actor ReviewWire {
             let pending = BandRequest(router:id,draft:BandDraft(isNR:true,nr:saved),both:false,epoch:store.epoch)
             let same = store.fields
             for blocked in ["Only_LTE","Only_WCDMA"] {
+                store.stopPolling()
                 store.fields["net_select"] = blocked
                 await store.apply(pending)
                 let count = await wire.backend.posts.count
                 precondition(count == 1 && store.previous?.nr == nil)
                 precondition(store.auditNR?.result(store.fields,nr:true).configuration == .unknown)
             }
+            store.stopPolling()
             store.fields["network_type"] = "SA"
             store.fields["net_select"] = "Only_5G"
             await store.apply(pending)
             let afterSwitch = await wire.backend.posts.count
             precondition(afterSwitch == 1 && store.previous?.nr == nil)
+            store.stopPolling()
             store.fields = same
             await store.apply(pending)
             let masks = await wire.backend.posts.compactMap { $0["nr5g_band_mask"] }
@@ -1026,11 +1038,16 @@ func verifyNeighborHistoryQuality() {
         if isDNS {
             let dns = DNSChoice(primary:"1.1.1.1",secondary:"",automatic:false)!
             await store.applyAdvanced(.dns(dns),router:id,confirmedEpoch:original)
-            for _ in 0..<200 {
+            for _ in 0..<1000 {
                 if !store.refreshing && (store.lastUpdate != nil || store.connected == nil) { break }
                 try await Task.sleep(for:.milliseconds(5))
             }
-        } else { await store.readAdministration() }
+        } else {
+            // The discovery poll must not republish over the expired
+            // administration read before the state below is checked.
+            store.stopPolling()
+            await store.readAdministration()
+        }
         let posts = await wire.posts.count
         let unknown = test == "activationTimeout"
         // The post-activation readback lost loginfo, which interrupts

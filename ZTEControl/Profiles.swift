@@ -325,6 +325,16 @@ enum Credentials {
     private var simulatedSample: ((Int)->EchoResult)?
     func simulateProbe(_ sample:@escaping (Int)->EchoResult) { simulatedSample = sample }
     func useSimulation(_ router: RouterAPI, info: [String:String], snapshot: [String:String]) {
+        // Mirror a fresh connect: a replacement connection must not
+        // inherit the previous one's capabilities, trust, polling task
+        // or recovery counters, or a reboot could look confirmed on a
+        // router that was never scanned (keysNo regression).
+        stopPolling()
+        epoch += 1
+        trust = .steady
+        busy = false; refreshing = false
+        failedReads = 0; consecutiveRecoveries = 0; publishesSinceRecovery = 0
+        resetAdvanced()
         foreground = false
         api = router
         details = info

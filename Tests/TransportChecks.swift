@@ -180,6 +180,8 @@ private actor Fixture {
         }
         if fail == 14 {
             // Exercise the same entry as the gaming buttons with no sockets or router traffic.
+            store.stopPolling()
+            store.lastUpdate = Date()
             store.fields = ["network_type":"LTE","net_select":"Only_LTE","lte_rsrp":"-90",
                             "wan_active_band":"B3","wan_active_channel":"1300","lte_pci":"1e","stok":"DO-NOT-SAVE"]
             store.simulateProbe { $0 == 0 ? .timeout : .reply(25) }
@@ -193,6 +195,7 @@ private actor Fixture {
             let persisted = UserDefaults.standard.data(forKey:key)!
             precondition(!String(decoding:persisted,as:UTF8.self).contains("DO-NOT-SAVE"))
             store.simulateProbe { _ in .unavailable }
+            store.lastUpdate = Date()
             store.runProbe(.tcp,label:"offline")
             for _ in 0..<1000 where store.probing { try await Task.sleep(for:.milliseconds(10)) }
             precondition(!store.probing && store.gameRecords.count == 1 && !store.probeMessage.isEmpty)
@@ -202,6 +205,7 @@ private actor Fixture {
             store.fields["nr5g_action_channel"] = "640000"
             store.fields["nr5g_pci"] = "1a"
             store.simulateProbe { _ in .reply(20) }
+            store.lastUpdate = Date()
             store.runProbe(.tcp,label:"missing NR RSRP")
             for _ in 0..<1000 where store.probing { try await Task.sleep(for:.milliseconds(10)) }
             let incomplete = store.gameRecords.first
@@ -401,6 +405,7 @@ private actor BandDiscoveryFixture {
             await store.apply(BandRequest(router:store.connected!.id,draft:draft,both:false,epoch:store.epoch))
         }
         await apply()
+        store.stopPolling()
         let first = await fixture.posts
         if scenario == .wrongModel {
             if first != 0 { unsafe.append(String(describing:scenario)) }
@@ -426,21 +431,21 @@ private actor BandDiscoveryFixture {
         }
         if scenario == .matchedThenDifferent {
             precondition(store.bandResult.contains("تم التطبيق: B3"))
-            await store.refresh()
+            await store.refresh(); store.stopPolling()
             precondition(store.bandResult.contains("القناع المطبّق: B1 + B3"),"The banner did not follow a later different mask")
-            await store.refresh()
+            await store.refresh(); store.stopPolling()
             precondition(store.bandResult.contains("تم التطبيق: B3"))
         }
         if scenario == .differentThenMatched {
             precondition(store.bandResult.contains("القناع المطبّق: B1 + B3"))
-            await store.refresh()
+            await store.refresh(); store.stopPolling()
             precondition(store.bandResult.contains("تم التطبيق: B3"))
         }
         if scenario == .readFailureThenMatched {
             precondition(store.bandResult.contains("تم التطبيق: B3"))
-            await store.refresh()
+            await store.refresh(); store.stopPolling()
             precondition(store.bandResult.contains("القراءة لم تؤكد القناع") && store.auditLTE == nil)
-            await store.refresh()
+            await store.refresh(); store.stopPolling()
             precondition(store.bandResult.contains("تم التطبيق: B3"))
         }
         let finalPosts = await fixture.posts
@@ -638,6 +643,7 @@ private actor RestartFixture {
         }
         await fixture.serveNeighbors(sample.latest)
         await store.refresh()
+        for _ in 0..<1000 where store.refreshing { try await Task.sleep(for:.milliseconds(5)) }
         precondition(store.canApply)
         let id = "500-160"
         guard let displayed = store.displayedNeighbor(id), let current = store.neighborReading?.cells.first else {
@@ -873,10 +879,11 @@ private actor B11Wire {
             precondition(writes == ["0x4","78","0x5","77","0x1","78","0x5","77"] && reads == 1)
             await wire.change(to:.expired)
             await store.discoverAdvanced()
+            store.stopPolling()
             // A 403 during discovery ends that session and recovery
             // re-logs in; known capabilities are retained, writes stay
             // blocked until the identity-verified poll re-proves trust.
-            if store.canApply || store.connected == nil { failed.append("stale capability after 403") }
+            if store.canApply || store.connected == nil || !store.capabilities.reboot { failed.append("stale capability after 403") }
         } else if sample == .moduleRestart || sample == .restart {
             precondition(store.canRestart && cap.rebootInModule == (sample == .moduleRestart))
             let old = store.epoch
@@ -1279,6 +1286,7 @@ private actor RecoveryWire {
             for _ in 0..<20 where store.connected != nil { await store.refresh() }
         }
         let before = await mock.posted
+        for _ in 0..<1000 where store.refreshing { try await Task.sleep(for:.milliseconds(5)) }
         // Firmware that never reports loginfo in the status reply must
         // still recover: the validating refresh compared the router
         // identity and the status read carried no explicit denial.
@@ -1361,13 +1369,14 @@ private actor RecoveryWire {
                                               store.epoch != start)) { break }
                     try await Task.sleep(for:.milliseconds(5))
                 }
+                // A later identity-verified recovery poll may legitimately
+                // restore readiness (covered in verifyRecoveryBoundary);
+                // stop polling before any await so this checks the
+                // readback block itself, not a poll that raced ahead.
+                if missing { store.stopPolling() }
                 let before = await wire.writes
                 // A rejected NR command is not resent in another AD form.
                 precondition(before == reset)
-                // A later identity-verified recovery poll may legitimately
-                // restore readiness (covered in verifyRecoveryBoundary);
-                // stop polling so this checks the readback block itself.
-                if missing { store.stopPolling() }
                 if missing {
                     // A readback without loginfo==ok publishes nothing:
                     // no fields, no fresh timestamp, writes stay blocked
