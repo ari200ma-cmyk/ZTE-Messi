@@ -86,7 +86,7 @@ struct DashboardView: View {
                         .accessibilityIdentifier("home-status")
                 }
                 Spacer(minLength:0)
-                if fresh { MessiStatusPill(text:"متصل الآن") }
+                if fresh { MessiStatusPill(text:"متصل الآن").accessibilityHidden(true) }
             }
             if !data.primary.isEmpty {
                 let network = data.primary.map { cell in
@@ -166,13 +166,13 @@ struct DashboardView: View {
             }
             Button { store.tab = MessiTab.cells.rawValue } label: {
                 quickAction("الخلايا",MessiDesign.Symbol.cells,MessiDesign.nr)
-            }
+            }.accessibilityIdentifier("home-cells")
             NavigationLink { AimingView(store:store) } label: {
                 quickAction("توجيه الأنتينا",MessiDesign.Symbol.antenna,MessiDesign.accent)
             }.accessibilityIdentifier("home-aim")
             Button { store.tab = MessiTab.diagnostics.rawValue } label: {
                 quickAction("التشخيص",MessiDesign.Symbol.advanced,MessiDesign.warning)
-            }
+            }.accessibilityIdentifier("home-diagnostics")
         }.buttonStyle(.plain)
     }
 
@@ -225,7 +225,7 @@ struct DashboardView: View {
                 Text(cell.band ?? "التردد غير معروف")
                 Spacer(minLength:4)
                 if let channel = cell.channel {
-                    Text(String(channel)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    Text((cell.nr ? "ARFCN " : "EARFCN ") + String(channel)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                         .environment(\.layoutDirection,.leftToRight)
                 }
             }.font(.subheadline.bold())

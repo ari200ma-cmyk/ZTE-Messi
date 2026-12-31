@@ -24,7 +24,9 @@ def luminance(color):
 
 for foreground, background in [
     ("white", "panel"), ("accent", "panel"), ("nr", "panel"),
-    ("canvas", "nr"), ("black", "accent"),
+    ("lte", "panel"), ("warning", "panel"), ("danger", "panel"),
+    ("canvas", "nr"), ("black", "accent"), ("black", "lte"),
+    ("black", "warning"), ("black", "danger"),
 ]:
     lower, upper = sorted((luminance(colors[foreground]), luminance(colors[background])))
     ratio = (upper + 0.05) / (lower + 0.05)
