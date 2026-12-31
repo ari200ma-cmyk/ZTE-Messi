@@ -126,7 +126,7 @@ The 0.5 protocol, neighboring-cell scan, ICMP packet, APN, traffic, diagnostic, 
 ## Quality-tools branch (MC801A)
 - The Wi-Fi path indicator and last completed request timing/status are informational only; they do not prove connection to a router or internet speed. No password, token, URL or payload is recorded.
 - XCTest UI checks operate on a fresh iPhone simulator without touching a physical router.
-- SwiftLint and Actionlint are development-only checks in the quality workflow. The existing offline transport and IPA integrity checks remain.
+- A `.swiftlint.yml` config exists for local use; SwiftLint and Actionlint are not run by the GitHub workflow. The existing offline transport and IPA integrity checks remain.
 - Figma can be used for future mockups; this branch does not change the app's layout beyond a collapsible diagnostics section.
 - Actual MC801A firmware compatibility, Wi-Fi behavior, and signed IPA still need a physical device test. No release is published by the quality workflow.
 

@@ -262,7 +262,7 @@ struct ContentView: View {
                 NavigationLink { AimingView(store:store) } label: {
                     Label("توجيه الأنتينا",systemImage:MessiDesign.Symbol.antenna).frame(minHeight:44).surface()
                 }
-                TrafficCard(meter:store.traffic,reset:store.resetPeaks)
+                TrafficCard(meter:store.traffic,fresh:store.readingFresh,reset:store.resetPeaks)
                 GamingView(store:store)
                 VStack(alignment:.leading,spacing:8) {
                     MessiSectionHeader(title:"وصول التطبيق إلى الراوتر",icon:MessiDesign.Symbol.router)
@@ -838,7 +838,7 @@ struct BandTile: View {
 
     var body: some View {
         let description = badges.isEmpty ? "نشاط التردد غير معروف" : badges.joined(separator:"، ")
-        let spokenLabel = keyName + " " + (frequency ?? "") + "، " + description + (chosen ? "، اختيارك" : "")
+        let spokenLabel = keyName + " " + (frequency ?? "") + "، " + description
         return Button(action:tap) { tileLabel }.buttonStyle(.plain)
             .accessibilityIdentifier("band-" + keyName)
             .accessibilityLabel(spokenLabel)

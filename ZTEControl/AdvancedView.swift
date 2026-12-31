@@ -24,13 +24,15 @@ private struct DetailRow: View {
 
 struct TrafficCard: View {
     let meter: TrafficMeter
+    var fresh: Bool = true
     let reset: () -> Void
     var body: some View {
         VStack(alignment:.leading,spacing:12) {
             MessiSectionHeader(title:"استخدام الإنترنت اللحظي",icon:"arrow.up.arrow.down",tint:MessiDesign.accent)
+            if !fresh { Text("قراءة سابقة · المعدلات اللحظية غير حديثة").font(.caption).foregroundStyle(.orange) }
             HStack(alignment:.top,spacing:12) {
-                rate("تحميل",meter.down,meter.peakDown,MessiDesign.accent,"arrow.down")
-                rate("رفع",meter.up,meter.peakUp,MessiDesign.nr,"arrow.up")
+                rate("تحميل",fresh ? meter.down : nil,meter.peakDown,MessiDesign.accent,"arrow.down")
+                rate("رفع",fresh ? meter.up : nil,meter.peakUp,MessiDesign.nr,"arrow.up")
             }
             DetailRow(label:"استقبال الجلسة",value:byteString(meter.sessionRX))
             DetailRow(label:"إرسال الجلسة",value:byteString(meter.sessionTX))
@@ -249,7 +251,7 @@ struct AdvancedView: View {
                     if store.lastUpdate == nil { Label("بانتظار استعادة قراءة الراوتر",systemImage:"hourglass").surface() }
                     if fromDeviceList { RouterAdministrationPanel(store:store) }
                     if controlsFirst { controls }
-                    TrafficCard(meter:store.traffic,reset:store.resetPeaks)
+                    TrafficCard(meter:store.traffic,fresh:store.readingFresh,reset:store.resetPeaks)
                     SignalHistoryCard(history:store.signalHistory,reset:store.resetHistory)
                     towerCard
                     scanCard
@@ -436,7 +438,8 @@ struct AdvancedView: View {
     private var secondaryControls: some View {
         VStack(alignment:.leading,spacing:8) {
             MessiSectionHeader(title:"الاتصال والاستعادة",icon:"arrow.clockwise",tint:MessiDesign.warning)
-            Button("استعادة ترددات 4G و5G التلقائية") { stage(.resetBands) }.buttonStyle(.bordered).disabled(!store.canApply)
+            Button("استعادة ترددات 4G و5G التلقائية") { stage(.resetBands) }.buttonStyle(.bordered).disabled(!store.canApply || !resetBandsReady)
+            if !resetBandsReady { Text("لم تتأكد صيغتا ترددات 4G و5G بعد؛ افحص التوافق أولًا.").font(.caption).foregroundStyle(.secondary) }
             if cap.wan {
                 Button("اتصال بيانات الشبكة") { stage(.wan(true)) }.buttonStyle(.bordered).disabled(!store.canApply)
                 Button("قطع بيانات الشبكة") { stage(.wan(false)) }.buttonStyle(.bordered).disabled(!store.canApply)
@@ -452,6 +455,12 @@ struct AdvancedView: View {
                 .accessibilityIdentifier("restart-router")
                 .accessibilityHint(Text(store.restartHint))
         }
+    }
+    // Mirror requireBands: proven capability or a router-reported mask.
+    private var resetBandsReady: Bool {
+        func reported(_ key:String) -> Bool { !(field[key] ?? "").trimmingCharacters(in:.whitespacesAndNewlines).isEmpty }
+        return (cap.lteBands || reported("lte_band_lock")) &&
+            (cap.nrBands || reported("nr5g_band_mask") || reported("nr5g_nsa_band_lock") || reported("nr5g_sa_band_lock"))
     }
     private var validLTE: Bool {
         guard let p = Int(pci), let c = Int(channel) else { return false }

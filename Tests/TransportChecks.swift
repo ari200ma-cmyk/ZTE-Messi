@@ -1484,7 +1484,7 @@ private actor LoginWire {
         catch RouterError.loginLocked { precondition(name == "locked") }
         let logins = await wire.logins, lockReads = await wire.lockReads
         precondition(logins == 2,"\(name) logins=\(logins)")
-        precondition(lockReads == (name == "duplicate" ? 0 : 1),"\(name) lockReads=\(lockReads)")
+        precondition(lockReads == (name == "locked" ? 1 : 0),"\(name) lockReads=\(lockReads)")
         await api.disconnect()
     }
     print("LOGIN POST result codes 4/2/3/5 and automatic re-login blocks passed")

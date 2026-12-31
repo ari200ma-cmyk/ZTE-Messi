@@ -548,6 +548,19 @@ private struct FirmwareLiteral {
         case "LTE_LOCK_CELL_SET":
             guard fields.count == 1 || (fields.count == 4 && fields["isTest"]?.number == "ci" &&
                   forwarded("lte_pci_lock") && forwarded("lte_earfcn_lock")) else { return nil }
+        case "NR5G_LOCK_CELL_SET":
+            // Unproven on this firmware: only a wrapper forwarding the
+            // exact lock field proves it; a bare goformId never does.
+            guard fields.count == 3 && fields["isTest"]?.number == "ci" &&
+                  forwarded("nr5g_cell_lock") else { return nil }
+        case "OPERATION_MODE":
+            guard (fields.count == 3 || fields.count == 4) && fields["isTest"]?.number == "ci" &&
+                  forwarded("opMode") &&
+                  (fields.count == 3 || forwarded("ethernet_port_specified")) else { return nil }
+        case "APN_PROC_EX":
+            guard fields.count == 6 && fields["isTest"]?.number == "ci" &&
+                  forwarded("apn_action") && forwarded("apn_mode") &&
+                  forwarded("pdp_type") && forwarded("index") else { return nil }
         default: guard fields.count == 1 else { return nil }
         }
         return command
@@ -586,6 +599,9 @@ private struct FirmwareLiteral {
         case "WAN_PERFORM_NR5G_BAND_LOCK": required.insert("nr5g_band_mask")
         case "SET_BEARER_PREFERENCE": required.insert("BearerPreference")
         case "LTE_LOCK_CELL_SET": required.formUnion(["lte_pci_lock","lte_earfcn_lock"])
+        case "NR5G_LOCK_CELL_SET": required.insert("nr5g_cell_lock")
+        case "OPERATION_MODE": required.insert("opMode")
+        case "APN_PROC_EX": required.formUnion(["apn_action","apn_mode","pdp_type","index"])
         default: break
         }
         return names == required ? command : nil
@@ -906,7 +922,7 @@ struct RouterCapabilities {
            source.range(of:#"\A\s*(var|const|let)\s+[A-Za-z_$][\w$]*\s*=\s*\{[^{};]*\}\s*;?\s*\z"#,options:.regularExpression) != nil,
            var parser = FirmwareLiteral(source), let fields = parser.document(), fields.count == 1,
            let command = fields["goformId"]?.text,
-           ["SET_BEARER_PREFERENCE","OPERATION_MODE","APN_PROC_EX"].contains(command) {
+           ["SET_BEARER_PREFERENCE"].contains(command) {
             result.insert(command)
         }
         return result
@@ -1002,12 +1018,15 @@ struct APNChange {
               let name = [f["m_profile_name"],f["profile_name"]].compactMap({$0}).first(where:{
                   !$0.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty && $0.rangeOfCharacter(from:.controlCharacters) == nil
               }),
-              let pdp = f["pdp_type"], ["IP","IPv4","IPv4v6","IPV4V6"].contains(pdp),
-              let roaming = f["pdp_type_roaming"], ["IP","IPv4","IPv6","IPv4v6","IPV4V6"].contains(roaming),
+              let pdp = f["pdp_type"], ["IP","IPv4"].contains(pdp),
               let apn = f["wan_apn"], Self.validAPN(apn),
               let auth = f["ppp_auth_mode"], !auth.isEmpty, let username = f["ppp_username"], let password = f["ppp_passwd"],
               Self.credentials(auth,username,password) else { return nil }
-        let dual = pdp.uppercased() == "IPV4V6" || roaming.uppercased().contains("V6") || f["ipv6_wan_apn"]?.isEmpty == false
+        // Dual-stack profiles are rejected: this flow sets IPv4 DNS
+        // only, and a silent partial change must never read as success.
+        // pdp_type_roaming is absent from this firmware's service.js,
+        // so it is neither required nor sent.
+        let dual = false
         let v6Keys = ["ipv6_wan_apn","ipv6_pdp_type","ipv6_ppp_auth_mode","ipv6_ppp_username","ipv6_ppp_passwd","ipv6_dns_mode","ipv6_prefer_dns_manual","ipv6_standby_dns_manual"]
         if dual {
             guard v6Keys.allSatisfy({ f[$0] != nil }),
@@ -1023,14 +1042,14 @@ struct APNChange {
                   secondary.isEmpty || Self.validIPv6(secondary) else { return nil }
         }
         var body = ["goformId":"APN_PROC_EX","apn_action":"save","apn_mode":"manual","profile_name":name,
-                    "pdp_type":pdp,"pdp_type_roaming":roaming,"wan_apn":apn,"index":String(index),
+                    "pdp_type":pdp,"wan_apn":apn,"index":String(index),
                     "dns_mode":dns.automatic ? "auto" : "manual","prefer_dns_manual":dns.primary,"standby_dns_manual":dns.secondary]
         for key in ["wan_dial","apn_select","pdp_select","pdp_addr","ppp_auth_mode","ppp_username","ppp_passwd"] + (dual ? v6Keys : []) {
             if let value = f[key] { body[key] = value }
         }
         save = body
         activate = ["goformId":"APN_PROC_EX","apn_action":"set_default","set_default_flag":"1","apn_mode":"manual",
-                    "pdp_type":pdp,"pdp_type_roaming":roaming,"index":String(index)]
+                    "pdp_type":pdp,"index":String(index)]
     }
 }
 struct ProbeSummary {

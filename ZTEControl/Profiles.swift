@@ -177,11 +177,11 @@ enum Credentials {
 
     private func sessionConfirmed(_ values:[String:String]) -> Bool {
         // This firmware reports loginfo "ok" for a live session.
-        ["ok","yes"].contains(values["loginfo"]?.trimmingCharacters(in:.whitespacesAndNewlines).lowercased() ?? "")
+        values["loginfo"]?.trimmingCharacters(in:.whitespacesAndNewlines).lowercased() == "ok"
     }
     private func sessionDenied(_ values:[String:String]) -> Bool {
         guard let loginfo = values["loginfo"] else { return false }
-        return !["ok","yes"].contains(loginfo.trimmingCharacters(in:.whitespacesAndNewlines).lowercased())
+        return loginfo.trimmingCharacters(in:.whitespacesAndNewlines).lowercased() != "ok"
     }
 
     // A readback that loses a previously reported session flag must not
@@ -303,6 +303,7 @@ enum Credentials {
     }
     var polling: Bool { poll != nil }
     var retryDelay: Int { [3,3,5,10,15][min(failedReads,4)] }
+    var readingFresh: Bool { connected != nil && (lastUpdate.map { (0...10).contains(Date().timeIntervalSince($0)) } ?? false) }
     var ready: Bool { foreground && wifiAvailable && !needsRecoveryProof && connected != nil && targetVerified && (lastUpdate.map { (0...10).contains(Date().timeIntervalSince($0)) } ?? false) && !busy }
     private var foreground = true
     var targetVerified: Bool { RouterProtocol.isTarget(details) }

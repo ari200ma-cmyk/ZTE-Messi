@@ -473,8 +473,8 @@ actor RouterAPI {
     // MIME is not reliable on embedded web servers.
     private func checkSession(_ http:HTTPURLResponse, object:[String:Any]?, tolerateLoginfo:Bool = false) throws {
         let loginfo = (object?["loginfo"] as? String)?.trimmingCharacters(in:.whitespacesAndNewlines).lowercased()
-        if let loginfo, ["ok","yes"].contains(loginfo) { loginfoStrikes = 0 }
-        var denied = loginfo != nil && !["ok","yes"].contains(loginfo!)
+        if let loginfo, loginfo == "ok" { loginfoStrikes = 0 }
+        var denied = loginfo != nil && loginfo! != "ok"
         if denied && tolerateLoginfo && authenticated && http.statusCode == 200 {
             // Polling asked for loginfo: tolerate two contrary readings,
             // end the session on the third consecutive one.
@@ -544,8 +544,13 @@ actor RouterAPI {
         onDispatch?()
         (data, response) = try await session.data(for: req)
         #endif
-        try Task.checkCancellation()
-        guard generation == original else { throw RouterError.noSession }
+        // A write reply that already arrived is reported as-is even if
+        // the task was cancelled or the session generation moved on:
+        // discarding an accepted reply would invite a duplicate command.
+        if !write {
+            try Task.checkCancellation()
+            guard generation == original else { throw RouterError.noSession }
+        }
         guard let http = response as? HTTPURLResponse else { throw RouterError.invalidResponse }
         let object = (try? JSONSerialization.jsonObject(with:data)) as? [String:Any]
         try checkSession(http,object:object,tolerateLoginfo:(values["cmd"] ?? "").components(separatedBy:",").contains("loginfo"))
@@ -596,7 +601,7 @@ actor RouterAPI {
         // is not the form this firmware answers reliably.
         let response = try await request(write: true, values: ["isTest":"false","goformId":"LOGIN","password":RouterProtocol.loginHash(password: password, challenge: ld)], isLogin: true)
         switch response["result"] {
-        case "0","4","success":
+        case "0","4":
             guard !stok.isEmpty else { throw RouterError.loginRejected }
             authenticated = true
             credential = password
@@ -608,8 +613,8 @@ actor RouterAPI {
             loginBlock = .duplicate
             throw RouterError.duplicateSession
         case "3":
-            let lock = await loginLockState()
-            if let lock { loginBlock = lock; throw RouterError.loginLocked(lockDetail(lock)) }
+            // Wrong password only: login_lock_time may be a configured
+            // duration, so it never proves a lock without result "5".
             loginBlock = .wrongPassword
             throw RouterError.wrongPassword
         case "5":
@@ -618,10 +623,6 @@ actor RouterAPI {
             loginBlock = block
             throw RouterError.loginLocked(lockDetail(block))
         default:
-            if let lock = await loginLockState() {
-                loginBlock = lock
-                throw RouterError.loginLocked(lockDetail(lock))
-            }
             throw RouterError.loginRejected
         }
     }
@@ -638,12 +639,14 @@ actor RouterAPI {
         let lock = Int(fields["login_lock_time"]?.trimmingCharacters(in:.whitespacesAndNewlines) ?? "") ?? 0
         guard lock > 0 else { return nil }
         var detail = ""
-        if let failures, failures > 0 { detail += "محاولات فاشلة: \(failures). " }
+        if let failures, failures > 0 { detail += "عداد محاولات الدخول: \(failures). " }
         if lock <= 86400 {
             detail += "المتبقي نحو \(lock) ثانية."
             return .locked(until:Date().addingTimeInterval(TimeInterval(lock)),detail:detail)
         }
-        return .locked(until:Date(timeIntervalSince1970:TimeInterval(lock)),detail:detail)
+        // No evidence this field is ever a Unix timestamp; an
+        // out-of-range value means a lock with unknown expiry.
+        return .locked(until:nil,detail:detail)
     }
     // Re-establish a session the router dropped (single-session firmware
     // ends it on a rejected write, a timeout, or another login) and prove
@@ -903,14 +906,22 @@ actor RouterAPI {
         let idempotent = ["BAND_SELECT","WAN_PERFORM_NR5G_BAND_LOCK","SET_BEARER_PREFERENCE",
                           "LTE_LOCK_CELL_SET","NR5G_LOCK_CELL_SET","CONNECT_NETWORK","DISCONNECT_NETWORK","OPERATION_MODE"].contains(command)
         var recovered = false
+        var everDispatched = false
         while true {
             var dispatched = false
             do {
                 return try await attemptAction(args,after:accepted,
                                                observedNR:observedNR,checkTarget:recovered) {
                     dispatched = true
+                    everDispatched = true
                     onDispatch?()
                 }
+            } catch RouterError.staleReading where everDispatched {
+                // A stale-reading verdict after an actual dispatch must
+                // never claim nothing was sent.
+                throw RouterError.dispatchedUnconfirmed
+            } catch is CancellationError where everDispatched {
+                throw RouterError.dispatchedUnconfirmed
             } catch RouterError.noSession where dispatched && !idempotent {
                 // The request already reached the router; resending a
                 // reboot or APN command after re-login could apply it
@@ -993,8 +1004,13 @@ actor RouterAPI {
         #else
         (data,response) = try await session.data(for:req)
         #endif
-        try Task.checkCancellation()
-        guard generation == original else { throw RouterError.noSession }
+        // A write reply that already arrived is reported as-is even if
+        // the task was cancelled or the session generation moved on:
+        // discarding an accepted reply would invite a duplicate command.
+        if !write {
+            try Task.checkCancellation()
+            guard generation == original else { throw RouterError.noSession }
+        }
         guard let http = response as? HTTPURLResponse else { throw RouterError.invalidResponse }
         let envelope = (try? JSONSerialization.jsonObject(with:data)) as? [String:Any]
         try checkSession(http,object:envelope)

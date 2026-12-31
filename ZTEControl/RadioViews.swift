@@ -73,7 +73,7 @@ private struct SpeedView: View {
     var body: some View {
         ScrollView {
             VStack(spacing:14) {
-                TrafficCard(meter:store.traffic,reset:store.resetPeaks)
+                TrafficCard(meter:store.traffic,fresh:store.readingFresh,reset:store.resetPeaks)
                 GamingView(store:store)
             }.padding()
         }.navigationTitle("السرعة والألعاب").background(MessiDesign.canvas)
@@ -161,6 +161,8 @@ struct AimingView: View {
                     .filter { secondaries || !$0.secondary }
                 if cells.isEmpty {
                     Text("بانتظار قراءة من الراوتر").accessibilityIdentifier("aim-empty").surface()
+                } else if !DashboardFixture.enabled && !store.readingFresh {
+                    Text("قراءة سابقة · القيم أدناه ليست لحظية").font(.caption).foregroundStyle(.orange)
                 }
                 ForEach(cells) { cell in
                     VStack(alignment:.leading,spacing:12) {

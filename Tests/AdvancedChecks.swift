@@ -253,15 +253,18 @@ import Foundation
     precondition(DNSChoice(primary:"1.1.1.1",secondary:"8.8.8.8",automatic:false) != nil)
     precondition(DNSChoice(primary:"1.1.1.999",secondary:"",automatic:false) == nil)
     let apn = ["apn_mode":"manual","Current_index":"3","m_profile_name":"Operator","wan_apn":"internet",
-               "pdp_type":"IPv4v6","pdp_type_roaming":"IPv4v6","ppp_auth_mode":"none",
+               "pdp_type":"IP","ppp_auth_mode":"none",
                "ppp_username":"","ppp_passwd":"","ipv6_wan_apn":"internet","ipv6_pdp_type":"IPv6",
                "ipv6_ppp_auth_mode":"none","ipv6_ppp_username":"","ipv6_ppp_passwd":"",
                "ipv6_dns_mode":"auto","ipv6_prefer_dns_manual":"","ipv6_standby_dns_manual":""]
     let dns = DNSChoice(primary:"1.1.1.1",secondary:"",automatic:false)!
     let change = APNChange(fields:apn,dns:dns)
-    precondition(change?.save["index"] == "3" && change?.save["pdp_type"] == "IPv4v6")
+    precondition(change?.save["index"] == "3" && change?.save["pdp_type"] == "IP" && change?.save["pdp_type_roaming"] == nil)
     precondition(change?.activate["index"] == "3" && change?.save["wan_apn"] == "internet")
-    precondition(change?.save["ipv6_dns_mode"] == "auto")
+    precondition(change?.save["ipv6_dns_mode"] == nil)
+    var dualProfile = apn
+    dualProfile["pdp_type"] = "IPv4v6"
+    precondition(APNChange(fields:dualProfile,dns:dns) == nil)
     precondition(APNChange(fields:["wan_apn":"x"],dns:dns) == nil)
     var autoProfile = apn
     autoProfile["apn_mode"] = "auto"
@@ -269,14 +272,15 @@ import Foundation
     autoProfile["apn_mode"] = nil
     precondition(APNChange(fields:autoProfile,dns:dns) == nil)
     autoProfile = apn
-    autoProfile["ipv6_ppp_auth_mode"] = ""
+    autoProfile["ppp_auth_mode"] = "pap"
     precondition(APNChange(fields:autoProfile,dns:dns) == nil)
     var masked = apn
     masked["ppp_passwd"] = "********"
     precondition(APNChange(fields:masked,dns:dns) == nil)
-    masked = apn; masked["ipv6_ppp_passwd"] = "••••"
+    masked = apn; masked["ppp_username"] = "••••"
     precondition(APNChange(fields:masked,dns:dns) == nil)
-    precondition(RouterCapabilities.from(service:"function build0(){return {goformId:'LTE_LOCK_CELL_SET'}}function build1(){return {goformId:'NR5G_LOCK_CELL_SET'}}function build2(){return {goformId:'OPERATION_MODE'}}",config:"AUTO_MODES: [{value:'Only_LTE'}]").nrCell)
+    precondition(!RouterCapabilities.from(service:"function build0(){return {goformId:'LTE_LOCK_CELL_SET'}}function build1(){return {goformId:'NR5G_LOCK_CELL_SET'}}function build2(){return {goformId:'OPERATION_MODE'}}",config:"AUTO_MODES: [{value:'Only_LTE'}]").nrCell)
+    precondition(RouterCapabilities.from(service:"function build1(e){return {isTest:ci,goformId:'NR5G_LOCK_CELL_SET',nr5g_cell_lock:e.nr5g_cell_lock}}",config:"").nrCell)
     let request = ICMPEchoPacket.request(sequence:7,nonce:0x123456789abcdef0)
     precondition(request.count == 16 && ICMPEchoPacket.checksum(request) == 0)
     var reply = request
@@ -308,7 +312,7 @@ private actor AdvancedFixture {
         var headers = [String:String]()
         var result:[String:String] = [:]
         if url.path.hasSuffix("/js/service.js") {
-            return (Data("function build0(){return {goformId:'SET_BEARER_PREFERENCE'}}function build1(){return {goformId:'LTE_LOCK_CELL_SET'}}function build2(){return {goformId:'NR5G_LOCK_CELL_SET'}}function build3(){return {goformId:'APN_PROC_EX'}}function build4(){return {goformId:'CONNECT_NETWORK'}}function build5(){return {goformId:'OPERATION_MODE'}}function build6(){return {goformId:'REBOOT_DEVICE'}}".utf8),HTTPURLResponse(url:url,statusCode:200,httpVersion:nil,headerFields:nil)!)
+            return (Data("function build0(){return {goformId:'SET_BEARER_PREFERENCE'}}function build1(){return {goformId:'LTE_LOCK_CELL_SET'}}function build2(e){return {isTest:ci,goformId:'NR5G_LOCK_CELL_SET',nr5g_cell_lock:e.nr5g_cell_lock}}function build3(e){return {isTest:ci,goformId:'APN_PROC_EX',apn_action:e.apn_action,apn_mode:e.apn_mode,pdp_type:e.pdp_type,index:e.index}}function build4(){return {goformId:'CONNECT_NETWORK'}}function build5(e){return {isTest:ci,goformId:'OPERATION_MODE',opMode:e.opMode,ethernet_port_specified:e.ethernet_port_specified}}function build6(){return {goformId:'REBOOT_DEVICE'}}".utf8),HTTPURLResponse(url:url,statusCode:200,httpVersion:nil,headerFields:nil)!)
         }
         if url.path.hasSuffix("/js/config/config.js") {
             return (Data("AUTO_MODES: [{value:'Only_LTE'},{value:'WL_AND_5G'}], bridge:'LTE_BRIDGE'".utf8),HTTPURLResponse(url:url,statusCode:200,httpVersion:nil,headerFields:nil)!)
@@ -599,7 +603,7 @@ private actor ReviewWire {
     let mode = "var mode={goformId:'SET_BEARER_PREFERENCE'};"
     let list = "var c={AUTO_MODES:[{value:'Only_LTE'}]};"
     let dns = AdvancedCommand.dns(DNSChoice(primary:"1.1.1.1",secondary:"",automatic:false)!)
-    let bridge = "var a={goformId:'OPERATION_MODE'};"
+    let bridge = "function f(e){return {isTest:ci,goformId:'OPERATION_MODE',opMode:e.opMode,ethernet_port_specified:e.ethernet_port_specified}}"
     let native = B11.prefix + B11.service
     let epochs = ["auto403","autoJSON","logoutService","logoutConfig","keys403","keysNo"]
     var cases:[(String,String,String,AdvancedCommand?,Int)] = [
@@ -628,7 +632,7 @@ private actor ReviewWire {
         ("dns-id","var $goformId='APN_PROC_EX';","",dns,0),
         ("dns-local","function display(){var goformId='APN_PROC_EX';return 0}","",dns,0),
         ("dns-overwrite","function f(){var x={};x.goformId='APN_PROC_EX';x.goformId='OTHER';return x}","",dns,0),
-        ("dns-real","var apn={goformId:'APN_PROC_EX'};","",dns,2),
+        ("dns-real","function f(e){return {isTest:ci,goformId:'APN_PROC_EX',apn_action:e.apn_action,apn_mode:e.apn_mode,pdp_type:e.pdp_type,index:e.index}}","",dns,2),
         ("bridge-off",bridge,"var cfg={LTE_BRIDGE:false};",.bridge(true),0),
         ("bridge-name",bridge,"var cfg={mode:'NO_LTE_BRIDGE'};",.bridge(true),0),
         ("bridge-on",bridge,"var cfg={bridge:'LTE_BRIDGE'};",.bridge(true),1)
@@ -775,8 +779,8 @@ private actor ReviewWire {
     let dns = AdvancedCommand.dns(DNSChoice(primary:"1.1.1.1",secondary:"",automatic:false)!)
     let native = B11.prefix + B11.service
     let mode = "var mode={goformId:'SET_BEARER_PREFERENCE'};"
-    let bridge = "var a={goformId:'OPERATION_MODE'};"
-    let apn = "var apn={goformId:'APN_PROC_EX'};"
+    let bridge = "function f(e){return {isTest:ci,goformId:'OPERATION_MODE',opMode:e.opMode,ethernet_port_specified:e.ethernet_port_specified}}"
+    let apn = "function f(e){return {isTest:ci,goformId:'APN_PROC_EX',apn_action:e.apn_action,apn_mode:e.apn_mode,pdp_type:e.pdp_type,index:e.index}}"
     // Simulate the store re-reading identity after transient telemetry failures
     // cleared details, while the transport still holds its first verified pin.
     let rebound = try RouterAPI(address:"192.168.0.1"), store = RouterStore(), wire = AdvancedFixture()
