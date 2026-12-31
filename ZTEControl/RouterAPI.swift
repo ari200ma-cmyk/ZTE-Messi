@@ -193,13 +193,14 @@ struct RadioSnapshot {
         }
     }
     var modeBlocksDual: Bool {
-        // Only a confirmed single-RAT preference or a single-RAT actual
-        // attachment blocks applying both masks. Configured-mode fields
-        // disagreeing with each other must not block the user's choice.
+        // Only a confirmed single-generation configured mode blocks
+        // applying both masks. An automatic or unconfirmed configured
+        // mode stays open whatever the momentary attachment is (LTE
+        // only, no service, ...): the user may set both masks and let
+        // the router attach when coverage allows.
         switch NetworkMode.confirmed(fields) {
         case .lte,.sa,.wcdma: return true
-        case .nsa: return attachment == .sa
-        default: return [.sa,.lte,.legacy].contains(attachment)
+        default: return false
         }
     }
     static func channel(_ text:String?,nr:Bool) -> Int? {
@@ -263,8 +264,10 @@ struct RadioSnapshot {
                   let arfcn = Self.channel(values[4],nr:false) else { continue }
             let key = "\(values[0])|\(values[1])|\(b)|\(arfcn)"
             guard seen.insert(key).inserted else { continue }
-            let sig = signalRecords.count == records.count ? signalRecords[index].split(separator:",",omittingEmptySubsequences:false).map(String.init) : []
-            let rsrp = sig.count >= 3 ? RadioNumber.double(sig[0],range:-160 ... -45) : nil
+            // Match signal records positionally; fewer signal records
+            // than carriers only leaves the trailing carriers blank.
+            let sig = index < signalRecords.count ? signalRecords[index].split(separator:",",omittingEmptySubsequences:false).map(String.init) : []
+            let rsrp = sig.count >= 3 ? RadioNumber.double(sig[0],range:SignalMetric.rsrp.range) : nil
             let sinr = sig.count >= 3 ? RadioNumber.double(sig[2],range:-30 ... 50) : nil
             result.append(Secondary(band:b,channel:String(arfcn),bandwidth:positiveBandwidth(values[5]),pci:RouterProtocol.pci(values[1],nr:false),pciRaw:values[1],rsrp:rsrp,sinr:sinr,identity:key))
         }

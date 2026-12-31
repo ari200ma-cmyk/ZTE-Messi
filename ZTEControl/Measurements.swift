@@ -50,7 +50,9 @@ struct MeasuredCell: Identifiable {
             let width = nr ? ["nr5g_action_bandwidth","nr5g_bandwidth"].compactMap { RadioNumber.double(f[$0],range:0.1...400) }.first : radio.primaryBandwidth
             let active = nr ? radio.liveNR : radio.liveLTE
             guard band != nil || (active && !metrics.isEmpty) else { continue }
-            if !active { metrics.removeAll() }
+            // Reported metrics stay visible even when activity is not
+            // confirmed; the header labels that state and `active` still
+            // gates series, rows and game context.
             cells.append(Self(band:band,nr:nr,channel:ch,pci:pci,cellID:cid.map { String($0,radix:16) },bandwidth:width,
                               secondary:false,active:active,metrics:metrics))
         }
