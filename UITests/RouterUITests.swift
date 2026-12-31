@@ -89,7 +89,9 @@ final class RouterUITests: XCTestCase {
         }
         XCTAssertTrue(cards[1].label.contains("مطبّق"))
         XCTAssertTrue(cards[1].label.contains("ثانوي"))
-        XCTAssertFalse(cards[1].isSelected)
+        // The draft is seeded from the configured mask (B1 + B3) on appear,
+        // so both applied bands start selected for editing.
+        XCTAssertTrue(cards[0].isSelected && cards[1].isSelected)
         retainScreenshot("rtl-bands-430pt-applied",in:app)
         app.buttons["تحرير القناع"].tap()
         XCTAssertTrue(cards[0].isSelected && cards[1].isSelected)

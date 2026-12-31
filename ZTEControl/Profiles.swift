@@ -589,8 +589,11 @@ enum Credentials {
             snapshot = PreviousSettings(router:device,epoch:epoch,fields:fields)
             await authorize(current)
         } catch {
-            if original == epoch, current === api {
-                await expireIfNeeded(error,on:current)
+            if current === api {
+                // Even when the epoch moved (the pre-write re-read was
+                // interrupted), never leave "checking support" on screen
+                // for a request that was not sent.
+                if original == epoch { await expireIfNeeded(error,on:current) }
                 bandResult = "لم يُرسل الطلب: " + error.localizedDescription
                 note(.capability,DiagnosticState.from(error))
                 note(.bands,.blocked)

@@ -137,7 +137,7 @@ import Foundation
     // Unrecognised network_type vocabulary with complete carrier evidence.
     let futureMode = reported.merging(["network_type":"FUTURE_MODE"]) { _,new in new }
     precondition(RadioSnapshot(fields:futureMode).liveLTE && RadioSnapshot(fields:futureMode).liveNR)
-    precondition(MeasuredCell.current(futureMode).allSatisfy { $0.active && !$0.metrics.isEmpty })
+    precondition(MeasuredCell.current(futureMode).count == 3 && MeasuredCell.current(futureMode).allSatisfy { $0.active && !$0.metrics.isEmpty })
     // Idle secondary: reported signal visible, aggregation unconfirmed.
     let idleCA = reported.merging(["wan_lte_ca":"ca_deactivated"]) { _,new in new }
     let idleSecondary = MeasuredCell.current(idleCA).first { $0.secondary }
@@ -805,7 +805,7 @@ private actor ReviewWire {
                 (try JSONEncoder().encode(fields),HTTPURLResponse(url:url,statusCode:code,httpVersion:nil,headerFields:nil)!)
             }
             if cmd.hasPrefix("hardware_version,") { return try expired ? reply(["loginfo":" NO "],name == "denied" ? 403 : 200) : reply(B11.info) }
-            if name == "NRlate" && url.path == "/js/service.js" { try await Task.sleep(for:.milliseconds(400)) }
+            if name == "NRlate" && url.path == "/js/service.js" { try await Task.sleep(for:.milliseconds(700)) }
             if cmd.hasPrefix("wa_inner_version,") {
                 let written = await wire.backend.posts.count
                 _ = try await wire.respond(req)
@@ -814,7 +814,7 @@ private actor ReviewWire {
                     keys["wa_inner_version"] = "BD_UKH3GMC888V1.0.0B15"
                 }
                 if name == "restartVersion" { keys["wa_inner_version"] = "BD_UKH3GMC801AV1.0.0B16" }
-                if name == "secondLate" && written == 1 { try await Task.sleep(for:.milliseconds(400)) }
+                if name == "secondLate" && written == 1 { try await Task.sleep(for:.milliseconds(700)) }
                 if name == "NRmask" { keys["nr5g_nsa_band_lock"] = "41" }
                 if name == "LTEmask" { keys["lte_band_lock"] = "0x5" }
                 if name == "NRstale" { keys["net_select"] = "Only_LTE"; keys["network_type"] = "ENDC" }
@@ -835,10 +835,10 @@ private actor ReviewWire {
             let id = store.connected!.id, epoch = store.epoch
             if let command {
                 await store.discoverAdvanced()
-                if name == "secondLate" { store.lastUpdate = Date().addingTimeInterval(-9.7) }
+                if name == "secondLate" { store.lastUpdate = Date().addingTimeInterval(-9.5) }
                 await store.applyAdvanced(command,router:id,confirmedEpoch:epoch)
             } else {
-                if name == "NRlate" { store.lastUpdate = Date().addingTimeInterval(-9.8) }
+                if name == "NRlate" { store.lastUpdate = Date().addingTimeInterval(-9.5) }
                 let draft = BandDraft(isNR:name.hasPrefix("NR"),lte:BandChoice(values:[3]),nr:BandChoice(values:[78]))
                 await store.apply(BandRequest(router:id,draft:draft,both:false,epoch:epoch))
             }

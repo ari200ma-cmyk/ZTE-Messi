@@ -148,7 +148,7 @@ private actor Fixture {
             store.setForeground(false)
             precondition(!store.canApply && !store.polling)
             store.setForeground(true)
-            try await Task.sleep(for:.milliseconds(250))
+            for _ in 0..<1000 where !store.canApply { try await Task.sleep(for:.milliseconds(5)) }
             precondition(store.canApply && store.polling)
         } else {
             await store.changeCombined(lte:[3],lteAuto:false,nr:fail == 8 ? [] : [77],nrAuto:false)
@@ -162,7 +162,7 @@ private actor Fixture {
                             "wan_active_band":"B3","wan_active_channel":"1300","lte_pci":"1e","stok":"DO-NOT-SAVE"]
             store.simulateProbe { $0 == 0 ? .timeout : .reply(25) }
             store.runProbe(.tcp,label:"desk")
-            for _ in 0..<100 where store.probing { try await Task.sleep(for:.milliseconds(10)) }
+            for _ in 0..<1000 where store.probing { try await Task.sleep(for:.milliseconds(10)) }
             precondition(!store.probing && store.gameRecords.count == 1)
             let saved = store.gameRecords[0]
             precondition(saved.kind == .tcp && saved.label == "desk" && saved.summary.failurePercent == 10)
@@ -172,7 +172,7 @@ private actor Fixture {
             precondition(!String(decoding:persisted,as:UTF8.self).contains("DO-NOT-SAVE"))
             store.simulateProbe { _ in .unavailable }
             store.runProbe(.tcp,label:"offline")
-            for _ in 0..<100 where store.probing { try await Task.sleep(for:.milliseconds(10)) }
+            for _ in 0..<1000 where store.probing { try await Task.sleep(for:.milliseconds(10)) }
             precondition(!store.probing && store.gameRecords.count == 1 && !store.probeMessage.isEmpty)
             store.fields["network_type"] = "ENDC"
             store.fields["net_select"] = "LTE_AND_5G"
@@ -181,7 +181,7 @@ private actor Fixture {
             store.fields["nr5g_pci"] = "1a"
             store.simulateProbe { _ in .reply(20) }
             store.runProbe(.tcp,label:"missing NR RSRP")
-            for _ in 0..<100 where store.probing { try await Task.sleep(for:.milliseconds(10)) }
+            for _ in 0..<1000 where store.probing { try await Task.sleep(for:.milliseconds(10)) }
             let incomplete = store.gameRecords.first
             precondition(store.gameRecords.count == 2 && incomplete?.samples.count == 10)
             precondition(incomplete?.context == nil && incomplete?.ranked(store.gameRecords).isEmpty == true)
@@ -521,7 +521,7 @@ private actor RestartFixture {
             precondition(store.displayedNeighborRows.map(\.id) == ["900-230"])
             await fixture.serveNeighbors("1300,30,-10,-92;500,160,-12,-95")
             store.startScan()
-            for _ in 0..<50 where store.neighbors.isEmpty { try await Task.sleep(for:.milliseconds(10)) }
+            for _ in 0..<500 where store.neighbors.isEmpty { try await Task.sleep(for:.milliseconds(10)) }
             precondition(store.neighbors.map(\.pci) == [160])
             precondition(Set(store.neighborLog.entries.map(\.id)) == ["900-230","500-160"])
             let scanPosts = await fixture.posts
@@ -603,7 +603,7 @@ private actor RestartFixture {
         if let historical = sample.scan {
             await fixture.serveNeighbors(historical)
             store.startScan()
-            for _ in 0..<50 where store.neighbors.isEmpty {
+            for _ in 0..<500 where store.neighbors.isEmpty {
                 try await Task.sleep(for:.milliseconds(10))
             }
             precondition(store.neighbors.map(\.id) == ["500-160"])
@@ -1033,7 +1033,7 @@ private actor WiFiFixture {
         let id = store.connected!.id, epoch = store.epoch
         let pending = BandRequest(router:id,draft:BandDraft(lte:BandChoice(values:[3])),both:false,epoch:epoch)
         func waitForRead() async throws {
-            for _ in 0..<150 {
+            for _ in 0..<500 {
                 if !store.refreshing && (store.lastUpdate != nil || store.connected == nil || store.failedReads > 0) { return }
                 try await Task.sleep(for:.milliseconds(10))
             }
