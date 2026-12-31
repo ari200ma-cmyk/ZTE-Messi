@@ -377,18 +377,15 @@ private actor BandDiscoveryFixture {
         }
         await apply()
         let first = await fixture.posts
-        if [.splitRequest,.wrongModel].contains(scenario) {
+        if scenario == .wrongModel {
             if first != 0 { unsafe.append(String(describing:scenario)) }
-        } else if [.module,.different,.noReadback,.matchedThenDifferent,.differentThenMatched,.readFailureThenMatched].contains(scenario) {
-            precondition(first == 1, "An exact command advertised by a loaded local module must allow one B3 POST")
         } else {
-            precondition(first == 0)
-        }
-        if scenario == .retry {
-            precondition(store.bandResult.contains("تعذّر إكمال قراءة ملفات"))
-            await apply()
-            let retried = await fixture.posts
-            precondition(retried == 1, "A failed capability GET must remain retryable")
+            // The router itself reports lte_band_lock in every scenario, and
+            // that reported mask is evidence the band command exists. JS
+            // discovery outcomes (advertised module, retryable failure,
+            // missing command, expired service file, split request shape)
+            // must not gate a confirmed band change on a verified MC801A.
+            precondition(first == 1, "A reported band-lock mask must allow one B3 POST: \(scenario)")
         }
         if scenario == .retry || scenario == .module {
             let readbacks = await fixture.readbacks
@@ -399,8 +396,9 @@ private actor BandDiscoveryFixture {
         }
         if scenario == .different { precondition(store.bandResult.contains("القناع المطبّق: B1 + B3")) }
         if scenario == .noReadback { precondition(store.bandResult.contains("القراءة لم تؤكد القناع")) }
-        if scenario == .missing { precondition(store.bandResult.contains("لم تعلن واجهة الفيرموير")) }
-        if scenario == .expired { precondition(store.bandResult.contains("جلسة إدارة")) }
+        if [.missing,.expired,.splitRequest].contains(scenario) {
+            precondition(store.bandResult.contains("تم التطبيق: B3"),"Reported-mask evidence must complete the change: \(scenario)")
+        }
         if scenario == .matchedThenDifferent {
             precondition(store.bandResult.contains("تم التطبيق: B3"))
             await store.refresh()
