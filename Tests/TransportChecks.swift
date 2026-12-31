@@ -1432,7 +1432,8 @@ private actor LoginWire {
     let okWire = LoginWire(["4"]), okAPI = try RouterAPI(address:"192.168.0.1")
     await okAPI.simulate { try await okWire.respond($0) }
     try await okAPI.login(password:"fixture")
-    precondition(await okAPI.hasSession())
+    let loginSession = await okAPI.hasSession()
+    precondition(loginSession)
     await okAPI.disconnect()
     for (code,name) in [("2","duplicate"),("3","wrong"),("5","locked")] {
         let wire = LoginWire(["4",code]), api = try RouterAPI(address:"192.168.0.1")

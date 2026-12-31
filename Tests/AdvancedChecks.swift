@@ -471,7 +471,8 @@ private actor AdvancedFixture {
             // re-proved identity, so a fresh status read works and no
             // staged command was replayed (posts checked above).
             _ = try await api.status()
-            precondition(await api.hasSession())
+            let recoveredSession = await api.hasSession()
+            precondition(recoveredSession)
         }
         precondition(!store.advancedResult.contains("sample-value"))
         await store.disconnect()
@@ -1142,10 +1143,12 @@ private actor IdentityWire {
     await wire.setOmit("model_name")
     do { _ = try await api.info(); preconditionFailure("missing model accepted") }
     catch RouterError.invalidResponse {}
-    precondition(await api.hasSession())
+    let preservedSession = await api.hasSession()
+    precondition(preservedSession)
     await wire.setOmit(nil)
     _ = try await api.info()
-    precondition(await api.hasSession())
+    let restoredSession = await api.hasSession()
+    precondition(restoredSession)
     await api.disconnect()
     print("Partial identity: missing field re-read, session preserved")
 }
