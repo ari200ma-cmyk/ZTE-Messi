@@ -87,7 +87,7 @@ private struct CarrierHeader: View {
         VStack(alignment:.leading,spacing:6) {
             Text(cell.title).font(.subheadline.bold().monospacedDigit()).foregroundStyle(color)
                 .environment(\.layoutDirection,.leftToRight)
-                .accessibilityIdentifier("aim-header-" + (cell.nr ? "5G" : "4G"))
+                .accessibilityIdentifier("aim-header-" + (cell.nr ? "5G" : "4G") + (cell.secondary ? "-" + cell.id : ""))
             Text((cell.secondary ? "ثانوي" : "رئيسي") + (cell.active ? " · نشط" : " · لم يتأكد النشاط") +
                  " · " + (cell.bandwidth.map { reading($0) + " MHz" } ?? "العرض غير متاح"))
                 .font(.caption)
@@ -172,7 +172,8 @@ struct AimingView: View {
                             ForEach(SignalMetric.allCases,id:\.self) { metric in
                                 SignalPlot(metric:metric,value:cell.metrics[metric],
                                            series:history.series(cell,metric,window:Double(seconds)),
-                                           color:cell.nr ? MessiDesign.nr : MessiDesign.lte,nr:cell.nr)
+                                           color:cell.nr ? MessiDesign.nr : MessiDesign.lte,nr:cell.nr,
+                                           suffix:cell.secondary ? "-" + cell.id : "")
                             }
                         }
                     }.surface(tint:cell.nr ? MessiDesign.nr : MessiDesign.lte)
@@ -190,6 +191,7 @@ struct SignalPlot: View {
     let series: MetricSeries
     let color: Color
     let nr: Bool
+    var suffix: String = ""
     private var trend: String {
         guard let delta = series.delta else { return "بانتظار قياس" }
         if delta == 0 { return "ثابت" }
@@ -203,7 +205,7 @@ struct SignalPlot: View {
             .chartXAxis(.hidden).chartYAxis(.hidden)
             .frame(height:54).environment(\.layoutDirection,.leftToRight)
             .accessibilityLabel("عينات " + metric.rawValue)
-            .accessibilityIdentifier("aim-plot-" + (nr ? "5G" : "4G") + "-" + metric.rawValue)
+            .accessibilityIdentifier("aim-plot-" + (nr ? "5G" : "4G") + "-" + metric.rawValue + suffix)
     }
     var body: some View {
         VStack(alignment:.leading,spacing:6) {
@@ -222,7 +224,7 @@ struct SignalPlot: View {
                 }
                 Text(trend).font(.caption2)
             } else {
-                Text("غير متاح").foregroundStyle(.secondary).accessibilityIdentifier((nr ? "aim-nr-missing-" : "aim-missing-") + metric.rawValue)
+                Text("غير متاح").foregroundStyle(.secondary).accessibilityIdentifier((nr ? "aim-nr-missing-" : "aim-missing-") + metric.rawValue + suffix)
             }
         }.padding(10).frame(maxWidth:.infinity,minHeight:154,alignment:.topLeading)
             .background(MessiDesign.canvas,in:RoundedRectangle(cornerRadius:14))

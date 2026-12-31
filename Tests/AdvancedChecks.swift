@@ -376,7 +376,7 @@ private actor AdvancedFixture {
     precondition(posts[4]["nr5g_cell_lock"] == "0,0,0,0")
     precondition(posts[5]["apn_action"] == "save" && posts[5]["index"] == "3")
     precondition(posts[6]["apn_action"] == "set_default" && posts[6]["index"] == "3")
-    precondition(posts[7]["wan_call_action"] == "disconnect" && posts[8]["wan_call_action"] == "connect")
+    precondition(posts[7]["goformId"] == "DISCONNECT_NETWORK" && posts[8]["goformId"] == "CONNECT_NETWORK" && posts[7]["wan_call_action"] == nil && posts[8]["wan_call_action"] == nil)
     precondition(posts[9]["opMode"] == "LTE_BRIDGE" && posts[10]["opMode"] == "PPP")
     precondition(posts[11]["goformId"] == "REBOOT_DEVICE")
     await api.disconnect()

@@ -577,7 +577,10 @@ actor RouterAPI {
             case .duplicate: throw RouterError.duplicateSession
             case .wrongPassword: throw RouterError.wrongPassword
             case .locked(let until,let detail):
-                if let until, Date() < until { throw RouterError.loginLocked(detail) }
+                // Unknown expiry (result "5" with unreadable counters)
+                // must not clear the block: automatic re-login could
+                // extend the firmware lock. Manual login clears it.
+                if until == nil || Date() < until! { throw RouterError.loginLocked(detail) }
                 self.loginBlock = nil
             }
         }
@@ -861,6 +864,15 @@ actor RouterAPI {
             throw RouterError.incompatibleDevice
         }
         guard let inner else { throw RouterError.tokenUnavailable }
+        // cr_version may be legitimately empty, but a missing key means
+        // the token read was incomplete: fall back to the identity value
+        // instead of hashing an empty string into a wrong AD.
+        let firmware = token["cr_version"] ?? expected["cr_version"] ?? ""
+        if let expectedCR = expected["cr_version"], !firmware.isEmpty, !expectedCR.isEmpty,
+           firmware != expectedCR {
+            invalidateSession()
+            throw RouterError.incompatibleDevice
+        }
         try Task.checkCancellation()
         guard generation == original, authenticated, !stok.isEmpty, Self.identityVerdict(expected:expected,observed:identity) == .match else { throw RouterError.noSession }
         guard revision == authorizationRevision else { throw CancellationError() }
@@ -874,7 +886,7 @@ actor RouterAPI {
         try requireFreshAuthorization()
         var body = args
         body["isTest"] = "false"
-        body["AD"] = RouterProtocol.actionToken(inner: inner, firmware: token["cr_version"] ?? "", rd: rd)
+        body["AD"] = RouterProtocol.actionToken(inner: inner, firmware: firmware, rd: rd)
         return try await request(write:true,values:body,onDispatch:onDispatch)
     }
     private func sendAction(_ args:Fields,after accepted:LTEAcceptance? = nil,observedNR:NRLockTarget? = nil,onDispatch:(() -> Void)? = nil) async throws -> Fields {
@@ -889,7 +901,7 @@ actor RouterAPI {
         // re-login; reboot and APN activation may not. A rejected
         // reply is not resent: AD has one form (MD5) on this model.
         let idempotent = ["BAND_SELECT","WAN_PERFORM_NR5G_BAND_LOCK","SET_BEARER_PREFERENCE",
-                          "LTE_LOCK_CELL_SET","NR5G_LOCK_CELL_SET","CONNECT_NETWORK","OPERATION_MODE"].contains(command)
+                          "LTE_LOCK_CELL_SET","NR5G_LOCK_CELL_SET","CONNECT_NETWORK","DISCONNECT_NETWORK","OPERATION_MODE"].contains(command)
         var recovered = false
         while true {
             var dispatched = false
@@ -1093,7 +1105,7 @@ actor RouterAPI {
     }
     func connectWAN(_ connect:Bool) async throws {
         guard advancedCapabilities.wan else { throw RouterError.unsupported }
-        try await action(["goformId":"CONNECT_NETWORK","wan_call_action":connect ? "connect" : "disconnect"])
+        try await action(["goformId":connect ? "CONNECT_NETWORK" : "DISCONNECT_NETWORK"])
     }
     func setBridge(_ enabled: Bool) async throws {
         guard advancedCapabilities.bridge else { throw RouterError.unsupported }
