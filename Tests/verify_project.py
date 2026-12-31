@@ -50,7 +50,12 @@ assert 'completionHandler(nil)' in api
 assert 'WKWebView' not in api+ui+profile
 assert 'struct RadioSnapshot' in api and 'case active, waiting, single, unknown' in api
 assert 'net_select' in api and 'Z5g_rsrq' in api
-assert 'loginViaGET: true' in api
+assert 'loginViaGET' not in api and '"goformId":"LOGIN"' in api and 'isLogin: true' in api
+assert 'NSAllowsLocalNetworking' in (root/'ZTEControl/Info.plist').read_text()
+assert 'NSAllowsArbitraryLoads' not in (root/'ZTEControl/Info.plist').read_text()
+assert 'loginfo' in api.split('static let statusFields',1)[1].split('\n',1)[0]
+assert 'md5(md5(inner + firmware) + rd)' in api and 'tokenAlgorithm' not in api
+assert 'read("RD",multiData:false)' in api
 assert 'func changeCombined' in profile and 'DisclosureGroup("خيارات الدمج"' in ui
 assert 'store.apply(item)' in ui and '.alert(item:$request)' in ui
 assert 'struct CombinedBandView' not in ui and 'struct JointBandPicker' not in ui
@@ -59,7 +64,9 @@ assert '.disabled(!store.ready || !draft.current.valid)' in ui
 readback=profile.split('private func refreshStatus',1)[1].split('func apply(',1)[0]
 assert 'startPolling(immediate: true)' in profile
 assert 'if case RouterError.noSession = error' in readback
-_nosession=readback.split('if case RouterError.noSession = error',1)[1].split('return',1)[0]
+# Slice to the end of the noSession block, not the first return inside
+# it: the endSession fallback sits after that return.
+_nosession=readback.split('if case RouterError.noSession = error',1)[1].split('interruptReading()',1)[0]
 assert 'await recoverAndRefresh(current,original:original)' in _nosession
 assert _nosession.index('recoverAndRefresh') < _nosession.index('await endSession(current,expired:true)')
 assert readback.count('await recoverAndRefresh(current,original:original)') == 2

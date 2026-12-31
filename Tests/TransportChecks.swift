@@ -19,50 +19,53 @@ private actor Fixture {
             return (Data(text.utf8),HTTPURLResponse(url:url,statusCode:200,httpVersion:nil,headerFields:nil)!)
         }
         if cmd == "LD" {
-            precondition(req.httpMethod == "GET")
+            precondition(req.httpMethod == "GET" && query.contains(where:{$0.name == "_"})
+                         && !query.contains(where:{$0.name == "multi_data"}))
             reply = ["LD":"TEST-CHALLENGE"]
-        } else if query.contains(where: { $0.name == "goformId" && $0.value == "LOGIN" }) {
-            precondition(req.httpMethod == "GET" && url.absoluteString.contains("password=6E91DF3725841D03A287BD5320231D0E744A1DBCC72E3AD2F9A74AB155223F7E"))
-            reply = ["result":"0"]
+        } else if req.httpMethod == "POST" && String(decoding:req.httpBody ?? Data(),as:UTF8.self).contains("goformId=LOGIN") {
+            let body = String(decoding:req.httpBody ?? Data(),as:UTF8.self)
+            precondition(url.path.hasSuffix("/goform_set_cmd_process")
+                         && body.contains("password=6E91DF3725841D03A287BD5320231D0E744A1DBCC72E3AD2F9A74AB155223F7E")
+                         && !url.absoluteString.contains("password="))
+            reply = ["result":"4"]
             if fail != 6 { headers["Set-Cookie"] = "stok=sample; Path=/; HttpOnly" }
         } else {
             precondition(req.value(forHTTPHeaderField:"Cookie") == "stok=sample")
             if cmd.hasPrefix("hardware_version,") {
                 reply = ["hardware_version":fail == 3 ? "OTHER" : "MC801AHW-1.0.0"]
+            } else if cmd == "RD" {
+                // RD is read separately, without multi_data, cache-busted.
+                precondition(req.httpMethod == "GET" && query.contains(where:{$0.name == "_"})
+                             && !query.contains(where:{$0.name == "multi_data"}))
+                reply = ["RD":"C"]
             } else if cmd.hasPrefix("wa_inner_version,") {
                 tokens += 1
+                precondition(!cmd.contains("RD"))
                 if fail == 20 { return (Data("{}".utf8),HTTPURLResponse(url:url,statusCode:403,httpVersion:nil,headerFields:nil)!) }
-                if fail == 21 { return (Data(#"{"wa_inner_version":" ","cr_version":"B","RD":"C"}"#.utf8),HTTPURLResponse(url:url,statusCode:200,httpVersion:nil,headerFields:nil)!) }
+                if fail == 21 { return (Data(#"{"wa_inner_version":" ","cr_version":"B"}"#.utf8),HTTPURLResponse(url:url,statusCode:200,httpVersion:nil,headerFields:nil)!) }
                 if fail == 17 { throw CancellationError() }
                 if fail == 18 { throw URLError(.networkConnectionLost) }
-                reply = ["wa_inner_version":"A","cr_version":fail == 23 ? "" : "B","RD":"C"]
+                reply = ["wa_inner_version":"A","cr_version":fail == 23 ? "" : "B"]
             } else if cmd.hasPrefix("lte_pci,") {
+                precondition(cmd.components(separatedBy:",").contains("loginfo"))
                 statusReads += 1
                 if fail == 9 && (2...6).contains(statusReads) { throw URLError(.networkConnectionLost) }
                 if fail == 10 && statusReads == 2 { return (Data("{}".utf8),HTTPURLResponse(url:url,statusCode:200,httpVersion:nil,headerFields:nil)!) }
                 if statusReads == 2 && fail == 4 { throw URLError(.timedOut) }
                 reply = ["network_type":"ENDC","net_select":fail == 7 ? "Only_LTE" : "LTE_AND_5G",
-                         "loginfo":((statusReads >= 2 && fail == 5) || (statusReads == 2 && fail == 11)) ? " NO " : "yes"]
+                         "loginfo":((statusReads >= 2 && fail == 5) || (statusReads == 2 && fail == 11)) ? " NO " : "ok"]
             } else {
                 let body = String(decoding:req.httpBody!,as:UTF8.self)
                 precondition(req.httpMethod == "POST" && url.path.hasSuffix("/goform_set_cmd_process"))
-                // SHA256 leads; a rejected idempotent command retries
-                // once with MD5, and that proven form then leads the
-                // next command. fail1 rejects LTE, fail2 rejects NR,
-                // fail23 has an empty cr_version (different inner hash).
-                let shaAD = "AD=7CC488819416BBD49026FA1524C4C6CF683F13214221AA411B6903EF719E5790"
-                let md5AD = "AD=8355574ccfa306137c31960060c24c96"
-                let expectedAD: String
-                switch (fail,posts.count) {
-                case (1,1),(2,2): expectedAD = md5AD
-                case (1,2): expectedAD = md5AD
-                case (23,_): expectedAD = "AD=" + RouterProtocol.actionToken(inner:"A",firmware:"",rd:"C",algorithm:.sha256)
-                default: expectedAD = shaAD
-                }
+                // AD is always the MD5 form from service.js; a rejected
+                // command is not resent in another form. fail1 rejects
+                // LTE, fail2 rejects NR, fail23 has an empty cr_version
+                // (different inner hash).
+                let expectedAD = fail == 23
+                    ? "AD=" + RouterProtocol.actionToken(inner:"A",firmware:"",rd:"C")
+                    : "AD=8355574ccfa306137c31960060c24c96"
                 precondition(tokens == posts.count + 1 && body.contains(expectedAD),
                              "AD sequence fail=\(fail) post=\(posts.count)")
-                // A rejected idempotent command is retried once with the
-                // other AD form, so the same command may arrive twice.
                 precondition((body.contains("goformId=BAND_SELECT") && body.contains("lte_band_mask=0x4")) ||
                              (body.contains("goformId=WAN_PERFORM_NR5G_BAND_LOCK") && body.contains("nr5g_band_mask=77")))
                 posts.append(body)
@@ -127,15 +130,20 @@ private actor Fixture {
                 await store.refresh()
                 precondition(store.canApply)
             } else {
-                // Explicit loginfo=no invalidates the session on the first reply.
-                precondition(store.connected == nil && !store.polling)
-                await store.refresh()
+                // Contrary loginfo readings are tolerated up to the web
+                // UI's three-strike counter, then the session ends and
+                // capped recovery eventually gives up: the connection
+                // must end, not loop forever.
+                precondition(store.connected != nil && !store.canApply)
+                for _ in 0..<20 where store.connected != nil { await store.refresh() }
                 precondition(store.connected == nil && !store.polling)
             }
         } else if fail == 11 {
-            // One denied status reply drops the session; the poll must
-            // re-login with the in-memory credential and recover instead
-            // of disconnecting the user.
+            // One contrary loginfo reading interrupts trust but does
+            // not drop the session; the next ok reading recovers
+            // without any re-login.
+            await store.refresh()
+            precondition(!store.canApply && store.connected != nil && store.polling)
             await store.refresh()
             precondition(store.canApply && store.connected != nil && store.polling)
             _ = try await api.status()
@@ -166,7 +174,9 @@ private actor Fixture {
         } else {
             await store.changeCombined(lte:[3],lteAuto:false,nr:fail == 8 ? [] : [77],nrAuto:false)
             if fail == 0 || fail == 23 { precondition(store.combinedResult.contains("EN-DC")) }
-            if fail == 1 || fail == 2 { precondition(store.combinedResult.contains("EN-DC")) }
+            // A rejected first command is not resent in another AD form.
+            if fail == 1 { precondition(!store.combinedResult.contains("EN-DC")) }
+            if fail == 2 { precondition(store.combinedResult.contains("لم يتأكد أمر 5G")) }
         }
         if fail == 14 {
             // Exercise the same entry as the gaming buttons with no sockets or router traffic.
@@ -206,7 +216,7 @@ private actor Fixture {
             precondition(!store.canApply && !store.polling && store.epoch != old && store.connected == nil)
         }
         let count = await fixture.posts.count
-        precondition(count == ([12,13,16].contains(fail) ? 1 : [0,22,23].contains(fail) ? 2 : [1,2].contains(fail) ? 3 : 0))
+        precondition(count == ([1,12,13,16].contains(fail) ? 1 : [0,2,22,23].contains(fail) ? 2 : 0))
         await store.disconnect()
         precondition(!store.canApply && store.connected == nil)
     }
@@ -227,7 +237,9 @@ private actor RestoreWire {
     func respond(_ req:URLRequest) async throws -> (Data,URLResponse) {
         let u = req.url!
         var body: [String:String] = [:]
-        if req.httpMethod == "POST" {
+        if req.httpMethod == "POST" && String(decoding:req.httpBody ?? Data(),as:UTF8.self).contains("goformId=LOGIN") {
+            return try await boot.respond(req)
+        } else if req.httpMethod == "POST" {
             let fields = URLComponents(string:"?" + String(decoding:req.httpBody!,as:UTF8.self))!.queryItems!
             if let value = fields.first(where:{$0.name=="lte_band_mask"})?.value {lte = value; writes.append("4G="+lte)}
             body = ["result":"success"]
@@ -237,7 +249,7 @@ private actor RestoreWire {
                 else { nr = value }
             }
         } else if u.absoluteString.contains("lte_pci") {
-            body = ["network_type":"ENDC","net_select":"LTE_AND_5G","loginfo":"yes","lte_band_lock":lte,"nr5g_band_mask":nr]
+            body = ["network_type":"ENDC","net_select":"LTE_AND_5G","loginfo":"ok","lte_band_lock":lte,"nr5g_band_mask":nr]
             if omitProof && writes.count >= 2 { body.removeValue(forKey:"loginfo") }
         } else {
             return try await boot.respond(req)
@@ -340,9 +352,10 @@ private actor BandDiscoveryFixture {
             }
         }
         if cmd == "LD" { return try json(["LD":"TEST-CHALLENGE"]) }
-        if query.contains(where:{ $0.name == "goformId" && $0.value == "LOGIN" }) {
-            return try json(["result":"0"],headers:["Set-Cookie":"stok=sample; Path=/; HttpOnly"])
+        if request.httpMethod == "POST" && String(decoding:request.httpBody ?? Data(),as:UTF8.self).contains("goformId=LOGIN") {
+            return try json(["result":"4"],headers:["Set-Cookie":"stok=sample; Path=/; HttpOnly"])
         }
+        if cmd == "RD" { return try json(["RD":"C"]) }
         precondition(request.value(forHTTPHeaderField:"Cookie") == "stok=sample")
         if cmd.hasPrefix("hardware_version,") {
             return try json(["model_name":scenario == .wrongModel ? "MC888" : "MC801A","software_version":"BD_UKH3GMC801AV1.0.0B15"])
@@ -360,7 +373,7 @@ private actor BandDiscoveryFixture {
                              "lte_multi_ca_scell_info":"1,36,1,1,500,20",
                              "lte_band_lock":mask])
         }
-        if cmd.hasPrefix("wa_inner_version,") { return try json(["wa_inner_version":"A","cr_version":"B","RD":"C"]) }
+        if cmd.hasPrefix("wa_inner_version,") { return try json(["wa_inner_version":"A","cr_version":"B"]) }
         let body = String(decoding:request.httpBody ?? Data(),as:UTF8.self)
         precondition(request.httpMethod == "POST" && body.contains("goformId=BAND_SELECT") && body.contains("lte_band_mask=0x4"))
         posts += 1
@@ -466,9 +479,11 @@ private actor RestartFixture {
         }
         if cmd == "LD" {
             reply = ["LD":"TEST-CHALLENGE"]
-        } else if query.contains(where:{ $0.name == "goformId" && $0.value == "LOGIN" }) {
-            reply = ["result":"0"]
+        } else if req.httpMethod == "POST" && String(decoding:req.httpBody ?? Data(),as:UTF8.self).contains("goformId=LOGIN") {
+            reply = ["result":"4"]
             headers = ["Set-Cookie":"stok=sample; Path=/; HttpOnly"]
+        } else if cmd == "RD" {
+            reply = ["RD":"C"]
         } else if cmd.hasPrefix("hardware_version,") {
             reply = ["model_name":"MC801A","software_version":scenario == .differentDevice && posts > 0 ? "Other" : "Fixture"]
         } else if cmd.hasPrefix("apn_mode,") {
@@ -476,7 +491,7 @@ private actor RestartFixture {
             reply = ["wan_apn":"mobile.example","wifi_access_sta_num":"4","simcard_roam":"Home","ppp_passwd":"DO-NOT-SHOW"]
         } else if cmd.hasPrefix("wa_inner_version,") {
             if scenario == .keysBeforePost { failedKeys = true; throw URLError(.timedOut) }
-            reply = ["wa_inner_version":"A","cr_version":"B","RD":"C"]
+            reply = ["wa_inner_version":"A","cr_version":"B"]
         } else if cmd.hasPrefix("lte_pci,") {
             if posts > 0 || failedKeys {
                 readsAfterPost += 1
@@ -491,7 +506,7 @@ private actor RestartFixture {
             }
             precondition(req.httpMethod == "GET" && cmd.contains("ngbr_cell_info"))
             reply = ["network_type":"LTE","wan_active_band":"B3","wan_active_channel":"1300","lte_pci":"1e",
-                     "lte_rsrp":"-92","loginfo":"yes","ngbr_cell_info":neighborSample]
+                     "lte_rsrp":"-92","loginfo":"ok","ngbr_cell_info":neighborSample]
         } else {
             precondition(req.httpMethod == "POST")
             let body = String(decoding:req.httpBody ?? Data(),as:UTF8.self)
@@ -763,24 +778,23 @@ private actor B11Wire {
             return response(Data(),404)
         }
         if cmd.hasPrefix("hardware_version,") { return try json(B11.info) }
-        if cmd.hasPrefix("wa_inner_version,") { return try json(["wa_inner_version":B11.info["wa_inner_version"]!,"cr_version":"B","RD":"C"]) }
+        if cmd == "RD" { return try json(["RD":"C"]) }
+        if cmd.hasPrefix("wa_inner_version,") { return try json(["wa_inner_version":B11.info["wa_inner_version"]!,"cr_version":"B"]) }
         if cmd.hasPrefix("lte_pci,") && !writes.contains("restart") {
             let reported = sample == .noNRReadback && !writes.isEmpty ? "" : (sample == .differentNR ? "77" : nr)
             return try json(["network_type":"ENDC","net_select":"LTE_AND_5G","nr5g_action_band":"n77",
                              "nr5g_action_channel":"656640","Z5g_rsrp":"-101","nr5g_nsa_band_lock":reported,
                              "wan_active_band":"B3","wan_active_channel":"1300","lte_pci":"1e","lte_rsrp":"-91",
                              "wan_lte_ca":"ca_activated","lte_multi_ca_scell_info":"1,30,1,1,500,20",
-                             "lte_band_lock":lte,"loginfo":"yes"])
+                             "lte_band_lock":lte,"loginfo":"ok"])
         }
         if req.httpMethod == "POST" {
             let body = String(decoding:req.httpBody!,as:UTF8.self)
             let pairs = URLComponents(string:"?" + body)!.queryItems!.map { ($0.name,$0.value ?? "") }
             let p = Dictionary(uniqueKeysWithValues:pairs)
-            // SHA256 leads; only the declined retry uses MD5.
-            let expectedAlgorithm:RouterProtocol.TokenAlgorithm =
-                sample == .declined && writes.count == 1 ? .md5 : .sha256
+            if p["goformId"] == "LOGIN" { return try await fallback.respond(req) }
             precondition(p["isTest"] == "false" &&
-                             p["AD"] == RouterProtocol.actionToken(inner:B11.info["wa_inner_version"]!,firmware:"B",rd:"C",algorithm:expectedAlgorithm))
+                             p["AD"] == RouterProtocol.actionToken(inner:B11.info["wa_inner_version"]!,firmware:"B",rd:"C"))
             switch p["goformId"] {
             case "REBOOT_DEVICE":
                 precondition(p.count == 3)
@@ -859,7 +873,10 @@ private actor B11Wire {
             precondition(writes == ["0x4","78","0x5","77","0x1","78","0x5","77"] && reads == 1)
             await wire.change(to:.expired)
             await store.discoverAdvanced()
-            if store.capabilities.reboot || store.canApply { failed.append("stale capability after 403") }
+            // A 403 during discovery ends that session and recovery
+            // re-logs in; known capabilities are retained, writes stay
+            // blocked until the identity-verified poll re-proves trust.
+            if store.canApply || store.connected == nil { failed.append("stale capability after 403") }
         } else if sample == .moduleRestart || sample == .restart {
             precondition(store.canRestart && cap.rebootInModule == (sample == .moduleRestart))
             let old = store.epoch
@@ -874,7 +891,8 @@ private actor B11Wire {
             if writes != ["restart"] || !store.restartResult.contains("عادت قراءة الراوتر") { failed.append("module restart") }
         } else if sample == .declined {
             await submit(BandDraft(lte:BandChoice(values:[3])))
-            precondition(!store.bandResult.contains("تم التطبيق") && store.previous?.lte == nil)
+            let declinedWrites = await wire.writes
+            precondition(declinedWrites.count == 1 && !store.bandResult.contains("تم التطبيق") && store.previous?.lte == nil)
         } else {
             await submit(BandDraft(isNR:true,nr:BandChoice(values:[78])))
             let writes = await wire.writes
@@ -1003,8 +1021,9 @@ private actor WiFiFixture {
     func respond(_ req:URLRequest) async throws -> (Data,URLResponse) {
         let query = URLComponents(url:req.url!,resolvingAgainstBaseURL:false)?.queryItems ?? []
         let cmd = query.first { $0.name == "cmd" }?.value ?? ""
-        if query.contains(where: { $0.name == "goformId" && $0.value == "LOGIN" }) { logins += 1 }
-        if req.httpMethod == "POST" { writes += 1 }
+        let isLogin = req.httpMethod == "POST" && String(decoding:req.httpBody ?? Data(),as:UTF8.self).contains("goformId=LOGIN")
+        if isLogin { logins += 1 }
+        if req.httpMethod == "POST" && !isLogin { writes += 1 }
         if cmd.hasPrefix("wa_inner_version,") { await onKeys?() }
         let (data,response) = try await wire.respond(req)
         if cmd.hasPrefix("hardware_version,") {
@@ -1097,6 +1116,11 @@ private actor WiFiFixture {
             if name == "background" { store.setForeground(true) }
             else { store.observeWiFi(.usable(home)) }
             try await waitForRead()
+            if name == "denied" {
+                // Three contrary loginfo readings end each session;
+                // capped recovery must eventually disconnect.
+                for _ in 0..<20 where store.connected != nil { await store.refresh() }
+            }
             if ["identity","denied","afterLoss"].contains(name) {
                 precondition(store.connected == nil && store.fields.isEmpty && !store.polling,name)
             } else {
@@ -1120,7 +1144,7 @@ private actor WiFiFixture {
             await store.apply(pending)
         }
         let logins = await mock.logins, posts = await mock.writes
-        precondition(logins == (name == "denied" ? 2 : 1) && posts == (name == "band" ? 1 : 0),name)
+        precondition(logins == (name == "denied" ? 4 : 1) && posts == (name == "band" ? 1 : 0),name)
         print("Wi-Fi",name,"manual logins",logins,"POST",posts,"polling",store.polling,"ready",store.canApply)
         await store.disconnect()
     }
@@ -1139,8 +1163,9 @@ private actor RecoveryWire {
     func respond(_ request:URLRequest) async throws -> (Data,URLResponse) {
         let q = URLComponents(url:request.url!,resolvingAgainstBaseURL:false)?.queryItems ?? []
         let cmd = q.first { $0.name == "cmd" }?.value ?? ""
-        if q.contains(where:{ $0.name == "goformId" && $0.value == "LOGIN" }) { logins += 1 }
-        if request.httpMethod == "POST" { posted += 1 }
+        let isLogin = request.httpMethod == "POST" && String(decoding:request.httpBody ?? Data(),as:UTF8.self).contains("goformId=LOGIN")
+        if isLogin { logins += 1 }
+        if request.httpMethod == "POST" && !isLogin { posted += 1 }
         if cmd.hasPrefix("apn_mode,") && mode == "admin" { throw URLError(.timedOut) }
         if cmd.hasPrefix("lte_pci,"), mode == "outage" { throw URLError(.networkConnectionLost) }
         if cmd.hasPrefix("hardware_version,") {
@@ -1250,6 +1275,9 @@ private actor RecoveryWire {
                 try await Task.sleep(for:.milliseconds(5))
             }
         }
+        if test == "denied" {
+            for _ in 0..<20 where store.connected != nil { await store.refresh() }
+        }
         let before = await mock.posted
         // Firmware that never reports loginfo in the status reply must
         // still recover: the validating refresh compared the router
@@ -1288,9 +1316,10 @@ private actor RecoveryWire {
             precondition(confirmed == count+1,test)
         }
         let logins = await mock.logins
-        // denied: the recovery poll re-logins once before the second
-        // denial ends the session; no other case may log in again.
-        precondition(logins == (test == "denied" ? 2 : 1),test)
+        // denied: three contrary readings end each session and capped
+        // recovery (three re-logins) eventually disconnects; no other
+        // case may log in again.
+        precondition(logins == (test == "denied" ? 4 : 1),test)
         await store.disconnect()
     }
     print("RECOVERY",cases.count,"interruption, identity, session, race and fresh confirmation scenarios passed")
@@ -1312,7 +1341,7 @@ private actor RecoveryWire {
                 let info = try await api.info(), initial = try await api.status()
                 store.useSimulation(api,info:info,snapshot:initial)
                 await store.discoverAdvanced()
-                precondition(store.canApply && initial["loginfo"] == "yes")
+                precondition(store.canApply && initial["loginfo"] == "ok")
                 let id = store.connected!.id, start = store.epoch
                 if admin {
                     await store.applyAdvanced(.resetBands,router:id,confirmedEpoch:start)
@@ -1333,15 +1362,14 @@ private actor RecoveryWire {
                     try await Task.sleep(for:.milliseconds(5))
                 }
                 let before = await wire.writes
-                // A rejected NR command is retried once with the other
-                // AD form before the result is reported unconfirmed.
-                precondition(before == (rejectNR ? reset + ["5G="+nr] : reset))
+                // A rejected NR command is not resent in another AD form.
+                precondition(before == reset)
                 // A later identity-verified recovery poll may legitimately
                 // restore readiness (covered in verifyRecoveryBoundary);
                 // stop polling so this checks the readback block itself.
                 if missing { store.stopPolling() }
                 if missing {
-                    // A readback without loginfo==yes publishes nothing:
+                    // A readback without loginfo==ok publishes nothing:
                     // no fields, no fresh timestamp, writes stay blocked
                     // until a later confirmed reading.
                     precondition(store.fields.isEmpty && store.lastUpdate == nil)
@@ -1355,11 +1383,76 @@ private actor RecoveryWire {
                 let b3 = BandDraft(lte:BandChoice(values:[3]))
                 await store.apply(BandRequest(router:id,draft:b3,both:false,epoch:store.epoch))
                 let after = await wire.writes
-                precondition(after == (missing ? (rejectNR ? reset + ["5G="+nr] : reset) : (rejectNR ? reset + ["5G="+nr,"4G=0x4"] : reset + ["4G=0x4"])), "Unexpected B3 authorization after auto reset")
+                precondition(after == (missing ? reset : reset + ["4G=0x4"]), "Unexpected B3 authorization after auto reset")
                 precondition(ready == !missing && changed == missing)
                 if missing { precondition(store.bandResult.contains("لم يُرسل الطلب")) }
                 await store.disconnect()
             }
         }
     }
+}
+
+// LOGIN result codes from service.js: 4 success, 2 duplicate session,
+// 3 wrong password, 5 locked. Automatic re-login must stop at each
+// block without another LOGIN POST, and the lock counters are read.
+private actor LoginWire {
+    var results:[String]
+    var logins = 0
+    var lockReads = 0
+    var lastResult = ""
+    init(_ results:[String]) { self.results = results }
+    func respond(_ req:URLRequest) throws -> (Data,URLResponse) {
+        let url = req.url!
+        let query = URLComponents(url:url,resolvingAgainstBaseURL:false)?.queryItems ?? []
+        let cmd = query.first { $0.name == "cmd" }?.value ?? ""
+        func json(_ fields:[String:String],headers:[String:String] = [:]) throws -> (Data,URLResponse) {
+            (try JSONSerialization.data(withJSONObject:fields),
+             HTTPURLResponse(url:url,statusCode:200,httpVersion:nil,headerFields:headers)!)
+        }
+        if cmd == "LD" { return try json(["LD":"TEST-CHALLENGE"]) }
+        if cmd.hasPrefix("psw_fail_num_str") {
+            lockReads += 1
+            return try json(["psw_fail_num_str":"3","login_lock_time":lastResult == "5" ? "60" : "0"])
+        }
+        if req.httpMethod == "POST" {
+            let body = String(decoding:req.httpBody ?? Data(),as:UTF8.self)
+            precondition(body.contains("goformId=LOGIN") && url.query == nil)
+            logins += 1
+            let result = results.isEmpty ? "4" : results.removeFirst()
+            lastResult = result
+            return try json(["result":result],headers:["Set-Cookie":"stok=sample; Path=/; HttpOnly"])
+        }
+        if cmd.hasPrefix("hardware_version,") { return try json(B11.info) }
+        return try json(["network_type":"LTE","wan_active_band":"B3","lte_rsrp":"-91","loginfo":"ok"])
+    }
+}
+
+@MainActor func verifyLoginResultCodes() async throws {
+    // Result 4 is success.
+    let okWire = LoginWire(["4"]), okAPI = try RouterAPI(address:"192.168.0.1")
+    await okAPI.simulate { try await okWire.respond($0) }
+    try await okAPI.login(password:"fixture")
+    precondition(await okAPI.hasSession())
+    await okAPI.disconnect()
+    for (code,name) in [("2","duplicate"),("3","wrong"),("5","locked")] {
+        let wire = LoginWire(["4",code]), api = try RouterAPI(address:"192.168.0.1")
+        await api.simulate { try await wire.respond($0) }
+        try await api.login(password:"fixture")
+        _ = try await api.info()
+        // Session drops; recovery login answers the blocking code.
+        do { try await api.recoverSession(); preconditionFailure(name) }
+        catch RouterError.duplicateSession { precondition(name == "duplicate") }
+        catch RouterError.wrongPassword { precondition(name == "wrong") }
+        catch RouterError.loginLocked { precondition(name == "locked") }
+        // A second automatic recovery must not POST LOGIN again.
+        do { try await api.recoverSession(); preconditionFailure(name + " retry") }
+        catch RouterError.duplicateSession { precondition(name == "duplicate") }
+        catch RouterError.wrongPassword { precondition(name == "wrong") }
+        catch RouterError.loginLocked { precondition(name == "locked") }
+        let logins = await wire.logins, lockReads = await wire.lockReads
+        precondition(logins == 2,"\(name) logins=\(logins)")
+        precondition(lockReads == (name == "duplicate" ? 0 : 1),"\(name) lockReads=\(lockReads)")
+        await api.disconnect()
+    }
+    print("LOGIN POST result codes 4/2/3/5 and automatic re-login blocks passed")
 }

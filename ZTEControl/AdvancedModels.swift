@@ -333,9 +333,21 @@ enum NRMaskReading {
                 self = .known(generic,.generic(sa ? .sa : .nsa))
             } else { self = generic == nil ? .unavailable : .conflict }
         } else {
+            // LTE-only attachment under an automatic configured mode:
+            // the stored NSA and SA locks legitimately differ, and the
+            // generic mask is the one the firmware applies. Their
+            // disagreement is not a conflict in that state.
+            let automatic = mode == .auto || mode == .autoAlt || mode == .networkAuto
+            if automatic, let generic {
+                self = generic.isEmpty ? .conflict : .known(generic,.generic(mode))
+                return
+            }
             let available = [generic,standalone,nonStandalone].compactMap { $0 }
             guard let value = available.first else { self = .unavailable; return }
-            guard !value.isEmpty, available.allSatisfy({ $0 == value }) else { self = .conflict; return }
+            guard !value.isEmpty, available.allSatisfy({ $0 == value }) else {
+                self = automatic ? .unavailable : .conflict
+                return
+            }
             if generic != nil { self = .known(value,.generic(mode)) }
             else if standalone != nil && nonStandalone != nil { self = .known(value,.shared) }
             else { self = .unavailable }
@@ -667,6 +679,27 @@ struct RouterCapabilities {
     var wan = false
     var dns = false
     var reboot = false
+    // A complete scan replaces what was known; an incomplete one only
+    // adds to it, so a transient read failure cannot erase commands a
+    // previous scan proved on this router.
+    func merged(with newer:RouterCapabilities) -> RouterCapabilities {
+        if newer.inspected { return newer }
+        var result = self
+        result.lteBands = lteBands || newer.lteBands
+        result.nrBands = nrBands || newer.nrBands
+        result.modeCommand = modeCommand || newer.modeCommand
+        result.modes = modes.union(newer.modes)
+        result.lteCell = lteCell || newer.lteCell
+        result.nrCell = nrCell || newer.nrCell
+        result.bridge = bridge || newer.bridge
+        result.wan = wan || newer.wan
+        result.dns = dns || newer.dns
+        result.reboot = reboot || newer.reboot
+        result.rebootInModule = rebootInModule || newer.rebootInModule
+        if newer.serviceRead == .read { result.serviceRead = .read }
+        else if serviceRead == .pending { result.serviceRead = newer.serviceRead }
+        return result
+    }
     // Scan ASCII JS delimiters in one pass, without executing code. A regexp can
     // end in an escaped slash and a delimiter (\/ / without the space). Treating
     // those two slashes as a comment discards the rest of a minified service.
@@ -1094,7 +1127,8 @@ enum DiagnosticState: String {
 
     static func from(_ error:Error) -> Self {
         switch error {
-        case RouterError.noSession, RouterError.loginRejected: return .session
+        case RouterError.noSession, RouterError.loginRejected, RouterError.duplicateSession,
+             RouterError.wrongPassword, RouterError.loginLocked: return .session
         case RouterError.staleReading, RouterError.changedNRCell: return .blocked
         case RouterError.unsupported: return .unannounced
         case RouterError.capabilityReadFailed: return .incompleteEvidence

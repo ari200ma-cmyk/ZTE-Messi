@@ -2,7 +2,7 @@ import Foundation
 import CryptoKit
 
 enum RouterError: LocalizedError {
-    case incompatibleDevice, invalidAddress, invalidResponse, noChallenge, loginRejected, noSession, rejected(String), invalidBands, unsupported, capabilityReadFailed, invalidConfiguration, staleReading, changedNRCell, tokenUnavailable
+    case incompatibleDevice, invalidAddress, invalidResponse, noChallenge, loginRejected, duplicateSession, wrongPassword, loginLocked(String), noSession, rejected(String), invalidBands, unsupported, capabilityReadFailed, invalidConfiguration, staleReading, changedNRCell, tokenUnavailable
     case activationInterrupted, dispatchedUnconfirmed
     var errorDescription: String? {
         switch self {
@@ -11,6 +11,9 @@ enum RouterError: LocalizedError {
         case .invalidResponse: return "لم يصل رد صالح من الراوتر. تأكد من اتصال Wi-Fi وإذن الشبكة المحلية."
         case .noChallenge: return "لم يرسل الراوتر رمز المصادقة LD. قد تختلف نسخة الفيرموير."
         case .loginRejected: return "رفض الراوتر تسجيل الدخول. تحقق من كلمة المرور وأغلق جلسات الإدارة الأخرى."
+        case .duplicateSession: return "توجد جلسة إدارة أخرى مفتوحة على الراوتر. أغلقها ثم اتصل يدويًا؛ لن يُعاد تسجيل الدخول تلقائيًا."
+        case .wrongPassword: return "كلمة مرور الإدارة غير صحيحة. لن يُعاد تسجيل الدخول تلقائيًا حتى لا يُقفل الدخول."
+        case .loginLocked(let detail): return "دخول الإدارة مقفل مؤقتًا بعد محاولات فاشلة. \(detail) انتظر انتهاء القفل ثم اتصل يدويًا."
         case .noSession: return "لا توجد جلسة إدارة مؤكدة. أعد الاتصال."
         case .activationInterrupted: return "قُبل حفظ الملف وانقطع الاتصال أثناء التفعيل. تحقّق من APN قبل أي محاولة أخرى."
         case .dispatchedUnconfirmed: return "أُرسل الطلب ولم يتأكد تنفيذه. تحقّق من حالة الراوتر قبل تكراره؛ لم يُعاد إرساله تلقائيًا."
@@ -115,24 +118,13 @@ struct RouterProtocol {
     static func loginHash(password: String, challenge: String) -> String {
         sha256(sha256(password) + challenge)
     }
-    // Firmware families sign goform writes differently: builds whose web
-    // UI sets WEB_ATTR_IF_SUPPORT_SHA256 to 2 (the same flag that makes
-    // login use SHA256, which this app already relies on) expect
-    // AD = SHA256(SHA256(wa_inner_version + cr_version) + RD) in uppercase
-    // hex, while older builds expect the MD5 form. Sending only MD5 to a
-    // SHA256 build makes the router reject the write and drop the
-    // session, so both forms are tried with a fresh RD each time.
-    enum TokenAlgorithm: Sendable { case sha256, md5 }
-    static func actionToken(inner: String, firmware: String, rd: String, algorithm: TokenAlgorithm = .sha256) -> String {
-        switch algorithm {
-        case .md5: return md5(md5(inner + firmware) + rd)
-        case .sha256: return sha256(sha256(inner + firmware) + rd)
-        }
-    }
-    static func tokenAlgorithm(config: String) -> TokenAlgorithm? {
-        guard let range = config.range(of: #"WEB_ATTR_IF_SUPPORT_SHA256["']?\s*[:=]\s*["']?([0-9])"#,
-                                       options: .regularExpression) else { return nil }
-        return config[range].last == "2" ? .sha256 : .md5
+    // This model's own service.js (B15) always signs goform writes with
+    // AD = MD5(MD5(wa_inner_version + cr_version) + RD), lowercase hex.
+    // WEB_ATTR_IF_SUPPORT_SHA256 governs the login password hash only;
+    // inferring a SHA256 AD from it made the router reject writes and
+    // drop the session, so MD5 is the first and only AD form here.
+    static func actionToken(inner: String, firmware: String, rd: String) -> String {
+        md5(md5(inner + firmware) + rd)
     }
     static func localURL(address: String) throws -> URL {
         let raw = address.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -352,8 +344,10 @@ actor RouterAPI {
     private var authorizationRevision = 0
     private static let radioKeys = ["network_type","net_select","net_select_mode","current_network_mode",
                                     "lte_band_lock","nr5g_band_mask","nr5g_nsa_band_lock","nr5g_sa_band_lock"]
-    func authorize(reading:Date?,context:Fields,using check:@escaping @Sendable () async -> Bool) {
-        authorizationRevision += 1
+    func authorize(reading:Date?,context:Fields,preserveRevision:Bool = false,using check:@escaping @Sendable () async -> Bool) {
+        // A fresh window for the second generation of a combined write
+        // keeps the revision, so the LTE acceptance receipt stays valid.
+        if !preserveRevision { authorizationRevision += 1 }
         authorizedAt = reading
         authorizedRadio = context.filter { Self.radioKeys.contains($0.key) }
         authorization = check
@@ -366,7 +360,13 @@ actor RouterAPI {
     // disconnect, never persisted or logged.
     private var credential: String?
     private var lastIdentity = Fields()
-    private var preferredAlgorithm: TokenAlgorithm?
+    // Consecutive polling replies whose loginfo is not "ok". The web UI
+    // tolerates two and ends the session on the third; mirror that.
+    private var loginfoStrikes = 0
+    // Automatic re-login must never fight a duplicate session, a wrong
+    // password, or a login lock: each extra attempt can extend the lock.
+    private enum LoginBlock { case duplicate, wrongPassword, locked(until:Date?,detail:String) }
+    private var loginBlock: LoginBlock?
     private static let identityFields = "hardware_version,web_version,wa_inner_version,cr_version,software_version,model_name,product_name"
     private var identity = Fields()
     private var targetVerified:Bool { !identity.isEmpty }
@@ -428,12 +428,13 @@ actor RouterAPI {
     private var simulation: Simulation?
     func simulate(using handler: @escaping Simulation) { simulation = handler }
     #endif
-    // loginfo is deliberately not requested: on this firmware family a
-    // large field combination can answer loginfo=no and end a healthy
-    // session during ordinary polling. Session proof is the stok cookie
-    // plus identity comparison; an explicit denial in any reply that
-    // does carry loginfo still invalidates the session.
-    static let statusFields = "lte_pci,wan_ipaddr,pm_sensor_mdm,pm_modem_5g,nr5g_pci,nr5g_action_channel,nr5g_action_band,Z5g_SINR,Z5g_rsrp,Z5g_rsrq,Z5g_RSRQ,Z5g_rssi,Z5g_RSSI,nr5g_action_bandwidth,wan_active_band,wan_active_channel,wan_lte_ca,lte_multi_ca_scell_info,network_type,lte_rsrq,lte_rssi,lte_rsrp,lte_snr,lte_ca_pcell_band,lte_ca_pcell_bandwidth,lte_ca_scell_band,lte_ca_scell_bandwidth,lte_ca_pcell_arfcn,lte_ca_scell_arfcn,ppp_status,net_select,net_select_mode,current_network_mode,lte_band_lock,nr5g_band_mask,lte_ca_scell_present,lte_ca_scell_ca_activated,cell_id,nr5g_cell_id,Z5g_CELL_ID,ngbr_cell_info,lte_pci_lock,lte_earfcn_lock,nr5g_cell_lock,nr5g_nsa_band_lock,nr5g_sa_band_lock,lte_multi_ca_scell_sig_info,realtime_rx_thrpt,realtime_tx_thrpt,realtime_rx_bytes,realtime_tx_bytes,realtime_time,monthly_rx_bytes,monthly_tx_bytes,dns_mode,prefer_dns_manual,standby_dns_manual,ipv6_dns_mode,ipv6_prefer_dns_manual,ipv6_standby_dns_manual,network_provider_fullname,opms_wan_mode,ip_passthrough_enabled,nr5g_bandwidth"
+    // loginfo is requested in polling only: on this firmware its value
+    // is "ok" while the management session is alive (not yes/no). A
+    // polling reply that reports anything else counts as one strike;
+    // three consecutive strikes end the session, mirroring the web
+    // UI's counter. An explicit denial in a reply that was not asked
+    // for loginfo still invalidates immediately.
+    static let statusFields = "lte_pci,wan_ipaddr,pm_sensor_mdm,pm_modem_5g,nr5g_pci,nr5g_action_channel,nr5g_action_band,Z5g_SINR,Z5g_rsrp,Z5g_rsrq,Z5g_RSRQ,Z5g_rssi,Z5g_RSSI,nr5g_action_bandwidth,wan_active_band,wan_active_channel,wan_lte_ca,lte_multi_ca_scell_info,network_type,lte_rsrq,lte_rssi,lte_rsrp,lte_snr,lte_ca_pcell_band,lte_ca_pcell_bandwidth,lte_ca_scell_band,lte_ca_scell_bandwidth,lte_ca_pcell_arfcn,lte_ca_scell_arfcn,ppp_status,net_select,net_select_mode,current_network_mode,lte_band_lock,nr5g_band_mask,lte_ca_scell_present,lte_ca_scell_ca_activated,cell_id,nr5g_cell_id,Z5g_CELL_ID,ngbr_cell_info,lte_pci_lock,lte_earfcn_lock,nr5g_cell_lock,nr5g_nsa_band_lock,nr5g_sa_band_lock,lte_multi_ca_scell_sig_info,realtime_rx_thrpt,realtime_tx_thrpt,realtime_rx_bytes,realtime_tx_bytes,realtime_time,monthly_rx_bytes,monthly_tx_bytes,dns_mode,prefer_dns_manual,standby_dns_manual,ipv6_dns_mode,ipv6_prefer_dns_manual,ipv6_standby_dns_manual,network_provider_fullname,opms_wan_mode,ip_passthrough_enabled,nr5g_bandwidth,loginfo"
     init(address: String) throws {
         base = try RouterProtocol.localURL(address: address)
         let config = URLSessionConfiguration.ephemeral
@@ -464,11 +465,20 @@ actor RouterAPI {
         // (30s), closure-checked against the confirmed reading, and the
         // revision bump invalidates anything staged before the drop.
         authorizationRevision += 1
+        loginfoStrikes = 0
     }
     // Both goform and JS resources can return an HTTP 200 logout envelope.
     // MIME is not reliable on embedded web servers.
-    private func checkSession(_ http:HTTPURLResponse, object:[String:Any]?) throws {
-        let denied = (object?["loginfo"] as? String)?.trimmingCharacters(in:.whitespacesAndNewlines).lowercased() == "no"
+    private func checkSession(_ http:HTTPURLResponse, object:[String:Any]?, tolerateLoginfo:Bool = false) throws {
+        let loginfo = (object?["loginfo"] as? String)?.trimmingCharacters(in:.whitespacesAndNewlines).lowercased()
+        if let loginfo, ["ok","yes"].contains(loginfo) { loginfoStrikes = 0 }
+        var denied = loginfo != nil && !["ok","yes"].contains(loginfo!)
+        if denied && tolerateLoginfo && authenticated && http.statusCode == 200 {
+            // Polling asked for loginfo: tolerate two contrary readings,
+            // end the session on the third consecutive one.
+            loginfoStrikes += 1
+            if loginfoStrikes < 3 { denied = false }
+        }
         guard authenticated && ([401,403].contains(http.statusCode) || denied) else { return }
         // A write the router accepted (result success) landed even if the
         // same reply says the session is now gone; report the success and
@@ -481,42 +491,47 @@ actor RouterAPI {
     func disconnect() {
         credential = nil
         lastIdentity = [:]
-        preferredAlgorithm = nil
+        loginBlock = nil
         invalidateSession()
         session.invalidateAndCancel()
     }
-    private func request(write:Bool, values:Fields, loginViaGET:Bool = false, onDispatch:(() -> Void)? = nil) async throws -> Fields {
+    private func request(write:Bool, values:Fields, isLogin:Bool = false, onDispatch:(() -> Void)? = nil) async throws -> Fields {
         try Task.checkCancellation()
         let original = generation
         let revision = authorizationRevision
-        if write, let authorization {
+        if write && !isLogin, let authorization {
             let allowed = await authorization()
             guard generation == original else { throw RouterError.noSession }
             guard allowed, revision == authorizationRevision else {
-                if loginViaGET { throw CancellationError() }
                 throw RouterError.staleReading
             }
         }
         guard generation == original else { throw RouterError.noSession }
-        if write && !loginViaGET && (!authenticated || !targetVerified || stok.isEmpty) { throw RouterError.noSession }
+        if write && !isLogin && (!authenticated || !targetVerified || stok.isEmpty) { throw RouterError.noSession }
         try Task.checkCancellation()
         let endpoint = write ? "goform/goform_set_cmd_process" : "goform/goform_get_cmd_process"
         let url = base.appendingPathComponent(endpoint)
         var components = URLComponents(url: url, resolvingAgainstBaseURL: false)!
-        if !write || loginViaGET { components.percentEncodedQuery = RouterProtocol.form(values) }
+        if !write {
+            // The web UI cache-busts every goform GET with _=<ms>; a
+            // cached RD or status reply must never be replayed.
+            var query = values
+            query["_"] = String(Int(Date().timeIntervalSince1970 * 1000))
+            components.percentEncodedQuery = RouterProtocol.form(query)
+        }
         var req = URLRequest(url: components.url!)
-        req.httpMethod = write && !loginViaGET ? "POST" : "GET"
+        req.httpMethod = write ? "POST" : "GET"
         req.setValue(base.absoluteString + "/", forHTTPHeaderField: "Referer")
         req.setValue("XMLHttpRequest", forHTTPHeaderField: "X-Requested-With")
         req.setValue("application/json, */*", forHTTPHeaderField: "Accept")
         req.setValue("stok=" + stok, forHTTPHeaderField: "Cookie")
-        if write && !loginViaGET {
+        if write {
             req.setValue(base.absoluteString, forHTTPHeaderField: "Origin")
             req.setValue("application/x-www-form-urlencoded; charset=UTF-8", forHTTPHeaderField: "Content-Type")
             req.httpBody = Data(RouterProtocol.form(values).utf8)
         }
         req.httpShouldHandleCookies = false
-        if write && !loginViaGET { try requireFreshAuthorization() }
+        if write && !isLogin { try requireFreshAuthorization() }
         let data: Data
         let response: URLResponse
         #if os(macOS)
@@ -531,7 +546,7 @@ actor RouterAPI {
         guard generation == original else { throw RouterError.noSession }
         guard let http = response as? HTTPURLResponse else { throw RouterError.invalidResponse }
         let object = (try? JSONSerialization.jsonObject(with:data)) as? [String:Any]
-        try checkSession(http,object:object)
+        try checkSession(http,object:object,tolerateLoginfo:(values["cmd"] ?? "").components(separatedBy:",").contains("loginfo"))
         guard http.statusCode == 200, let object else { throw RouterError.invalidResponse }
         let headers = http.allHeaderFields.reduce(into: [String:String]()) { result, pair in
             result[String(describing: pair.key)] = String(describing: pair.value)
@@ -546,24 +561,84 @@ actor RouterAPI {
             else if let n = pair.value as? NSNumber { acc[pair.key] = n.stringValue }
         }
     }
-    private func read(_ cmd: String) async throws -> Fields {
-        try await request(write: false, values: ["isTest":"false","cmd":cmd,"multi_data":"1"])
+    private func read(_ cmd: String, multiData:Bool = true) async throws -> Fields {
+        var values = ["isTest":"false","cmd":cmd]
+        if multiData { values["multi_data"] = "1" }
+        return try await request(write: false, values: values)
     }
-    func login(password: String) async throws {
+    func login(password: String, automatic:Bool = false) async throws {
         // Login itself is not a confirmed write; the write-authorization
         // closure (which requires an in-flight confirmed command) must not
         // veto re-login during polling recovery.
+        if automatic, let loginBlock {
+            switch loginBlock {
+            case .duplicate: throw RouterError.duplicateSession
+            case .wrongPassword: throw RouterError.wrongPassword
+            case .locked(let until,let detail):
+                if let until, Date() < until { throw RouterError.loginLocked(detail) }
+                self.loginBlock = nil
+            }
+        }
+        if !automatic { loginBlock = nil }
         let savedAuthorization = authorization
         authorization = nil
         defer { authorization = savedAuthorization }
         invalidateSession()
-        let challenge = try await request(write: false, values: ["isTest":"false","cmd":"LD"])
+        let challenge = try await read("LD",multiData:false)
         guard let ld = challenge["LD"], !ld.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else { throw RouterError.noChallenge }
         stok = ""
-        let response = try await request(write: true, values: ["isTest":"false","goformId":"LOGIN","password":RouterProtocol.loginHash(password: password, challenge: ld)], loginViaGET: true)
-        guard response["result"] == "0" || response["result"] == "success", !stok.isEmpty else { throw RouterError.loginRejected }
-        authenticated = true
-        credential = password
+        // service.js posts LOGIN to goform_set_cmd_process; a GET login
+        // is not the form this firmware answers reliably.
+        let response = try await request(write: true, values: ["isTest":"false","goformId":"LOGIN","password":RouterProtocol.loginHash(password: password, challenge: ld)], isLogin: true)
+        switch response["result"] {
+        case "0","4","success":
+            guard !stok.isEmpty else { throw RouterError.loginRejected }
+            authenticated = true
+            credential = password
+            loginBlock = nil
+            loginfoStrikes = 0
+        case "2":
+            // Another management session is open. Never retry
+            // automatically: that would fight the other session.
+            loginBlock = .duplicate
+            throw RouterError.duplicateSession
+        case "3":
+            let lock = await loginLockState()
+            if let lock { loginBlock = lock; throw RouterError.loginLocked(lockDetail(lock)) }
+            loginBlock = .wrongPassword
+            throw RouterError.wrongPassword
+        case "5":
+            let lock = await loginLockState()
+            let block = lock ?? LoginBlock.locked(until:nil,detail:"")
+            loginBlock = block
+            throw RouterError.loginLocked(lockDetail(block))
+        default:
+            if let lock = await loginLockState() {
+                loginBlock = lock
+                throw RouterError.loginLocked(lockDetail(lock))
+            }
+            throw RouterError.loginRejected
+        }
+    }
+    private func lockDetail(_ block:LoginBlock) -> String {
+        if case .locked(_,let detail) = block { return detail }
+        return ""
+    }
+    // After a failed login, read the firmware's own counters. A positive
+    // login_lock_time means further attempts are locked out; automatic
+    // re-login then stops until the lock expires.
+    private func loginLockState() async -> LoginBlock? {
+        guard let fields = try? await read("psw_fail_num_str,login_lock_time") else { return nil }
+        let failures = Int(fields["psw_fail_num_str"]?.trimmingCharacters(in:.whitespacesAndNewlines) ?? "")
+        let lock = Int(fields["login_lock_time"]?.trimmingCharacters(in:.whitespacesAndNewlines) ?? "") ?? 0
+        guard lock > 0 else { return nil }
+        var detail = ""
+        if let failures, failures > 0 { detail += "محاولات فاشلة: \(failures). " }
+        if lock <= 86400 {
+            detail += "المتبقي نحو \(lock) ثانية."
+            return .locked(until:Date().addingTimeInterval(TimeInterval(lock)),detail:detail)
+        }
+        return .locked(until:Date(timeIntervalSince1970:TimeInterval(lock)),detail:detail)
     }
     // Re-establish a session the router dropped (single-session firmware
     // ends it on a rejected write, a timeout, or another login) and prove
@@ -578,7 +653,7 @@ actor RouterAPI {
         let savedRadio = authorizedRadio
         let savedCapabilities = advancedCapabilities
         let savedRevision = authorizationRevision
-        try await login(password: credential)
+        try await login(password: credential, automatic: true)
         authorizationRevision = savedRevision
         authorization = savedAuthorization
         authorizedAt = savedAt
@@ -611,9 +686,8 @@ actor RouterAPI {
         guard authenticated else { throw RouterError.noSession }
         guard targetVerified else { throw RouterError.incompatibleDevice }
         let allowed = Set(RouterAdministration.keys)
-        // Do not request loginfo here: some firmware answers it with "no"
-        // in field combinations it does not recognise, which would end a
-        // healthy session. The stok cookie plus identity prove the session.
+        // loginfo is requested in polling only, where contrary readings
+        // are tolerated up to the web UI's three-strike counter.
         let values = try await read(RouterAdministration.keys.joined(separator:","))
         return values.filter { allowed.contains($0.key) }
     }
@@ -673,15 +747,22 @@ actor RouterAPI {
         }
         // A missing optional key does not erase the authorized reading. An
         // explicitly changed field cannot be supplied from that older reading.
-        // Band writes compare only the masks they depend on: network_type and
-        // the configured-mode fields legitimately flip between reads on real
-        // firmware and must not veto a confirmed band choice. Other commands
-        // keep the strict whole-snapshot comparison.
+        // Each command compares only the fields it depends on:
+        // network_type and the configured-mode fields legitimately flip
+        // between reads on real firmware, and comparing the whole radio
+        // snapshot vetoed unrelated commands (cell lock, WAN, DNS,
+        // reboot) on changes they do not depend on. Identity, session
+        // and fresh authorization are still enforced for every write.
         let relevant: [String]
         switch command {
         case "BAND_SELECT": relevant = ["lte_band_lock"]
         case "WAN_PERFORM_NR5G_BAND_LOCK":
             relevant = ["lte_band_lock","nr5g_band_mask","nr5g_nsa_band_lock","nr5g_sa_band_lock"]
+        case "SET_BEARER_PREFERENCE":
+            relevant = ["net_select","net_select_mode","current_network_mode"]
+        case "LTE_LOCK_CELL_SET","NR5G_LOCK_CELL_SET","CONNECT_NETWORK",
+             "OPERATION_MODE","APN_PROC_EX","REBOOT_DEVICE":
+            relevant = []
         default: relevant = Self.radioKeys
         }
         var radio = authorizedRadio
@@ -721,7 +802,7 @@ actor RouterAPI {
         default: return false
         }
     }
-    private func attemptAction(_ args:Fields,algorithm:RouterProtocol.TokenAlgorithm,after accepted:LTEAcceptance?,observedNR:NRLockTarget?,checkTarget:Bool,onDispatch:(() -> Void)?) async throws -> Fields {
+    private func attemptAction(_ args:Fields,after accepted:LTEAcceptance?,observedNR:NRLockTarget?,checkTarget:Bool,onDispatch:(() -> Void)?) async throws -> Fields {
         guard authenticated else { throw RouterError.noSession }
         guard targetVerified else { throw RouterError.incompatibleDevice }
         try requireFreshAuthorization()
@@ -730,10 +811,8 @@ actor RouterAPI {
         if observedNR != nil {
             requested += ["nr5g_pci","nr5g_action_channel","nr5g_action_band","nr5g_cell_id","Z5g_CELL_ID","Z5g_rsrp"]
         }
-        // Identity and radio state in one read, without loginfo: some
-        // firmware answers loginfo with "no" in field combinations it does
-        // not recognise, ending a healthy session before the write. The
-        // stok cookie plus this identity comparison prove the session.
+        // Identity and radio state in one read. loginfo stays in the
+        // polling read, where its three-strike counter applies.
         var keys = try await read(Self.identityFields + "," + requested.joined(separator:","))
         var current = Self.identityValues(keys)
         if Self.identityVerdict(expected:expected,observed:current) == .incomplete {
@@ -759,32 +838,38 @@ actor RouterAPI {
         // confirmed mask already landed; resending is then unnecessary.
         if checkTarget, targetReached(keys,args:args) { return ["result":"success"] }
         try validateRadio(keys,command:args["goformId"] ?? "",after:accepted)
-        // Token fields exactly as the firmware web UI requests them.
+        // Token fields as service.js requests them: inner/cr first,
+        // then a separate cmd=RD read (no multi_data) immediately
+        // before the POST. Values are used raw, never trimmed: the
+        // firmware hashes the exact strings it reported.
         // cr_version is legitimately empty on some builds and must not
         // block the write; only the inner version and RD are required.
-        let token = try await read("wa_inner_version,cr_version,RD")
+        let token = try await read("wa_inner_version,cr_version")
         keys.merge(token) { _,new in new }
         try validateRadio(keys,command:args["goformId"] ?? "",after:accepted)
         let inner = [token["wa_inner_version"],expected["wa_inner_version"]]
-            .compactMap { $0?.trimmingCharacters(in:.whitespacesAndNewlines) }
-            .first { !$0.isEmpty }
-        if let expectedInner = expected["wa_inner_version"], let inner, inner != expectedInner {
+            .compactMap { $0 }
+            .first { !$0.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty }
+        if let expectedInner = expected["wa_inner_version"], let inner,
+           inner.trimmingCharacters(in:.whitespacesAndNewlines) != expectedInner {
             invalidateSession()
             throw RouterError.incompatibleDevice
         }
-        var rd = token["RD"]?.trimmingCharacters(in:.whitespacesAndNewlines) ?? ""
-        if rd.isEmpty {
-            rd = (try await read("RD"))["RD"]?.trimmingCharacters(in:.whitespacesAndNewlines) ?? ""
-        }
-        guard let inner, !rd.isEmpty else { throw RouterError.tokenUnavailable }
+        guard let inner else { throw RouterError.tokenUnavailable }
         try Task.checkCancellation()
         guard generation == original, authenticated, !stok.isEmpty, Self.identityVerdict(expected:expected,observed:identity) == .match else { throw RouterError.noSession }
         guard revision == authorizationRevision else { throw CancellationError() }
         try requireFreshAuthorization()
         if let observedNR, NRLockTarget(keys) != observedNR { throw RouterError.changedNRCell }
+        let rd = (try await read("RD",multiData:false))["RD"] ?? ""
+        guard !rd.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else { throw RouterError.tokenUnavailable }
+        try Task.checkCancellation()
+        guard generation == original, authenticated, !stok.isEmpty else { throw RouterError.noSession }
+        guard revision == authorizationRevision else { throw CancellationError() }
+        try requireFreshAuthorization()
         var body = args
         body["isTest"] = "false"
-        body["AD"] = RouterProtocol.actionToken(inner: inner, firmware: token["cr_version"] ?? "", rd: rd, algorithm: algorithm)
+        body["AD"] = RouterProtocol.actionToken(inner: inner, firmware: token["cr_version"] ?? "", rd: rd)
         return try await request(write:true,values:body,onDispatch:onDispatch)
     }
     private func sendAction(_ args:Fields,after accepted:LTEAcceptance? = nil,observedNR:NRLockTarget? = nil,onDispatch:(() -> Void)? = nil) async throws -> Fields {
@@ -795,31 +880,20 @@ actor RouterAPI {
         actionInProgress = true
         defer { actionInProgress = false }
         let command = args["goformId"] ?? ""
-        // Idempotent setting commands may be retried once with the other
-        // AD form and once after re-login; reboot and APN activation may not.
+        // Idempotent setting commands may be retried once after
+        // re-login; reboot and APN activation may not. A rejected
+        // reply is not resent: AD has one form (MD5) on this model.
         let idempotent = ["BAND_SELECT","WAN_PERFORM_NR5G_BAND_LOCK","SET_BEARER_PREFERENCE",
                           "LTE_LOCK_CELL_SET","NR5G_LOCK_CELL_SET","CONNECT_NETWORK","OPERATION_MODE"].contains(command)
-        // Login already proved SHA256 on this firmware family; an MD5
-        // first write can kill the session, so SHA256 leads unless a
-        // previous reply or the firmware config proved otherwise.
-        let first = preferredAlgorithm ?? .sha256
-        var algorithms:[RouterProtocol.TokenAlgorithm] = idempotent ? [first,first == .md5 ? .sha256 : .md5] : [first]
         var recovered = false
-        var index = 0
-        while index < algorithms.count {
+        while true {
             var dispatched = false
             do {
-                let reply = try await attemptAction(args,algorithm:algorithms[index],after:accepted,
-                                                    observedNR:observedNR,checkTarget:index > 0 || recovered) {
+                return try await attemptAction(args,after:accepted,
+                                               observedNR:observedNR,checkTarget:recovered) {
                     dispatched = true
                     onDispatch?()
                 }
-                if reply["result"] == "success" {
-                    preferredAlgorithm = algorithms[index]
-                    return reply
-                }
-                if index == algorithms.count - 1 { return reply }
-                index += 1
             } catch RouterError.noSession where dispatched && !idempotent {
                 // The request already reached the router; resending a
                 // reboot or APN command after re-login could apply it
@@ -831,10 +905,10 @@ actor RouterAPI {
                 // timeout, or another login). Re-login once, prove the
                 // same identity, and retry the confirmed command; the
                 // retry first checks whether the mask already landed.
+                // A duplicate/locked/wrong-password login throws its own
+                // error here and is never retried automatically.
                 recovered = true
                 try await recoverSession()
-                if dispatched { index += 1 }
-                if index >= algorithms.count { algorithms.append(algorithms[algorithms.count - 1]) }
             }
         }
         throw RouterError.noSession
@@ -922,7 +996,7 @@ actor RouterAPI {
         try await ensureSession()
         guard targetVerified else { throw RouterError.incompatibleDevice }
         let original = generation
-        advancedCapabilities = RouterCapabilities()
+        let previousCapabilities = advancedCapabilities
         var complete = true
         var serviceFailure:ServiceRead?
         func load(_ name:String) async throws -> String? {
@@ -946,9 +1020,6 @@ actor RouterAPI {
         case .path(let path):
             if let local = try await load(path) { localConfig = local }
             else { config = ""; complete = false }
-        }
-        if let algorithm = RouterProtocol.tokenAlgorithm(config:config + (localConfig ?? "")) {
-            preferredAlgorithm = algorithm
         }
         let primary = RouterCapabilities.from(service:service ?? "",config:config,localConfig:localConfig)
         var modules = [String]()
@@ -974,6 +1045,10 @@ actor RouterAPI {
         result.inspected = result.inspected && complete && service != nil
         result.rebootInModule = result.reboot && !primary.reboot
         if let serviceFailure { result.serviceRead = serviceFailure }
+        // An incomplete scan must not erase capabilities a previous
+        // complete scan proved on this same router; a complete scan
+        // replaces them outright.
+        result = previousCapabilities.merged(with:result)
         advancedCapabilities = result
         return result
     }
@@ -997,6 +1072,9 @@ actor RouterAPI {
         guard reply["result"] == "success" else { throw RouterError.rejected("رفض أو رد غير معروف") }
     }
     func setDNS(_ dns: DNSChoice, shouldContinue: @Sendable () async -> Bool) async throws {
+        // The APN profile read comes before any write, so recover a
+        // dropped session first like every other command path does.
+        try await ensureSession()
         guard advancedCapabilities.dns, authenticated, targetVerified else { throw RouterError.unsupported }
         let profile = try await read(APNChange.fields)
         guard let change = APNChange(fields:profile,dns:dns) else { throw RouterError.invalidConfiguration }

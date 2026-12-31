@@ -314,10 +314,13 @@ private actor AdvancedFixture {
             return (Data("AUTO_MODES: [{value:'Only_LTE'},{value:'WL_AND_5G'}], bridge:'LTE_BRIDGE'".utf8),HTTPURLResponse(url:url,statusCode:200,httpVersion:nil,headerFields:nil)!)
         }
         if cmd == "LD" { result = ["LD":"TEST-CHALLENGE"] }
-        else if query.contains(where:{$0.name == "goformId" && $0.value == "LOGIN"}) {
-            result = ["result":"0"]; headers["Set-Cookie"] = "stok=sample; Path=/; HttpOnly"
+        else if req.httpMethod == "POST" && String(decoding:req.httpBody ?? Data(),as:UTF8.self).contains("goformId=LOGIN") {
+            result = ["result":"4"]; headers["Set-Cookie"] = "stok=sample; Path=/; HttpOnly"
+        } else if cmd == "RD" {
+            precondition(!query.contains(where:{$0.name == "multi_data"}) && query.contains(where:{$0.name == "_"}))
+            result = ["RD":"C"]
         } else if cmd.hasPrefix("hardware_version,") { result = B11.info }
-        else if cmd.hasPrefix("wa_inner_version,") { tokens += 1; result = ["wa_inner_version":B11.info["wa_inner_version"]!,"cr_version":"B","RD":"C"] }
+        else if cmd.hasPrefix("wa_inner_version,") { tokens += 1; result = ["wa_inner_version":B11.info["wa_inner_version"]!,"cr_version":"B"] }
         else if cmd.hasPrefix("Current_index,") {
             result = incompleteAPN ? ["wan_apn":"internet"] : ["apn_mode":"manual","Current_index":"3","m_profile_name":"Operator","wan_apn":"internet","pdp_type":"IP","pdp_type_roaming":"IP","ppp_auth_mode":"none","ppp_username":"","ppp_passwd":""]
         } else if req.httpMethod == "POST" {
@@ -325,12 +328,12 @@ private actor AdvancedFixture {
             var c = URLComponents()
             c.percentEncodedQuery = String(decoding:req.httpBody ?? Data(),as:UTF8.self)
             let body = Dictionary(uniqueKeysWithValues:(c.queryItems ?? []).map{($0.name,$0.value ?? "")})
-            precondition(body["AD"] == RouterProtocol.actionToken(inner:B11.info["wa_inner_version"]!,firmware:"B",rd:"C",algorithm:.sha256))
+            precondition(body["AD"] == RouterProtocol.actionToken(inner:B11.info["wa_inner_version"]!,firmware:"B",rd:"C"))
             posts.append(body)
             if failActivate && body["apn_action"] == "set_default" { throw URLError(.timedOut) }
             result = ["result":failSave && body["apn_action"] == "save" ? "failure" : "success"]
         } else if cmd.hasPrefix("lte_pci,") {
-            result = ["network_type":"LTE","wan_active_band":"B3","loginfo":"yes","lte_rsrp":"-91"]
+            result = ["network_type":"LTE","wan_active_band":"B3","loginfo":"ok","lte_rsrp":"-91"]
         }
         return (try JSONSerialization.data(withJSONObject:result), HTTPURLResponse(url:url,statusCode:200,httpVersion:nil,headerFields:headers)!)
     }
@@ -464,8 +467,11 @@ private actor AdvancedFixture {
             precondition(store.advancedResult.contains("ولم يتأكد تفعيله"))
         } else { precondition(sent.isEmpty,"unsafe profile: \(example)") }
         if example.hasPrefix("expired") {
-            do { _ = try await api.status(); preconditionFailure("session reused after denial") }
-            catch RouterError.noSession {}
+            // The denial ended that session; recovery re-logged in and
+            // re-proved identity, so a fresh status read works and no
+            // staged command was replayed (posts checked above).
+            _ = try await api.status()
+            precondition(await api.hasSession())
         }
         precondition(!store.advancedResult.contains("sample-value"))
         await store.disconnect()
@@ -648,10 +654,15 @@ private actor ReviewWire {
         }
         await confirm()
         if epochs.contains(name) {
-            if store.canApply || store.canRestart || store.epoch == epoch || store.connected != nil ||
-                store.lastUpdate != nil || !store.fields.isEmpty || store.capabilities.reboot { failures.append(name+"-session") }
+            // Session expiry now recovers by re-login instead of
+            // disconnecting: the staged confirmation is invalid, fields
+            // are cleared and writes stay blocked until re-proof, but
+            // the connection and known capabilities survive.
+            if store.canApply || store.canRestart || store.epoch == epoch || store.connected == nil ||
+                store.lastUpdate != nil || !store.fields.isEmpty { failures.append(name+"-session") }
             await confirm()
-            do { _ = try await api.status(); failures.append(name+"-reuse") } catch RouterError.noSession {}
+            let epochPosts = await wire.backend.posts.count
+            if epochPosts != 0 { failures.append(name+"-reuse") }
         }
         let posts = await wire.backend.posts, paths = await wire.paths
         if paths.contains("/js/config/old/config.js") ||
@@ -805,16 +816,16 @@ private actor ReviewWire {
                 (try JSONEncoder().encode(fields),HTTPURLResponse(url:url,statusCode:code,httpVersion:nil,headerFields:nil)!)
             }
             if cmd.hasPrefix("hardware_version,") { return try expired ? reply(["loginfo":" NO "],name == "denied" ? 403 : 200) : reply(B11.info) }
-            if name == "NRlate" && url.path == "/js/service.js" { try await Task.sleep(for:.milliseconds(700)) }
+            if name == "NRlate" && url.path == "/js/service.js" { try await Task.sleep(for:.milliseconds(1600)) }
             if cmd.hasPrefix("wa_inner_version,") {
                 let written = await wire.backend.posts.count
                 _ = try await wire.respond(req)
-                var keys = ["wa_inner_version":B11.info["wa_inner_version"]!,"cr_version":"B","RD":"C"]
+                var keys = ["wa_inner_version":B11.info["wa_inner_version"]!,"cr_version":"B"]
                 if name == "first" || name == "restartModel" || (name == "second" && written == 1) {
                     keys["wa_inner_version"] = "BD_UKH3GMC888V1.0.0B15"
                 }
                 if name == "restartVersion" { keys["wa_inner_version"] = "BD_UKH3GMC801AV1.0.0B16" }
-                if name == "secondLateWithinWindow" && written == 1 { try await Task.sleep(for:.milliseconds(700)) }
+                if name == "secondLateWithinWindow" && written == 1 { try await Task.sleep(for:.milliseconds(1600)) }
                 if name == "NRmask" { keys["nr5g_nsa_band_lock"] = "41" }
                 if name == "LTEmask" { keys["lte_band_lock"] = "0x5" }
                 if name == "NRstale" { keys["net_select"] = "Only_LTE"; keys["network_type"] = "ENDC" }
@@ -835,10 +846,10 @@ private actor ReviewWire {
             let id = store.connected!.id, epoch = store.epoch
             if let command {
                 await store.discoverAdvanced()
-                if name == "secondLateWithinWindow" { store.lastUpdate = Date().addingTimeInterval(-9.5) }
+                if name == "secondLateWithinWindow" { store.lastUpdate = Date().addingTimeInterval(-9.0) }
                 await store.applyAdvanced(command,router:id,confirmedEpoch:epoch)
             } else {
-                if name == "NRlate" { store.lastUpdate = Date().addingTimeInterval(-9.5) }
+                if name == "NRlate" { store.lastUpdate = Date().addingTimeInterval(-9.0) }
                 let draft = BandDraft(isNR:name.hasPrefix("NR"),lte:BandChoice(values:[3]),nr:BandChoice(values:[78]))
                 await store.apply(BandRequest(router:id,draft:draft,both:false,epoch:epoch))
             }
@@ -850,7 +861,7 @@ private actor ReviewWire {
         let posts = await wire.backend.posts, paths = await wire.paths
         precondition(!paths.contains("/js/config/old/config.js") && posts.count == expected,name)
         if name == "second" { precondition(posts.first?["apn_action"] == "save") }
-        // The 700ms token delay after a 9.5s-old reading stays inside
+        // The 1.6s token delay after a 9s-old reading stays inside
         // the 30s authorization window, so save and activate both post.
         if name == "secondLateWithinWindow" { precondition(posts.compactMap { $0["apn_action"] } == ["save","set_default"]) }
         await store.disconnect()
@@ -1025,8 +1036,11 @@ func verifyNeighborHistoryQuality() {
         // trust and bumps the epoch; the following identity-verified
         // recovery poll (no explicit denial) restores readiness, but
         // the original confirmation below must still not write.
+        // adminExpired recovers by re-login (connected, read-only until
+        // re-proof); replaced identity and Wi-Fi loss still disconnect.
         let passed = posts == (isDNS ? 2 : 0) && store.canApply == unknown && store.epoch != original &&
             store.administration == nil && (unknown ? store.connected != nil && store.lastUpdate != nil :
+                test == "adminExpired" ? store.connected != nil && store.fields.isEmpty :
                 store.connected == nil && store.fields.isEmpty)
         print("ADMIN",test,"POST",posts,"ready",store.canApply,"sameEpoch",store.epoch == original,"band",store.fields["wan_active_band"] ?? "-","pass",passed)
         precondition(passed,test)
@@ -1048,12 +1062,11 @@ private actor DispatchWire {
     var logins = 0
     init(denyOnPost:Int) { self.denyOnPost = denyOnPost }
     func respond(_ req:URLRequest) async throws -> (Data,URLResponse) {
-        let query = URLComponents(url:req.url!,resolvingAgainstBaseURL:false)?.queryItems ?? []
-        if query.contains(where:{ $0.name == "goformId" && $0.value == "LOGIN" }) { logins += 1 }
         if req.httpMethod == "POST" {
             var c = URLComponents()
             c.percentEncodedQuery = String(decoding:req.httpBody ?? Data(),as:UTF8.self)
             let body = Dictionary(uniqueKeysWithValues:(c.queryItems ?? []).map{($0.name,$0.value ?? "")})
+            if body["goformId"] == "LOGIN" { logins += 1; return try await backend.respond(req) }
             posts.append(body["apn_action"] ?? body["goformId"] ?? "?")
             if posts.count == denyOnPost {
                 return (Data(#"{"loginfo":"no"}"#.utf8),

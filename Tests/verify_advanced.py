@@ -12,9 +12,9 @@ for name in ('setNetworkMode','setDNS','setLTECell','setNRCell','setBridge','reb
 assert 'recordTelemetry' in store and 'startScan' in store and 'runProbe' in store
 assert 'AdvancedView(store:store)' in ui
 assert (root/'Tests/AdvancedChecks.swift').is_file()
-# loginfo must never be requested: on this firmware a field combination
-# carrying it can answer "no" and end a healthy session.
-assert 'loginfo' not in api.split('static let statusFields',1)[1].split('\n',1)[0]
+# loginfo is requested in polling only, where its value is "ok" for a
+# live session and contrary readings get the three-strike counter.
+assert 'loginfo' in api.split('static let statusFields',1)[1].split('\n',1)[0]
 assert 'loginfo' not in api.split('static let identityFields',1)[1].split('\n',1)[0]
 _models=(root/'ZTEControl/AdvancedModels.swift').read_text()
 assert 'loginfo' not in _models.split('static let keys = [',1)[1].split(']',1)[0]

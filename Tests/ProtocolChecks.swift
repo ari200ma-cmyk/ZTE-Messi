@@ -25,14 +25,12 @@ import Foundation
         precondition(RouterProtocol.saudiNRCores.values.allSatisfy { $0.isSubset(of: Set(RouterProtocol.nrBands)) })
         precondition(RouterProtocol.saudiNRExploratory.values.allSatisfy { $0.isSubset(of: Set(RouterProtocol.nrBands)) })
         precondition(RouterProtocol.loginHash(password:"test-password",challenge:"TEST-CHALLENGE") == "6E91DF3725841D03A287BD5320231D0E744A1DBCC72E3AD2F9A74AB155223F7E")
-        precondition(RouterProtocol.actionToken(inner:"A",firmware:"B",rd:"C",algorithm:.md5) == "8355574ccfa306137c31960060c24c96")
-        precondition(RouterProtocol.actionToken(inner:"A",firmware:"B",rd:"C",algorithm:.sha256) == "7CC488819416BBD49026FA1524C4C6CF683F13214221AA411B6903EF719E5790")
-        // SHA256 leads by default: login already proved it on B15, and an
-        // MD5 first write can kill that session.
-        precondition(RouterProtocol.actionToken(inner:"A",firmware:"B",rd:"C") == "7CC488819416BBD49026FA1524C4C6CF683F13214221AA411B6903EF719E5790")
-        precondition(RouterProtocol.tokenAlgorithm(config:"WEB_ATTR_IF_SUPPORT_SHA256:2") == .sha256)
-        precondition(RouterProtocol.tokenAlgorithm(config:"WEB_ATTR_IF_SUPPORT_SHA256:1") == .md5)
-        precondition(RouterProtocol.tokenAlgorithm(config:"") == nil)
+        // service.js on this model always signs AD with MD5; the SHA256
+        // flag governs the login password hash only, never the AD form.
+        precondition(RouterProtocol.actionToken(inner:"A",firmware:"B",rd:"C") == "8355574ccfa306137c31960060c24c96")
+        // Raw values are hashed exactly as reported, spaces included.
+        precondition(RouterProtocol.actionToken(inner:"A",firmware:"B",rd:" C ") != "8355574ccfa306137c31960060c24c96")
+        precondition(RouterAPI.statusFields.components(separatedBy:",").contains("loginfo"))
         let valid = try RouterProtocol.localURL(address:"192.168.0.1")
         precondition(valid.absoluteString == "http://192.168.0.1")
         precondition((try? RouterProtocol.localURL(address:"8.8.8.8")) == nil)
@@ -79,6 +77,26 @@ import Foundation
             precondition(RadioSnapshot(fields:single).modeBlocksDual,mode)
         }
         precondition(!RadioSnapshot(fields:["network_type":"SA","net_select":"LTE_AND_5G"]).modeBlocksDual)
+        // LTE-only attachment under an automatic mode: stored NSA/SA
+        // locks may differ; the generic mask is authoritative and the
+        // disagreement is not a conflict. Under Only_LTE it still is.
+        let autoLTE = ["network_type":"LTE","net_select":"WL_AND_5G","nr5g_band_mask":"78",
+                       "nr5g_nsa_band_lock":"77","nr5g_sa_band_lock":"41"]
+        precondition(!NRMaskReading(RadioSnapshot(fields:autoLTE)).conflictDetected)
+        precondition(NRMaskReading(RadioSnapshot(fields:autoLTE)).bands == [78])
+        var autoNoGeneric = autoLTE; autoNoGeneric.removeValue(forKey:"nr5g_band_mask")
+        precondition(!NRMaskReading(RadioSnapshot(fields:autoNoGeneric)).conflictDetected)
+        precondition(NRMaskReading(RadioSnapshot(fields:autoNoGeneric)).bands == nil)
+        var onlyLTE = autoLTE; onlyLTE["net_select"] = "Only_LTE"
+        precondition(NRMaskReading(RadioSnapshot(fields:onlyLTE)).conflictDetected)
+        // An incomplete capability scan merges into known capabilities;
+        // a complete scan replaces them.
+        var knownCaps = RouterCapabilities(); knownCaps.reboot = true; knownCaps.inspected = true
+        var partialCaps = RouterCapabilities(); partialCaps.dns = true
+        let mergedCaps = knownCaps.merged(with:partialCaps)
+        precondition(mergedCaps.reboot && mergedCaps.dns && mergedCaps.inspected)
+        var completeCaps = RouterCapabilities(); completeCaps.inspected = true
+        precondition(!knownCaps.merged(with:completeCaps).reboot)
         precondition(RouterRequestMetrics(duration: 0.123, httpStatus: 200)?.durationMS == 123)
         precondition(RouterRequestMetrics(duration: -1, httpStatus: 200) == nil)
         precondition(RouterRequestMetrics(duration: .infinity, httpStatus: nil) == nil)
@@ -110,5 +128,6 @@ import Foundation
         try await verifyAdministrationRecovery()
         try await verifyNonIdempotentDispatch()
         try await verifyPartialIdentity()
+        try await verifyLoginResultCodes()
     }
 }
