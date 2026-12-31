@@ -193,7 +193,7 @@ enum Credentials {
         case .checkContinuity:
             // The first regular poll after recovery must agree with its proof.
             if sessionConfirmed(values) { trust = .steady }
-            else { interruptReading() }
+            else { interruptReading(); return }
         case .steady: break
         }
         fields = values; lastUpdate = time; lastReliableRead = time
@@ -462,7 +462,9 @@ enum Credentials {
             let receivedAt = Date()
             let metrics = await current.metricsSnapshot()
             guard current === api, foreground, epoch == original, !Task.isCancelled else { return }
-            if !targetVerified && details.isEmpty {
+            // A partial identity must not freeze the read-only state:
+            // keep asking until the model is confirmed.
+            if !targetVerified {
                 do {
                     let info = try await current.info()
                     guard current === api, foreground, epoch == original, !Task.isCancelled else { return }
@@ -526,25 +528,36 @@ enum Credentials {
     }
     // Finish an in-flight read before committing a user-confirmed change.
     func apply(_ request: BandRequest) async {
-        guard let current = api, ready, epoch == request.epoch, connected?.id == request.router else { return }
+        func fail(_ text:String) {
+            if request.both { combinedResult = text } else { bandResult = text }
+        }
+        let stale = "لم يُرسل الطلب: تغيّرت القراءة أو انتهت صلاحيتها. راجع الاختيار ثم أعد التأكيد."
+        guard let current = api, connected?.id == request.router, epoch == request.epoch else { fail(stale); return }
+        guard ready else { fail("لم يُرسل الطلب: انتظر اكتمال قراءة حديثة من الراوتر، ثم أعد التأكيد."); return }
         let original = epoch
         while refreshing {
-            do { try await Task.sleep(for:.milliseconds(80)) } catch { return }
-            guard foreground, epoch == original, current === api, !busy else { return }
+            do { try await Task.sleep(for:.milliseconds(80)) } catch { fail(stale); return }
+            guard foreground, epoch == original, current === api, !busy else { fail(stale); return }
         }
-        guard epoch == original, current === api, canApply, !Task.isCancelled else { return }
+        guard epoch == original, current === api, canApply, !Task.isCancelled else { fail(stale); return }
         if request.both || request.draft.isNR, let restore = request.draft.nr.restoreSource,
            (restore != previous?.nrSource || request.draft.nr.values != previous?.nr) {
             bandResult = "تغيّر وضع 5G أو مصدر القناع. أعد مراجعة الاختيار."
             return
         }
         if request.both {
-            guard request.draft.lte.valid && request.draft.nr.valid else { return }
+            guard request.draft.lte.valid && request.draft.nr.valid else {
+                combinedResult = "لم يُرسل الطلب: اختر ترددات 4G و5G أو التلقائي لكل جيل أولًا."
+                return
+            }
             await changeCombined(lte:request.draft.lte.values, lteAuto:request.draft.lte.automatic,
                                  nr:request.draft.nr.values, nrAuto:request.draft.nr.automatic)
         } else {
             let choice = request.draft.current
-            guard choice.valid else { return }
+            guard choice.valid else {
+                bandResult = "لم يُرسل الطلب: اختر ترددًا واحدًا على الأقل أو التلقائي أولًا."
+                return
+            }
             await changeBands(nr:request.draft.isNR,bands:choice.values,auto:choice.automatic)
         }
     }
