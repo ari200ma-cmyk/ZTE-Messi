@@ -54,7 +54,7 @@ struct HomeActions: View {
             NavigationLink { SpeedView(store:store) } label: { tile("السرعة","speedometer") }
                 .accessibilityLabel("السرعة والألعاب").accessibilityIdentifier("band-speed")
             NavigationLink { AimingView(store:store) } label: { tile("التوجيه",MessiDesign.Symbol.antenna) }
-                .accessibilityLabel("توجيه الأنتينا").accessibilityIdentifier("home-aim")
+                .accessibilityLabel("توجيه الأنتينا").accessibilityIdentifier("band-aim")
         }.buttonStyle(.plain)
     }
 

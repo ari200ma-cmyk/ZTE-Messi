@@ -311,7 +311,11 @@ enum NRMaskReading {
         let nsa = snapshot.attachment == .nsa || mode == .nsa
         let sa = snapshot.attachment == .sa || mode == .sa
         let incompatible = (mode == .lte || mode == .wcdma) && (nsa || sa || snapshot.attachment == .nr)
-        guard !incompatible, !snapshot.modeUncertain, !(nsa && sa) else { self = .conflict; return }
+        // Disagreement among the configured-mode fields is not by itself a
+        // mask conflict: real firmware reports them with different scopes.
+        // The actual attachment selects the mask source; only disagreeing
+        // mask values, or NSA and SA both being claimed, conflict.
+        guard !incompatible, !(nsa && sa) else { self = .conflict; return }
         func parse(_ key:String) -> Set<Int>? {
             guard let raw = f[key], !raw.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else { return nil }
             let values = raw.components(separatedBy:",").map { Int($0.trimmingCharacters(in:.whitespaces)) }
@@ -329,9 +333,21 @@ enum NRMaskReading {
                 self = .known(generic,.generic(sa ? .sa : .nsa))
             } else { self = generic == nil ? .unavailable : .conflict }
         } else {
+            // LTE-only attachment under an automatic configured mode:
+            // the stored NSA and SA locks legitimately differ, and the
+            // generic mask is the one the firmware applies. Their
+            // disagreement is not a conflict in that state.
+            let automatic = mode == .auto || mode == .autoAlt || mode == .networkAuto
+            if automatic, let generic {
+                self = generic.isEmpty ? .conflict : .known(generic,.generic(mode))
+                return
+            }
             let available = [generic,standalone,nonStandalone].compactMap { $0 }
             guard let value = available.first else { self = .unavailable; return }
-            guard !value.isEmpty, available.allSatisfy({ $0 == value }) else { self = .conflict; return }
+            guard !value.isEmpty, available.allSatisfy({ $0 == value }) else {
+                self = automatic ? .unavailable : .conflict
+                return
+            }
             if generic != nil { self = .known(value,.generic(mode)) }
             else if standalone != nil && nonStandalone != nil { self = .known(value,.shared) }
             else { self = .unavailable }
@@ -663,6 +679,27 @@ struct RouterCapabilities {
     var wan = false
     var dns = false
     var reboot = false
+    // A complete scan replaces what was known; an incomplete one only
+    // adds to it, so a transient read failure cannot erase commands a
+    // previous scan proved on this router.
+    func merged(with newer:RouterCapabilities) -> RouterCapabilities {
+        if newer.inspected { return newer }
+        var result = self
+        result.lteBands = lteBands || newer.lteBands
+        result.nrBands = nrBands || newer.nrBands
+        result.modeCommand = modeCommand || newer.modeCommand
+        result.modes = modes.union(newer.modes)
+        result.lteCell = lteCell || newer.lteCell
+        result.nrCell = nrCell || newer.nrCell
+        result.bridge = bridge || newer.bridge
+        result.wan = wan || newer.wan
+        result.dns = dns || newer.dns
+        result.reboot = reboot || newer.reboot
+        result.rebootInModule = rebootInModule || newer.rebootInModule
+        if newer.serviceRead == .read { result.serviceRead = .read }
+        else if serviceRead == .pending { result.serviceRead = newer.serviceRead }
+        return result
+    }
     // Scan ASCII JS delimiters in one pass, without executing code. A regexp can
     // end in an escaped slash and a delimiter (\/ / without the space). Treating
     // those two slashes as a comment discards the rest of a minified service.
@@ -884,7 +921,7 @@ struct DNSChoice: Equatable {
 }
 
 struct APNChange {
-    static let fields = "Current_index,m_profile_name,profile_name,apn_mode,pdp_type,pdp_type_roaming,wan_apn,wan_dial,apn_select,pdp_select,pdp_addr,ppp_auth_mode,ppp_username,ppp_passwd,ipv6_wan_apn,ipv6_pdp_type,ipv6_ppp_auth_mode,ipv6_ppp_username,ipv6_ppp_passwd,ipv6_dns_mode,ipv6_prefer_dns_manual,ipv6_standby_dns_manual,dns_mode,prefer_dns_manual,standby_dns_manual,loginfo"
+    static let fields = "Current_index,m_profile_name,profile_name,apn_mode,pdp_type,pdp_type_roaming,wan_apn,wan_dial,apn_select,pdp_select,pdp_addr,ppp_auth_mode,ppp_username,ppp_passwd,ipv6_wan_apn,ipv6_pdp_type,ipv6_ppp_auth_mode,ipv6_ppp_username,ipv6_ppp_passwd,ipv6_dns_mode,ipv6_prefer_dns_manual,ipv6_standby_dns_manual,dns_mode,prefer_dns_manual,standby_dns_manual"
     let save: [String:String]
     let activate: [String:String]
     private static func validIPv6(_ value:String) -> Bool {
@@ -1009,7 +1046,7 @@ enum AdvancedCommand: Equatable, Identifiable {
         case .resetBands:
             return "يُطبّق قناع التلقائي المعروف لهذا التطبيق على 4G ثم 5G بأمرين مستقلين؛ ليست قائمة قدرات مؤكدة للفيرموير. قد ينقطع الإنترنت."
         case .reboot: return "سينقطع اتصال جميع الأجهزة مؤقتًا. يتابع التطبيق عودة القراءة بعد طلب واحد، وقد تحتاج إلى إعادة الاتصال يدويًا."
-        case .wan,.mode: return "قد ينقطع اتصال الإنترنت. لن يعاد إرسال الأمر تلقائيًا."
+        case .wan,.mode: return "قد ينقطع اتصال الإنترنت. قد يُعاد إرسال هذا الأمر القابل للتكرار مرة واحدة بصيغة توقيع أخرى أو بعد إعادة تسجيل الدخول إن سقطت الجلسة."
         }
     }
     func readback(_ fields:[String:String]) -> String {
@@ -1090,7 +1127,8 @@ enum DiagnosticState: String {
 
     static func from(_ error:Error) -> Self {
         switch error {
-        case RouterError.noSession, RouterError.loginRejected: return .session
+        case RouterError.noSession, RouterError.loginRejected, RouterError.duplicateSession,
+             RouterError.wrongPassword, RouterError.loginLocked: return .session
         case RouterError.staleReading, RouterError.changedNRCell: return .blocked
         case RouterError.unsupported: return .unannounced
         case RouterError.capabilityReadFailed: return .incompleteEvidence

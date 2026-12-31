@@ -24,6 +24,10 @@ enum WiFiObservation:Equatable, Sendable {
     // A gateway can temporarily vanish from the callback during renewal.
     // Never erase a previously observed gateway or authorize from its absence.
     func compared(to previous:WiFiRoute?) -> Self {
+        // Only a previously known gateway vanishing is ambiguous: pause
+        // (pending) instead of authorizing writes from its absence. With no
+        // previous route, a gateway-less local Wi-Fi sample stays usable so
+        // the first connection attempt is not gated on gateway metadata.
         if case .usable(let current) = self, let previous,
            previous.index == current.index, previous.address == current.address,
            previous.mask == current.mask, !previous.gateways.isEmpty, current.gateways.isEmpty {
@@ -124,6 +128,8 @@ enum Credentials {
     @Published var bandResult = ""
     private var bandVerification: (nr:Bool,selection:AuditSelection)?
     @Published private(set) var failedReads = 0
+    private var consecutiveRecoveries = 0
+    private var publishesSinceRecovery = 0
     @Published private(set) var diagnosticReport = DiagnosticReport()
     @Published private(set) var lastReliableRead: Date?
     @Published private(set) var administration: RouterAdministration?
@@ -166,10 +172,16 @@ enum Credentials {
         cellLog.record([:],at:Date())
         pauseAdvanced()
         updateBandVerification(nil)
+        publishesSinceRecovery = 0
     }
 
     private func sessionConfirmed(_ values:[String:String]) -> Bool {
-        values["loginfo"]?.trimmingCharacters(in:.whitespacesAndNewlines).lowercased() == "yes"
+        // This firmware reports loginfo "ok" for a live session.
+        ["ok","yes"].contains(values["loginfo"]?.trimmingCharacters(in:.whitespacesAndNewlines).lowercased() ?? "")
+    }
+    private func sessionDenied(_ values:[String:String]) -> Bool {
+        guard let loginfo = values["loginfo"] else { return false }
+        return !["ok","yes"].contains(loginfo.trimmingCharacters(in:.whitespacesAndNewlines).lowercased())
     }
 
     // A readback that loses a previously reported session flag must not
@@ -179,21 +191,39 @@ enum Credentials {
         if trust == .steady && sessionConfirmed(fields) { trust = .checkContinuity }
     }
 
-    private func publishStatus(_ values:[String:String],at time:Date,started:Date? = nil) {
+    // Recovery proof is an identity-verified info read plus a status
+    // read whose loginfo is "ok" (or absent with identity proof in the
+    // same refresh). A contrary loginfo reading publishes nothing and
+    // interrupts trust; the transport ends the session only on the
+    // third consecutive contrary polling reading, mirroring the web
+    // UI's counter, and every write re-verifies identity and session.
+    private func publishStatus(_ values:[String:String],at time:Date,started:Date? = nil,sessionProven:Bool = false) {
+        if sessionDenied(values) { interruptReading(); return }
         switch trust {
         case .recovering:
-            if sessionConfirmed(values) {
+            if sessionConfirmed(values) || sessionProven {
                 epoch += 1 // Invalidate requests staged during read-only recovery.
-                trust = .checkContinuity
+                trust = .steady
             }
         case .checkContinuity:
             // The first regular poll after recovery must agree with its proof.
             if sessionConfirmed(values) { trust = .steady }
-            else { interruptReading() }
+            else { interruptReading(); return }
         case .steady: break
         }
         fields = values; lastUpdate = time; lastReliableRead = time
         failedReads = 0
+        // The recovery cap only resets after the session has stayed up
+        // for three consecutive publishes, or on a fresh connect /
+        // session end; a single publish right after re-login must not
+        // re-arm an unbounded login loop.
+        if consecutiveRecoveries > 0 {
+            publishesSinceRecovery += 1
+            if publishesSinceRecovery >= 3 {
+                consecutiveRecoveries = 0
+                publishesSinceRecovery = 0
+            }
+        }
         note(.status,.fresh)
         recordTelemetry(values,at:time,readStartedAt:started)
         message = readOnlyReason ?? "تم الاتصال"
@@ -207,10 +237,14 @@ enum Credentials {
             if wifiAvailable || wifiRoute != nil || connected != nil { pathChanged(available:false) }
         case .pending:
             // A Wi-Fi interface exists but its IPv4 route isn't known yet.
-            // Revoke every old confirmation before waiting for a stable sample.
+            // Revoke every old confirmation before waiting for a stable
+            // sample, but never disconnect for pending alone: before the
+            // model is confirmed (connecting, first identity read) this
+            // used to tear the connection down. A later usable sample
+            // with a different route still disconnects via pathChanged.
             guard wifiAvailable else { return }
-            guard wifiRoute != nil, api != nil, targetVerified else {
-                pathChanged(available:false)
+            guard api != nil || connected != nil else {
+                message = "بانتظار استقرار مسار Wi-Fi…"
                 return
             }
             wifiAvailable = false
@@ -236,6 +270,7 @@ enum Credentials {
         #endif
         wifiRoute = nil
         trust = .steady
+        consecutiveRecoveries = 0; publishesSinceRecovery = 0
         wifiAvailable = available
         epoch += 1
         stopPolling()
@@ -245,25 +280,29 @@ enum Credentials {
         if let old { Task { await old.disconnect() } }
         message = available ? "تغيّر مسار الشبكة. اتصل مجددًا." : "يتطلب الاتصال شبكة Wi-Fi"
     }
-    private func authorize(_ current:RouterAPI) async {
+    private func authorize(_ current:RouterAPI,freshWindow:Bool = false) async {
         let original = epoch, owner = connected?.id, reading = lastUpdate, snapshot = fields
-        await current.authorize(reading:reading,context:snapshot) { [weak self,weak current] in
+        // The second generation of a combined write gets its own
+        // thirty-second window from the first generation's acceptance,
+        // instead of sharing the window that started at confirmation.
+        let windowStart = freshWindow ? Date() : reading
+        await current.authorize(reading:windowStart,context:snapshot,preserveRevision:freshWindow) { [weak self,weak current] in
             guard let self, let current else { return false }
-            return await self.validWrite(current,original:original,owner:owner,reading:reading,snapshot:snapshot)
+            return await self.validWrite(current,original:original,owner:owner,reading:reading,windowStart:windowStart,snapshot:snapshot)
         }
     }
-    private func validWrite(_ current:RouterAPI,original:Int,owner:UUID?,reading:Date?,snapshot:[String:String]) -> Bool {
+    private func validWrite(_ current:RouterAPI,original:Int,owner:UUID?,reading:Date?,windowStart:Date?,snapshot:[String:String]) -> Bool {
         guard validEpoch(original) else { return false }
         guard let owner else { return api == nil && connected == nil }
-        guard let reading else { return false }
+        guard let reading, let windowStart else { return false }
         return current === api && owner == connected?.id && !needsRecoveryProof && targetVerified &&
-            lastUpdate == reading && fields == snapshot && (0...10).contains(Date().timeIntervalSince(reading))
+            lastUpdate == reading && fields == snapshot && (0...30).contains(Date().timeIntervalSince(windowStart))
     }
     private func validEpoch(_ original:Int) -> Bool {
         original == epoch && wifiAvailable && foreground && busy
     }
     var polling: Bool { poll != nil }
-    var retryDelay: Int { [2,2,4,8,15][min(failedReads,4)] }
+    var retryDelay: Int { [3,3,5,10,15][min(failedReads,4)] }
     var ready: Bool { foreground && wifiAvailable && !needsRecoveryProof && connected != nil && targetVerified && (lastUpdate.map { (0...10).contains(Date().timeIntervalSince($0)) } ?? false) && !busy }
     private var foreground = true
     var targetVerified: Bool { RouterProtocol.isTarget(details) }
@@ -287,6 +326,16 @@ enum Credentials {
     private var simulatedSample: ((Int)->EchoResult)?
     func simulateProbe(_ sample:@escaping (Int)->EchoResult) { simulatedSample = sample }
     func useSimulation(_ router: RouterAPI, info: [String:String], snapshot: [String:String]) {
+        // Mirror a fresh connect: a replacement connection must not
+        // inherit the previous one's capabilities, trust, polling task
+        // or recovery counters, or a reboot could look confirmed on a
+        // router that was never scanned (keysNo regression).
+        stopPolling()
+        epoch += 1
+        trust = .steady
+        busy = false; refreshing = false
+        failedReads = 0; consecutiveRecoveries = 0; publishesSinceRecovery = 0
+        resetAdvanced()
         foreground = false
         api = router
         details = info
@@ -299,7 +348,9 @@ enum Credentials {
     init() {
         #if targetEnvironment(simulator)
         if CommandLine.arguments.contains("-offline-radio") {
-            // No RouterAPI, Keychain access or timer for simulator UI tests.
+            // No RouterAPI or Keychain access for simulator UI tests. A light
+            // heartbeat keeps the fixture reading inside the freshness window
+            // so slow simulators do not expire the evidence mid-test.
             connected = RouterProfile(name:"عينة اختبار",address:"192.168.0.1")
             fields = ["network_type":"LTE","lte_rsrp":"-91","wan_active_band":"B3","lte_pci":"1e","wan_active_channel":"1300"]
             let arguments = CommandLine.arguments
@@ -338,6 +389,13 @@ enum Credentials {
             }
             lastUpdate = Date()
             recordTelemetry(fields,at:Date())
+            Task { [weak self] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(for:.seconds(5))
+                    guard let self else { return }
+                    self.lastUpdate = Date()
+                }
+            }
             return
         }
         #endif
@@ -374,7 +432,11 @@ enum Credentials {
         profiles.removeAll { $0.id == p.id }; Credentials.remove(p.id); persist()
     }
     func connect(_ p: RouterProfile) async {
-        guard wifiAvailable, foreground, !busy, profiles.contains(p) else { return }
+        guard foreground, !busy, profiles.contains(p) else { return }
+        guard wifiAvailable else {
+            message = "لا توجد شبكة Wi-Fi محلية بعد. اتصل بواي فاي الراوتر وفعّل إذن الشبكة المحلية ثم حاول مجددًا."
+            return
+        }
         busy = true; defer { busy = false }
         epoch += 1
         let original = epoch
@@ -382,6 +444,7 @@ enum Credentials {
         if let old = api { await old.disconnect() }
         guard validEpoch(original) else { return }
         api = nil; connected = nil; fields = [:]; details = [:]; lastUpdate = nil; combinedResult = ""; bandResult = ""; failedReads = 0; lastRequestMetrics = nil
+        consecutiveRecoveries = 0; publishesSinceRecovery = 0
         resetAdvanced()
         message = "جارٍ الاتصال بـ \(p.name)…"
         guard let password = Credentials.read(p.id) else { message = "أعد إدخال كلمة المرور"; return }
@@ -415,6 +478,7 @@ enum Credentials {
         stopPolling()
         if let old = api { await old.disconnect() }
         api = nil; connected = nil; fields = [:]; details = [:]; lastUpdate = nil; combinedResult = ""; bandResult = ""; failedReads = 0; lastRequestMetrics = nil
+        consecutiveRecoveries = 0; publishesSinceRecovery = 0
         resetAdvanced()
         message = "غير متصل"
         note(.connection,.disconnected)
@@ -435,26 +499,55 @@ enum Credentials {
         guard foreground, wifiAvailable, let current = api, !refreshing, !busy, !Task.isCancelled else { return }
         await refreshStatus(current)
     }
+    // The router drops the management session on its own (single-session
+    // firmware: rejected write, timeout, another login). Re-login with the
+    // in-memory credential and prove the same identity instead of ending
+    // the connection and forcing the user to reconnect. Capped so a router
+    // that kills every session immediately cannot cause a login loop;
+    // the cap resets only after three consecutive publishes following
+    // a recovery, or on a fresh connect / session end.
+    private func recoverAndRefresh(_ current:RouterAPI,original:Int) async -> Bool {
+        guard consecutiveRecoveries < 3 else { return false }
+        consecutiveRecoveries += 1
+        publishesSinceRecovery = 0
+        do { try await current.recoverSession() } catch { return false }
+        guard current === api, foreground, epoch == original, !Task.isCancelled else { return false }
+        // A re-login is a new session: invalidate confirmations staged
+        // before or during the drop.
+        epoch += 1
+        note(.connection,.connected)
+        await refreshStatus(current,allowRecovery:false)
+        return true
+    }
     // Polls and combined LTE/NR readbacks share identity and recovery checks.
-    private func refreshStatus(_ current:RouterAPI) async {
+    private func refreshStatus(_ current:RouterAPI,allowRecovery:Bool = true) async {
         let original = epoch
         let readStartedAt = Date()
         refreshing = true; defer { refreshing = false }
         do {
             let validating = needsRecoveryProof
+            var sessionProven = false
             if validating {
                 // info() compares the existing authenticated identity before
-                // status can repopulate the dashboard. Never auto-login.
+                // status can repopulate the dashboard. If the session is
+                // gone, the noSession path below re-logins once through
+                // recoverAndRefresh and re-proves the same identity.
                 let verified = try await current.info(retryingAfterInterruption:true)
                 guard current === api, foreground, epoch == original, !Task.isCancelled else { return }
                 guard RouterProtocol.isTarget(verified) else { throw RouterError.incompatibleDevice }
                 details = verified
+                // info() has compared this identity with the authenticated
+                // one; a following status read without an explicit denial
+                // proves the management session (see publishStatus).
+                sessionProven = true
             }
             let snapshot = try await current.status()
             let receivedAt = Date()
             let metrics = await current.metricsSnapshot()
             guard current === api, foreground, epoch == original, !Task.isCancelled else { return }
-            if !targetVerified && details.isEmpty {
+            // A partial identity must not freeze the read-only state:
+            // keep asking until the model is confirmed.
+            if !targetVerified {
                 do {
                     let info = try await current.info()
                     guard current === api, foreground, epoch == original, !Task.isCancelled else { return }
@@ -467,6 +560,7 @@ enum Credentials {
                     return
                 } catch RouterError.noSession {
                     guard current === api, epoch == original else { return }
+                    if allowRecovery, await recoverAndRefresh(current,original:original) { return }
                     await endSession(current,expired:true)
                     return
                 } catch {
@@ -475,7 +569,7 @@ enum Credentials {
                 }
             }
             lastRequestMetrics = metrics
-            publishStatus(snapshot,at:receivedAt,started:readStartedAt)
+            publishStatus(snapshot,at:receivedAt,started:readStartedAt,sessionProven:sessionProven)
             startPolling()
         } catch {
             let metrics = await current.metricsSnapshot()
@@ -486,6 +580,7 @@ enum Credentials {
                 return
             }
             if case RouterError.noSession = error {
+                if allowRecovery, await recoverAndRefresh(current,original:original) { return }
                 await endSession(current,expired:true)
                 return
             }
@@ -497,27 +592,57 @@ enum Credentials {
             startPolling()
         }
     }
+    private func bandState(_ values:[String:String]) -> String {
+        let radio = RadioSnapshot(fields:values)
+        let lte = BandAudit.configured(radio,nr:false)?.sorted().map(String.init).joined(separator:",") ?? "-"
+        let nr = NRMaskReading(radio)
+        let nrBands = nr.bands?.sorted().map(String.init).joined(separator:",") ?? "-"
+        return lte + "|" + nrBands + "|" + String(describing:nr.source)
+    }
+    // Capability discovery can outlast the ten-second freshness window.
+    // Re-read after discovery and proceed only if the band state the user
+    // confirmed is unchanged; the caller then re-authorizes on the fresh
+    // reading instead of failing with a stale-reading error.
+    private func refreshForBandWrite(_ current:RouterAPI,original:Int,confirmed:[String:String]) async -> Bool {
+        await refreshStatus(current)
+        guard original == epoch, current === api, foreground, wifiAvailable,
+              !needsRecoveryProof, targetVerified,
+              let updated = lastUpdate,
+              (0...10).contains(Date().timeIntervalSince(updated)) else { return false }
+        return bandState(fields) == bandState(confirmed)
+    }
     // Finish an in-flight read before committing a user-confirmed change.
     func apply(_ request: BandRequest) async {
-        guard let current = api, ready, epoch == request.epoch, connected?.id == request.router else { return }
+        func fail(_ text:String) {
+            if request.both { combinedResult = text } else { bandResult = text }
+        }
+        let stale = "لم يُرسل الطلب: تغيّرت القراءة أو انتهت صلاحيتها. راجع الاختيار ثم أعد التأكيد."
+        guard let current = api, connected?.id == request.router, epoch == request.epoch else { fail(stale); return }
+        guard ready else { fail("لم يُرسل الطلب: انتظر اكتمال قراءة حديثة من الراوتر، ثم أعد التأكيد."); return }
         let original = epoch
         while refreshing {
-            do { try await Task.sleep(for:.milliseconds(80)) } catch { return }
-            guard foreground, epoch == original, current === api, !busy else { return }
+            do { try await Task.sleep(for:.milliseconds(80)) } catch { fail(stale); return }
+            guard foreground, epoch == original, current === api, !busy else { fail(stale); return }
         }
-        guard epoch == original, current === api, canApply, !Task.isCancelled else { return }
+        guard epoch == original, current === api, canApply, !Task.isCancelled else { fail(stale); return }
         if request.both || request.draft.isNR, let restore = request.draft.nr.restoreSource,
            (restore != previous?.nrSource || request.draft.nr.values != previous?.nr) {
             bandResult = "تغيّر وضع 5G أو مصدر القناع. أعد مراجعة الاختيار."
             return
         }
         if request.both {
-            guard request.draft.lte.valid && request.draft.nr.valid else { return }
+            guard request.draft.lte.valid && request.draft.nr.valid else {
+                combinedResult = "لم يُرسل الطلب: اختر ترددات 4G و5G أو التلقائي لكل جيل أولًا."
+                return
+            }
             await changeCombined(lte:request.draft.lte.values, lteAuto:request.draft.lte.automatic,
                                  nr:request.draft.nr.values, nrAuto:request.draft.nr.automatic)
         } else {
             let choice = request.draft.current
-            guard choice.valid else { return }
+            guard choice.valid else {
+                bandResult = "لم يُرسل الطلب: اختر ترددًا واحدًا على الأقل أو التلقائي أولًا."
+                return
+            }
             await changeBands(nr:request.draft.isNR,bands:choice.values,auto:choice.automatic)
         }
     }
@@ -528,7 +653,8 @@ enum Credentials {
             return
         }
         guard let device = connected?.id else { return }
-        let snapshot = PreviousSettings(router:device,epoch:epoch,fields:fields)
+        let confirmed = fields
+        var snapshot = PreviousSettings(router:device,epoch:epoch,fields:fields)
         let original = epoch
         busy = true; stopPolling(); pauseAdvanced()
         await authorize(current)
@@ -542,9 +668,17 @@ enum Credentials {
             let detected = try await current.requireReadbackCapabilities()
             guard original == epoch, current === api else { throw CancellationError() }
             capabilities = detected
+            guard await refreshForBandWrite(current,original:original,confirmed:confirmed),
+                  !nr || !NRMaskReading(RadioSnapshot(fields:fields)).conflictDetected
+            else { throw RouterError.staleReading }
+            snapshot = PreviousSettings(router:device,epoch:epoch,fields:fields)
+            await authorize(current)
         } catch {
-            if original == epoch, current === api {
-                await expireIfNeeded(error,on:current)
+            if current === api {
+                // Even when the epoch moved (the pre-write re-read was
+                // interrupted), never leave "checking support" on screen
+                // for a request that was not sent.
+                if original == epoch { await expireIfNeeded(error,on:current) }
                 bandResult = "لم يُرسل الطلب: " + error.localizedDescription
                 note(.capability,DiagnosticState.from(error))
                 note(.bands,.blocked)
@@ -576,7 +710,10 @@ enum Credentials {
     }
 
     private func updateBandVerification(_ snapshot:[String:String]?) {
-        guard let (nr,selection) = bandVerification, !bandResult.isEmpty else { return }
+        // Never write a verification result once the session is cut;
+        // endSession/pathChanged clear the pending verification.
+        guard connected != nil, api != nil,
+              let (nr,selection) = bandVerification, !bandResult.isEmpty else { return }
         let fields = snapshot ?? [:]
         switch selection.result(fields,nr:nr).configuration {
         case .matched:
@@ -612,7 +749,8 @@ enum Credentials {
             return
         }
         guard let device = connected?.id else { return }
-        let snapshot = PreviousSettings(router:device,epoch:epoch,fields:fields)
+        let confirmed = fields
+        var snapshot = PreviousSettings(router:device,epoch:epoch,fields:fields)
         busy = true; stopPolling(); pauseAdvanced()
         bandVerification = nil
         bandResult = ""
@@ -627,6 +765,12 @@ enum Credentials {
             let detected = try await current.requireReadbackCapabilities()
             guard startEpoch == epoch && current === api else { throw CancellationError() }
             capabilities = detected
+            guard await refreshForBandWrite(current,original:startEpoch,confirmed:confirmed),
+                  !NRMaskReading(RadioSnapshot(fields:fields)).conflictDetected,
+                  !RadioSnapshot(fields:fields).modeBlocksDual
+            else { throw RouterError.staleReading }
+            snapshot = PreviousSettings(router:device,epoch:epoch,fields:fields)
+            await authorize(current)
             accepted = try await current.setLTE(lte, auto: lteAuto)
             guard startEpoch == epoch && current === api else { throw CancellationError() }
             remember(.lte,from:snapshot)
@@ -642,6 +786,7 @@ enum Credentials {
             return
         }
         combinedResult = "قبل الراوتر أمر 4G. جارٍ تطبيق 5G…"
+        await authorize(current,freshWindow:true)
         do {
             try await current.setNR(nr, auto:nrAuto, after:accepted)
             guard startEpoch == epoch && current === api else { throw CancellationError() }
@@ -684,8 +829,8 @@ enum Credentials {
         if scanUntil != nil { finishScan() }
     }
     private func resetAdvanced() {
-        updateBandVerification(nil)
         bandVerification = nil
+        bandResult = ""; combinedResult = ""; restartResult = ""
         pauseAdvanced()
         prior = nil; cellLog = CellLog(); gameRecords = []
         traffic = TrafficMeter(); signalHistory = []; capabilities = RouterCapabilities()
@@ -794,7 +939,8 @@ enum Credentials {
     func discoverAdvanced() async {
         guard let current = api, canApply else { return }
         let original = epoch; busy = true; stopPolling()
-        capabilities = RouterCapabilities()
+        // Keep the known capabilities visible during the scan; the
+        // result merges into them unless the scan completes fully.
         advancedResult = "جارٍ فحص واجهة الفيرموير للقراءة فقط…"
         note(.capability,.checking)
         defer {
@@ -811,6 +957,11 @@ enum Credentials {
             note(.capability,detected.inspected ? .fresh : .incompleteEvidence)
         } catch {
             guard foreground, current === api, original == epoch else { return }
+            // A logout envelope/403 while reading service.js is a
+            // session expiry diagnosis, not a pending scan: record it
+            // (keeping any capabilities already proven) before the
+            // recovery path re-logins.
+            if case RouterError.noSession = error { capabilities.serviceRead = .expired }
             await expireIfNeeded(error,on:current)
             advancedResult = error.localizedDescription
             note(.capability,DiagnosticState.from(error))
@@ -881,17 +1032,52 @@ enum Credentials {
     }
     private func expireIfNeeded(_ error:Error, on current:RouterAPI) async {
         guard current === api else { return }
+        // An identity mismatch is not a dropped session: never
+        // auto-re-login against a device that stopped matching the
+        // verified identity. Disconnect like the refresh path does.
+        if case RouterError.incompatibleDevice = error {
+            await endSession(current)
+            return
+        }
         switch error {
         case is URLError, RouterError.activationInterrupted: interruptReading()
         default: break
         }
         // setDNS can wrap an expired session in a partial-save error.
+        // Only end the connection when the transport session is actually
+        // gone. A session-flavoured error while the session is still alive
+        // (for example a rejected write the router answered) interrupts
+        // reading for re-proof instead of disconnecting the user; the
+        // next poll re-proves identity or re-logins automatically.
         let valid = await current.hasSession()
-        guard current === api, !valid || DiagnosticState.from(error) == .session else { return }
-        await endSession(current,expired:true)
+        guard current === api else { return }
+        if !valid {
+            // A dropped session is recoverable: re-login once (capped,
+            // and never against a duplicate/locked/wrong-password
+            // block) and re-prove identity on the next poll instead of
+            // disconnecting the user outright.
+            if consecutiveRecoveries < 3 {
+                consecutiveRecoveries += 1
+                publishesSinceRecovery = 0
+                do {
+                    try await current.recoverSession()
+                    guard current === api else { return }
+                    interruptReading()
+                    return
+                } catch {
+                    guard current === api else { return }
+                    await endSession(current,expired:true)
+                    message = error.localizedDescription
+                    return
+                }
+            }
+            await endSession(current,expired:true)
+        }
+        else if DiagnosticState.from(error) == .session { interruptReading() }
     }
     private func endSession(_ current:RouterAPI,expired:Bool = false) async {
         stopPolling()
+        consecutiveRecoveries = 0; publishesSinceRecovery = 0
         epoch += 1
         connected = nil; api = nil; details = [:]; fields = [:]; lastUpdate = nil
         resetAdvanced()
@@ -969,12 +1155,22 @@ enum Credentials {
                 guard observedTransportOutage else { continue }
                 let observed = try await current.info(retryingAfterInterruption:true)
                 guard mayContinueAdvanced(current,epoch:original) else { continue }
+                // Compare fields present on both sides; a transiently
+                // missing field keeps the wait going instead of
+                // ending the session, a differing field does not.
+                let present = expected.filter { observed[$0.key] != nil }
+                if ["model_name","wa_inner_version"].contains(where:{ expected[$0] != nil && observed[$0] == nil })
+                    || present.isEmpty {
+                    continue
+                }
                 guard !expected.isEmpty, RouterProtocol.isTarget(observed),
-                      expected.allSatisfy({ observed[$0.key] == $0.value }) else {
+                      present.allSatisfy({ observed[$0.key] == $0.value }) else {
                     throw RouterError.incompatibleDevice
                 }
                 details = observed
-                publishStatus(values,at:time)
+                // Identity matched the pre-restart router above and the
+                // status read carried no explicit session denial.
+                publishStatus(values,at:time,sessionProven:true)
                 restartResult = "عادت قراءة الراوتر بعد انقطاع الاتصال."
                 note(.restart,.returned)
                 return
@@ -1008,14 +1204,39 @@ enum Credentials {
     }
 
     func applyAdvanced(_ command:AdvancedCommand, router:UUID, confirmedEpoch:Int, observedLTE:String? = nil, observedNeighbor:String? = nil, nrSource:NRLockSource? = nil) async {
-        guard confirmedEpoch == epoch else { return }
-        guard let current = api, ready, connected?.id == router else { return }
+        // Every early exit writes its reason; a confirmed tap must
+        // never appear to do nothing.
+        guard confirmedEpoch == epoch else {
+            advancedResult = "لم يُرسل الطلب: تغيّرت القراءة أو انتهت صلاحية التأكيد. راجع الحالة ثم أعد التأكيد."
+            return
+        }
+        guard let current = api, connected?.id == router else {
+            advancedResult = "لم يُرسل الطلب: لا يوجد اتصال مؤكد بهذا الراوتر. اتصل ثم أعد التأكيد."
+            return
+        }
+        guard ready else {
+            advancedResult = busy
+                ? "لم يُرسل الطلب: توجد عملية جارية. انتظر انتهاءها ثم أعد التأكيد."
+                : "لم يُرسل الطلب: انتظر اكتمال قراءة حديثة مؤكدة من الراوتر، ثم أعد التأكيد."
+            return
+        }
         let original = epoch
         while refreshing {
-            do { try await Task.sleep(for:.milliseconds(80)) } catch { return }
-            guard foreground, epoch == original, current === api, !busy else { return }
+            do { try await Task.sleep(for:.milliseconds(80)) } catch {
+                advancedResult = "لم يُرسل الطلب: أُلغيت المتابعة أثناء انتظار القراءة. راجع الحالة ثم أعد التأكيد."
+                return
+            }
+            guard foreground, epoch == original, current === api, !busy else {
+                advancedResult = busy
+                    ? "لم يُرسل الطلب: بدأت عملية أخرى أثناء انتظار القراءة. انتظر انتهاءها ثم أعد التأكيد."
+                    : "لم يُرسل الطلب: تغيّر الاتصال أثناء انتظار القراءة. راجع الحالة ثم أعد التأكيد."
+                return
+            }
         }
-        guard canApply, epoch == original, current === api, !Task.isCancelled else { return }
+        guard canApply, epoch == original, current === api, !Task.isCancelled else {
+            advancedResult = "لم يُرسل الطلب: تغيّرت القراءة أو لم تعد حديثة. راجع الحالة ثم أعد التأكيد."
+            return
+        }
         var observedNR:NRLockTarget?
         if case .nrCell(let pci,let channel,let band,_,false) = command {
             guard let nrSource else { advancedResult = RouterError.changedNRCell.localizedDescription; return }
@@ -1046,7 +1267,10 @@ enum Credentials {
                 return
             }
         }
-        guard let device = connected?.id else { return }
+        guard let device = connected?.id else {
+            advancedResult = "لم يُرسل الطلب: لا يوجد راوتر متصل. اتصل ثم أعد التأكيد."
+            return
+        }
         let snapshot = PreviousSettings(router:device,epoch:epoch,fields:fields)
         busy = true; stopPolling(); pauseAdvanced()
         // Consume all old confirmations before authorizing the single reboot.
@@ -1056,12 +1280,15 @@ enum Credentials {
         lastAdvancedCommand = nil
         advancedResult = "جارٍ تنفيذ الطلب المؤكد…"
         defer { busy = false; startPolling(immediate:command != .reboot || lastUpdate == nil) }
-        guard mayContinueAdvanced(current,epoch:dispatchEpoch) else { return }
+        guard mayContinueAdvanced(current,epoch:dispatchEpoch) else {
+            advancedResult = "لم يُرسل الطلب: تغيّر الاتصال أثناء التحضير. راجع الحالة ثم أعد التأكيد."
+            return
+        }
         if command == .reboot {
             guard capabilities.reboot else {
                 restartResult = "لم يُرسل طلب إعادة التشغيل. " + capabilities.restartEvidence
                 note(.restart,.blocked)
-                advancedResult = ""
+                advancedResult = restartResult
                 return
             }
             advancedResult = ""
@@ -1090,15 +1317,20 @@ enum Credentials {
                 if bandVerification != nil { bandResult = "" }
                 bandVerification = nil
                 auditLTE = nil; auditNR = nil
+                let confirmed = fields
                 try await current.requireBands(lte:true,nr:true)
                 let detected = try await current.requireReadbackCapabilities()
                 guard mayContinueAdvanced(current,epoch:original) else { throw CancellationError() }
                 capabilities = detected
+                guard await refreshForBandWrite(current,original:original,confirmed:confirmed)
+                else { throw RouterError.staleReading }
+                await authorize(current)
                 let accepted = try await current.setLTE([],auto:true)
                 guard mayContinueAdvanced(current,epoch:original) else { throw CancellationError() }
                 expectRadioReadback()
                 remember(.lte,from:snapshot)
                 auditLTE = AuditSelection(bands:[],automatic:true)
+                await authorize(current,freshWindow:true)
                 do {
                     try await current.setNR([],auto:true,after:accepted)
                     guard mayContinueAdvanced(current,epoch:original) else { throw CancellationError() }

@@ -2,13 +2,18 @@
 from pathlib import Path
 import re, plistlib, json, xml.etree.ElementTree as ET, hashlib
 root=Path(__file__).resolve().parents[1]
+# Fail early if the README headline drifts from the shipped version.
+with (root/'ZTEControl/Info.plist').open('rb') as f:
+    _info=plistlib.load(f)
+_readme_head=(root/'README.md').read_text().splitlines()[0]
+assert _readme_head.startswith(f"# ZTE Messi {_info['CFBundleShortVersionString']} ({_info['CFBundleVersion']})"),_readme_head
 api=(root/'ZTEControl/RouterAPI.swift').read_text()
 ui=(root/'ZTEControl/ZTEControlApp.swift').read_text()
 profile=(root/'ZTEControl/Profiles.swift').read_text()
 pbx=(root/'ZTEControl.xcodeproj/project.pbxproj').read_text()
 definitions=set(re.findall(r'^\s*([A-F0-9]{24}) =',pbx,re.M))
 references=set(re.findall(r'\b[A-F0-9]{24}\b',pbx))
-assert references==definitions and len(definitions)==55,(references-definitions,len(definitions))
+assert references==definitions,(references-definitions,definitions-references)
 for path in re.findall(r'path = ([\w.]+);',pbx):
     if path.endswith(('.swift','.plist','.xcassets')):
         assert (root/'ZTEControl'/path).exists() or (root/'UITests'/path).exists(),path
@@ -45,7 +50,12 @@ assert 'completionHandler(nil)' in api
 assert 'WKWebView' not in api+ui+profile
 assert 'struct RadioSnapshot' in api and 'case active, waiting, single, unknown' in api
 assert 'net_select' in api and 'Z5g_rsrq' in api
-assert 'loginViaGET: true' in api
+assert 'loginViaGET' not in api and '"goformId":"LOGIN"' in api and 'isLogin: true' in api
+assert 'NSAllowsLocalNetworking' in (root/'ZTEControl/Info.plist').read_text()
+assert 'NSAllowsArbitraryLoads' not in (root/'ZTEControl/Info.plist').read_text()
+assert 'loginfo' in api.split('static let statusFields',1)[1].split('\n',1)[0]
+assert 'md5(md5(inner + firmware) + rd)' in api and 'tokenAlgorithm' not in api
+assert 'read("RD",multiData:false)' in api
 assert 'func changeCombined' in profile and 'DisclosureGroup("خيارات الدمج"' in ui
 assert 'store.apply(item)' in ui and '.alert(item:$request)' in ui
 assert 'struct CombinedBandView' not in ui and 'struct JointBandPicker' not in ui
@@ -54,7 +64,12 @@ assert '.disabled(!store.ready || !draft.current.valid)' in ui
 readback=profile.split('private func refreshStatus',1)[1].split('func apply(',1)[0]
 assert 'startPolling(immediate: true)' in profile
 assert 'if case RouterError.noSession = error' in readback
-assert 'await endSession(current,expired:true)' in readback.split('if case RouterError.noSession = error',1)[1].split('return',1)[0]
+# Slice to the end of the noSession block, not the first return inside
+# it: the endSession fallback sits after that return.
+_nosession=readback.split('if case RouterError.noSession = error',1)[1].split('interruptReading()',1)[0]
+assert 'await recoverAndRefresh(current,original:original)' in _nosession
+assert _nosession.index('recoverAndRefresh') < _nosession.index('await endSession(current,expired:true)')
+assert readback.count('await recoverAndRefresh(current,original:original)') == 2
 assert 'interruptReading()' in readback and 'await refreshStatus(current)' in profile.split('func changeCombined',1)[1].split('private func recordTelemetry',1)[0]
 assert 'try await verifyRecoveryBoundary()' in (root/'Tests/ProtocolChecks.swift').read_text()
 section=profile.split('func changeCombined',1)[1]

@@ -36,21 +36,26 @@ import Darwin
 // Ignore Internet reachability metadata, DNS and interface list order. Capture
 // the local IPv4 route of the Wi-Fi interface that the path actually uses.
 private extension WiFiObservation {
+    // The router is reached over the local Wi-Fi link, so Internet
+    // reachability must not gate detection: a path can be unsatisfied or
+    // share cellular (Wi-Fi Assist) while the MC801A is still reachable
+    // at its private address. A Wi-Fi interface with a private IPv4
+    // address is enough to attempt the local connection; URLSession is
+    // already restricted to non-cellular, private-IP requests.
     static func sample(_ path:NWPath) -> Self {
-        switch path.status {
-        case .unsatisfied: return .unavailable
-        case .requiresConnection: return .pending
-        case .satisfied: break
-        @unknown default: return .unavailable
-        }
-        guard path.usesInterfaceType(.wifi), !path.usesInterfaceType(.cellular) else { return .unavailable }
         let interfaces = path.availableInterfaces.filter { $0.type == .wifi }
-        guard path.supportsIPv4, interfaces.count == 1, let wifi = interfaces.first else { return .pending }
+            .sorted { $0.name == "en0" && $1.name != "en0" }
+        guard !interfaces.isEmpty else { return .unavailable }
         let gateways = Set(path.gateways.compactMap { endpoint -> Data? in
             guard case .hostPort(.ipv4(let ip),_) = endpoint else { return nil }
             return ip.rawValue
         })
-        return localIPv4(name:wifi.name,index:Int(wifi.index),gateways:gateways)
+        for wifi in interfaces {
+            if case .usable(let route) = localIPv4(name:wifi.name,index:Int(wifi.index),gateways:gateways) {
+                return .usable(route)
+            }
+        }
+        return .pending
     }
 
     static func localIPv4(name:String,index:Int,gateways:Set<Data>) -> Self {
@@ -58,7 +63,6 @@ private extension WiFiObservation {
         guard getifaddrs(&head) == 0, let first = head else { return .pending }
         defer { freeifaddrs(first) }
         var cursor = head
-        var result:WiFiRoute?
         while let item = cursor {
             let entry = item.pointee
             cursor = entry.ifa_next
@@ -68,11 +72,17 @@ private extension WiFiObservation {
                   let mask = entry.ifa_netmask else { continue }
             let ip = addr.withMemoryRebound(to:sockaddr_in.self,capacity:1) { $0.pointee.sin_addr.s_addr }
             let bits = mask.withMemoryRebound(to:sockaddr_in.self,capacity:1) { $0.pointee.sin_addr.s_addr }
-            guard ip != 0, bits != 0, result == nil else { return .pending }
-            result = WiFiRoute(index:index,address:ip,mask:bits,gateways:gateways)
+            // Skip unset and link-local addresses; accept the first private
+            // IPv4 even when the interface carries additional aliases.
+            let host = UInt32(bigEndian: ip)
+            let firstOctet = host >> 24, secondOctet = (host >> 16) & 0xFF
+            let isPrivate = firstOctet == 10
+                || (firstOctet == 172 && (16...31).contains(secondOctet))
+                || (firstOctet == 192 && secondOctet == 168)
+            guard ip != 0, bits != 0, isPrivate else { continue }
+            return .usable(WiFiRoute(index:index,address:ip,mask:bits,gateways:gateways))
         }
-        guard let result else { return .pending }
-        return .usable(result)
+        return .pending
     }
 }
 
@@ -247,7 +257,7 @@ struct ContentView: View {
                 Text("اختر القياس الذي تحتاجه. يبدأ كل اختبار خارجي بطلبك.").foregroundStyle(.secondary)
                 if store.connected == nil {
                     Button("الأجهزة والإعدادات") { store.tab = MessiTab.settings.rawValue }
-                        .buttonStyle(.bordered).accessibilityIdentifier("advanced-connect")
+                        .buttonStyle(.bordered).accessibilityIdentifier("diagnostics-connect")
                 }
                 NavigationLink { AimingView(store:store) } label: {
                     Label("توجيه الأنتينا",systemImage:MessiDesign.Symbol.antenna).frame(minHeight:44).surface()
@@ -351,6 +361,8 @@ struct BandView: View {
     @State private var more = false
     @State private var joint = false
     @State private var request: BandRequest?
+    @State private var seededLTEEpoch = -1
+    @State private var seededNREpoch = -1
     @State private var notice = ""
     @State private var addRouter = false
     @State private var showNetworkMode = false
@@ -438,9 +450,11 @@ struct BandView: View {
                          secondaryButton:.cancel(Text("إلغاء")))
         }
         .onChange(of:store.connected?.id) { _ in
-            request = nil; notice = ""
+            request = nil; notice = ""; seededLTEEpoch = -1; seededNREpoch = -1
             if store.connected == nil { draft = BandDraft(); joint = false; more = false }
         }
+        .onChange(of:store.lastUpdate) { _ in seedDraftFromConfigured() }
+        .onAppear { seedDraftFromConfigured() }
     }
     private var connection: some View {
         HStack(spacing:9) {
@@ -641,6 +655,35 @@ struct BandView: View {
             return (nr ? "5G" : "4G") + " • المطبّق: " + before + "، اختيارك: " + after
         }.joined(separator:"\n")
     }
+    // Start from the mask the router already reports so the user edits a
+    // real selection instead of facing a locked apply button with an empty
+    // draft. Seed each generation once per connection epoch, but do not
+    // consume the attempt while its mask is missing or unreadable: retry
+    // on later readings. A choice the user already made is never
+    // overwritten and also settles that generation for this epoch.
+    private func seedDraftFromConfigured() {
+        guard store.connected != nil, store.lastUpdate != nil else { return }
+        var seeded = false
+        if seededLTEEpoch != store.epoch {
+            if draft.lte.valid { seededLTEEpoch = store.epoch }
+            else if let configured = BandAudit.configured(snapshot,nr:false), !configured.isEmpty,
+                    configured.isSubset(of:Set(RouterProtocol.lteBands)) {
+                draft.lte = BandChoice(values:configured)
+                seededLTEEpoch = store.epoch
+                seeded = true
+            }
+        }
+        if seededNREpoch != store.epoch {
+            if draft.nr.valid { seededNREpoch = store.epoch }
+            else if let configured = BandAudit.configured(snapshot,nr:true), !configured.isEmpty,
+                    configured.isSubset(of:Set(RouterProtocol.nrBands)) {
+                draft.nr = BandChoice(values:configured)
+                seededNREpoch = store.epoch
+                seeded = true
+            }
+        }
+        if seeded { more = !Set(draft.extras).isDisjoint(with:draft.current.values) }
+    }
     private func stage(_ both: Bool) {
         guard let id = store.connected?.id else { return }
         notice = ""
@@ -709,6 +752,11 @@ struct BandView: View {
                 }
             } else {
                 Text("اختر ترددًا أو أكثر، أو اضغط تلقائي").font(.footnote).foregroundStyle(.secondary)
+            }
+            if draft.current.valid && !store.ready {
+                Text(store.readOnlyReason ?? (!store.targetVerified ? "للقراءة فقط • تعذّر تأكيد الطراز" :
+                     store.connected == nil ? "اتصل بالراوتر أولًا" : "بانتظار قراءة حديثة من الراوتر"))
+                    .font(.footnote).foregroundStyle(.orange)
             }
             Button { stage(false) } label: {
                 Label(draft.current.automatic ? "استعادة التلقائي لـ " + draft.generation : "تطبيق ترددات " + draft.generation,

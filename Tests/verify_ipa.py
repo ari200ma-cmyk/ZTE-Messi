@@ -3,6 +3,9 @@ from pathlib import Path
 from artifact_path import artifact_path
 path = Path(sys.argv[1])
 assert path.name == Path(artifact_path()).name
+source_plist = plistlib.loads((Path(__file__).resolve().parents[1]/"ZTEControl/Info.plist").read_bytes())
+version = source_plist["CFBundleShortVersionString"]
+build = source_plist["CFBundleVersion"]
 root = "Payload/ZTEControl.app/"
 with zipfile.ZipFile(path) as archive:
     assert archive.testzip() is None
@@ -13,7 +16,7 @@ with zipfile.ZipFile(path) as archive:
     plist = plistlib.loads(archive.read(root+"Info.plist"))
     assert plist["CFBundleIdentifier"] == "com.nasser.ztecontrol"
     assert plist["CFBundleDisplayName"] == "zte Messi"
-    assert plist["CFBundleShortVersionString"] == "0.7.3" and plist["CFBundleVersion"] == "16"
+    assert plist["CFBundleShortVersionString"] == version and plist["CFBundleVersion"] == build
     assert plist["CFBundleSupportedPlatforms"] == ["iPhoneOS"] and plist["UIDeviceFamily"] == [1]
     assert plist["MinimumOSVersion"] == "16.0" and plist["NSLocalNetworkUsageDescription"]
     assert plist["CFBundleExecutable"] == "ZTEControl" and root+"Assets.car" in names
@@ -32,11 +35,11 @@ with zipfile.ZipFile(path) as archive:
         pos += size
     assert platforms == [2]
     assert b"-offline-radio" not in code and b"-dashboard-fixture" not in code and b"-wide-fixture" not in code
-    for argument in (b"-sa-with-stale-lte",b"-band-fixture",b"-neighbor-fixture",b"-neighbor-scan-fixture",b"-nr-lock-fixture",b"nr-lock-switch-fixture",b"-bands-capture-grid"):
+    for argument in (b"-sa-with-stale-lte",b"-band-fixture",b"-neighbor-fixture",b"-neighbor-scan-fixture",b"-nr-lock-fixture",b"nr-lock-switch-fixture",b"-bands-capture-grid",b"-conflict",b"-lte-plus",b"-missing-lte-band",b"-bands-capture-shortcuts",b"-ui-toolkit-large-type",b"-offline-radio",b"-wide-fixture"):
         assert argument not in code
     assert b"DO-NOT-SAVE" not in code
-report = f"""### zte Messi 0.7.3 (16)
-- Passed project, diagnostic, protocol and 23 offline transport scenarios plus advanced model and command fixtures
+report = f"""### zte Messi {version} ({build})
+- Passed project, diagnostic, protocol and 24 offline transport scenarios plus advanced model and command fixtures
 - Unsigned IPA checked for iPhoneOS, arm64, iOS 16+, app icon assets and archive integrity
 - No live device or router test
 - SHA-256 `{hashlib.sha256(path.read_bytes()).hexdigest()}`

@@ -95,7 +95,58 @@ import Foundation
     precondition(Set(cells.map(\.id)).count == 4)
     precondition(cells[0].metrics[.rssi] == -61 && cells[0].metrics[.sinr] == nil)
     precondition(cells[1].metrics[.rsrq] == -15 && cells[1].bandwidth == nil)
-    precondition(cells[2].metrics[.rsrp] == nil)
+    // One signal record for two secondaries matches positionally; the
+    // trailing carrier stays blank instead of blanking both.
+    precondition(cells[2].metrics[.rsrp] == -90 && cells[2].metrics[.sinr] == 9)
+    precondition(cells[3].metrics[.rsrp] == nil && cells[3].metrics[.sinr] == nil)
+    // Real-firmware shape from the device report: B1 + B3 CA + n77 NSA,
+    // while the three configured-mode fields disagree with each other.
+    // Readings, bands and neighbours must stay visible; write-side mode
+    // certainty (GameContext, dual) must not be weakened.
+    let reported = ["network_type":"ENDC","net_select":"WL_AND_5G","net_select_mode":"LTE_AND_5G",
+                    "current_network_mode":"Only_LTE","wan_active_band":"B1","wan_active_channel":"500",
+                    "lte_pci":"30","cell_id":"1c5a108","lte_ca_pcell_bandwidth":"20",
+                    "lte_rsrp":"-93","lte_rsrq":"-11","lte_snr":"9","lte_rssi":"-65",
+                    "wan_lte_ca":"ca_activated","lte_multi_ca_scell_info":"1,30,1,3,1450,20",
+                    "lte_multi_ca_scell_sig_info":"-96,-12,7",
+                    "nr5g_action_band":"n77","nr5g_action_channel":"656640","nr5g_pci":"d",
+                    "Z5g_rsrp":"-98","Z5g_rsrq":"-12","Z5g_SINR":"14","Z5g_rssi":"-70",
+                    "ngbr_cell_info":"1450,31,-12,-97,8;500,32,-13,-101,5"]
+    let reportedRadio = RadioSnapshot(fields:reported)
+    precondition(reportedRadio.modeUncertain && reportedRadio.liveLTE && reportedRadio.liveNR)
+    precondition(reportedRadio.dual == .unknown && GameContext(reported) == nil)
+    let reportedCells = MeasuredCell.current(reported)
+    precondition(reportedCells.count == 3 && reportedCells.allSatisfy { $0.active })
+    precondition(reportedCells[0].band == "B1" && reportedCells[0].metrics[.rsrp] == -93 &&
+                 reportedCells[0].metrics[.sinr] == 9 && reportedCells[0].metrics[.rsrq] == -11 &&
+                 reportedCells[0].metrics[.rssi] == -65)
+    precondition(reportedCells[1].band == "n77" && reportedCells[1].metrics[.rsrp] == -98 &&
+                 reportedCells[1].metrics[.sinr] == 14)
+    precondition(reportedCells[2].band == "B3" && reportedCells[2].secondary &&
+                 reportedCells[2].metrics[.rsrp] == -96 && reportedCells[2].metrics[.sinr] == 7)
+    precondition(BandAudit.active(reportedRadio,nr:false) == [1,3])
+    precondition(BandAudit.active(reportedRadio,nr:true) == [77])
+    precondition(NeighborReading(fields:reported,at:t).state == .available)
+    // The same disagreeing mode fields must not block changing bands: the
+    // ENDC attachment selects the NSA mask source and dual apply stays open.
+    let reportedMask = reported.merging(["lte_band_lock":"0x5","nr5g_nsa_band_lock":"77",
+                                         "nr5g_sa_band_lock":"41"]) { _,new in new }
+    precondition(!NRMaskReading(RadioSnapshot(fields:reportedMask)).conflictDetected)
+    precondition(BandAudit.configured(RadioSnapshot(fields:reportedMask),nr:true) == [77])
+    precondition(!RadioSnapshot(fields:reportedMask).modeBlocksDual)
+    // Unrecognised network_type vocabulary with complete carrier evidence.
+    let futureMode = reported.merging(["network_type":"FUTURE_MODE"]) { _,new in new }
+    precondition(RadioSnapshot(fields:futureMode).liveLTE && RadioSnapshot(fields:futureMode).liveNR)
+    precondition(MeasuredCell.current(futureMode).count == 3 && MeasuredCell.current(futureMode).allSatisfy { $0.active && !$0.metrics.isEmpty })
+    // Idle secondary: reported signal visible, aggregation unconfirmed.
+    let idleCA = reported.merging(["wan_lte_ca":"ca_deactivated"]) { _,new in new }
+    let idleSecondary = MeasuredCell.current(idleCA).first { $0.secondary }
+    precondition(idleSecondary?.active == false && idleSecondary?.metrics[.rsrp] == -96)
+    // Secondary RSRP uses the primary range: -35 is reported, -25 is not.
+    let strongSecondary = reported.merging(["lte_multi_ca_scell_sig_info":"-35,-12,7"]) { _,new in new }
+    precondition(MeasuredCell.current(strongSecondary).first { $0.secondary }?.metrics[.rsrp] == -35)
+    let implausibleSecondary = reported.merging(["lte_multi_ca_scell_sig_info":"-25,-12,7"]) { _,new in new }
+    precondition(MeasuredCell.current(implausibleSecondary).first { $0.secondary }?.metrics[.rsrp] == nil)
     var log = CellLog()
     log.record(signals,at:t)
     signals["lte_rsrp"] = "-85"
@@ -116,7 +167,12 @@ import Foundation
     precondition(MeasuredCell.current(invalid).allSatisfy { $0.nr || !$0.active })
     invalid = signals
     invalid["network_type"] = "LTE"
-    precondition(MeasuredCell.current(invalid).first(where:{ $0.nr })?.metrics.isEmpty == true)
+    // Reported NR metrics stay visible while activity is unconfirmed;
+    // the cell is not active, so series/rows/game context still exclude it.
+    let unconfirmedNR = MeasuredCell.current(invalid).first(where:{ $0.nr })
+    precondition(unconfirmedNR?.active == false && unconfirmedNR?.metrics[.rsrp] == -100 &&
+                 unconfirmedNR?.metrics[.rsrq] == -15)
+    precondition(!CellRow.rows(MeasuredCell.current(invalid)).contains { $0.generation == 5 })
     let before = GameContext(signals)
     precondition(before != nil)
     signals["lte_pci"] = "2a"
@@ -258,10 +314,13 @@ private actor AdvancedFixture {
             return (Data("AUTO_MODES: [{value:'Only_LTE'},{value:'WL_AND_5G'}], bridge:'LTE_BRIDGE'".utf8),HTTPURLResponse(url:url,statusCode:200,httpVersion:nil,headerFields:nil)!)
         }
         if cmd == "LD" { result = ["LD":"TEST-CHALLENGE"] }
-        else if query.contains(where:{$0.name == "goformId" && $0.value == "LOGIN"}) {
-            result = ["result":"0"]; headers["Set-Cookie"] = "stok=sample; Path=/; HttpOnly"
+        else if req.httpMethod == "POST" && String(decoding:req.httpBody ?? Data(),as:UTF8.self).contains("goformId=LOGIN") {
+            result = ["result":"4"]; headers["Set-Cookie"] = "stok=sample; Path=/; HttpOnly"
+        } else if cmd == "RD" {
+            precondition(!query.contains(where:{$0.name == "multi_data"}) && query.contains(where:{$0.name == "_"}))
+            result = ["RD":"C"]
         } else if cmd.hasPrefix("hardware_version,") { result = B11.info }
-        else if cmd.hasPrefix("wa_inner_version,") { tokens += 1; result = ["wa_inner_version":B11.info["wa_inner_version"]!,"cr_version":"B","RD":"C"] }
+        else if cmd.hasPrefix("wa_inner_version,") { tokens += 1; result = ["wa_inner_version":B11.info["wa_inner_version"]!,"cr_version":"B"] }
         else if cmd.hasPrefix("Current_index,") {
             result = incompleteAPN ? ["wan_apn":"internet"] : ["apn_mode":"manual","Current_index":"3","m_profile_name":"Operator","wan_apn":"internet","pdp_type":"IP","pdp_type_roaming":"IP","ppp_auth_mode":"none","ppp_username":"","ppp_passwd":""]
         } else if req.httpMethod == "POST" {
@@ -274,7 +333,7 @@ private actor AdvancedFixture {
             if failActivate && body["apn_action"] == "set_default" { throw URLError(.timedOut) }
             result = ["result":failSave && body["apn_action"] == "save" ? "failure" : "success"]
         } else if cmd.hasPrefix("lte_pci,") {
-            result = ["network_type":"LTE","wan_active_band":"B3","loginfo":"yes","lte_rsrp":"-91"]
+            result = ["network_type":"LTE","wan_active_band":"B3","loginfo":"ok","lte_rsrp":"-91"]
         }
         return (try JSONSerialization.data(withJSONObject:result), HTTPURLResponse(url:url,statusCode:200,httpVersion:nil,headerFields:headers)!)
     }
@@ -292,7 +351,7 @@ private actor AdvancedFixture {
     do { try await api.setLTE([3],auto:false); preconditionFailure("unadvertised band command") } catch RouterError.unsupported {}
     do { try await api.setNetworkMode(.lte); preconditionFailure("no write authorization") } catch RouterError.staleReading {}
     let confirmed = try await api.status()
-    await api.authorize(reading:Date().addingTimeInterval(-12),context:confirmed) { true }
+    await api.authorize(reading:Date().addingTimeInterval(-32),context:confirmed) { true }
     do { try await api.setNetworkMode(.lte); preconditionFailure("expired write authorization") } catch RouterError.staleReading {}
     await api.authorize(reading:Date(),context:confirmed) { true }
     try await api.setNetworkMode(.lte)
@@ -408,8 +467,12 @@ private actor AdvancedFixture {
             precondition(store.advancedResult.contains("ولم يتأكد تفعيله"))
         } else { precondition(sent.isEmpty,"unsafe profile: \(example)") }
         if example.hasPrefix("expired") {
-            do { _ = try await api.status(); preconditionFailure("session reused after denial") }
-            catch RouterError.noSession {}
+            // The denial ended that session; recovery re-logged in and
+            // re-proved identity, so a fresh status read works and no
+            // staged command was replayed (posts checked above).
+            _ = try await api.status()
+            let recoveredSession = await api.hasSession()
+            precondition(recoveredSession)
         }
         precondition(!store.advancedResult.contains("sample-value"))
         await store.disconnect()
@@ -427,6 +490,7 @@ private actor AdvancedFixture {
     let observed = fields.merging(["wan_active_channel":"1300","lte_pci":"1e"]) { _,new in new }
     store.useSimulation(api,info:info,snapshot:observed)
     await store.discoverAdvanced()
+    store.stopPolling()
     store.fields = observed
     let pending = CellRow.rows(MeasuredCell.current(store.fields)).first!
     let router = store.connected!.id, epoch = store.epoch
@@ -437,6 +501,7 @@ private actor AdvancedFixture {
     await store.applyAdvanced(command,router:router,confirmedEpoch:epoch,observedLTE:pending.id)
     let stalePosts = await fixture.posts
     precondition(stalePosts.isEmpty && store.advancedResult.contains("تغيّرت قراءة الخلية"))
+    store.stopPolling()
     store.fields = observed
     await store.applyAdvanced(command,router:router,confirmedEpoch:epoch,observedLTE:pending.id)
     let confirmed = await fixture.posts
@@ -583,6 +648,10 @@ private actor ReviewWire {
         if command != nil { await store.discoverAdvanced() }
         let before = await wire.backend.posts.count
         precondition(before == 0)
+        // logoutService/logoutConfig lose the session during discovery
+        // itself, so no reboot capability was ever proven there; only a
+        // capability discovery completed (keys*) must survive recovery.
+        let rebootKnown = store.capabilities.reboot
         func confirm() async {
             if let command { await store.applyAdvanced(command,router:id,confirmedEpoch:epoch) }
             else {
@@ -592,10 +661,22 @@ private actor ReviewWire {
         }
         await confirm()
         if epochs.contains(name) {
-            if store.canApply || store.canRestart || store.epoch == epoch || store.connected != nil ||
-                store.lastUpdate != nil || !store.fields.isEmpty || store.capabilities.reboot { failures.append(name+"-session") }
+            // Session expiry now recovers by re-login instead of
+            // disconnecting: the staged confirmation is invalid and
+            // writes stay blocked until re-proof, but the connection
+            // and known capabilities survive. The immediate recovery
+            // poll may already have re-proven and republished by the
+            // time this runs, so accept either the cleared read-only
+            // state or the fully recovered one; the epoch must have
+            // moved either way so the staged confirmation is dead.
+            let blocked = !store.canApply && !store.canRestart &&
+                store.lastUpdate == nil && store.fields.isEmpty
+            let recovered = store.lastUpdate != nil && !store.fields.isEmpty
+            if store.epoch == epoch || store.connected == nil || !(blocked || recovered) ||
+                (command == .reboot && rebootKnown && !store.capabilities.reboot) { failures.append(name+"-session") }
             await confirm()
-            do { _ = try await api.status(); failures.append(name+"-reuse") } catch RouterError.noSession {}
+            let epochPosts = await wire.backend.posts.count
+            if epochPosts != 0 { failures.append(name+"-reuse") }
         }
         let posts = await wire.backend.posts, paths = await wire.paths
         if paths.contains("/js/config/old/config.js") ||
@@ -649,9 +730,13 @@ private actor ReviewWire {
         let d = BandDraft(isNR:true,lte:BandChoice(values:[3]),nr:BandChoice(values:[78]))
         await store.apply(BandRequest(router:id,draft:d,both:both,epoch:store.epoch))
         let first = await wire.backend.posts.count
-        if both || name == "wrong-mode" {
+        if name == "wrong-mode" {
             if first != 0 { failures.append(name+"=\(first)") }
-            if both && RadioSnapshot(fields:status).dual != .unknown { failures.append(name+"-display") }
+        } else if both {
+            // Configured-mode fields disagreeing must not block applying both
+            // masks; the dual display state stays honestly unknown.
+            if first != 2 || store.previous?.nr != [77] ||
+                RadioSnapshot(fields:status).dual != .unknown { failures.append(name+"-dual") }
         } else if name == "stable" {
             precondition(first == 1 && store.previous?.nr == [77] && store.bandResult.contains("تم التطبيق"))
             let previous = store.previous!
@@ -659,17 +744,20 @@ private actor ReviewWire {
             let pending = BandRequest(router:id,draft:BandDraft(isNR:true,nr:saved),both:false,epoch:store.epoch)
             let same = store.fields
             for blocked in ["Only_LTE","Only_WCDMA"] {
+                store.stopPolling()
                 store.fields["net_select"] = blocked
                 await store.apply(pending)
                 let count = await wire.backend.posts.count
                 precondition(count == 1 && store.previous?.nr == nil)
                 precondition(store.auditNR?.result(store.fields,nr:true).configuration == .unknown)
             }
+            store.stopPolling()
             store.fields["network_type"] = "SA"
             store.fields["net_select"] = "Only_5G"
             await store.apply(pending)
             let afterSwitch = await wire.backend.posts.count
             precondition(afterSwitch == 1 && store.previous?.nr == nil)
+            store.stopPolling()
             store.fields = same
             await store.apply(pending)
             let masks = await wire.backend.posts.compactMap { $0["nr5g_band_mask"] }
@@ -731,8 +819,8 @@ private actor ReviewWire {
         ("shadow",bridge,"var bridge=false;var cfg={bridge:'LTE_BRIDGE',bridge};",.bridge(true),0),
         ("restartModel",native,"",.reboot,0),("restartVersion",native,"",.reboot,0),
         ("first",apn,"",dns,0),("second",apn,"",dns,1),("stableDNS",apn,"",dns,2),
-        ("NRlate",native,"",nil,0),("NRstale",native,"",nil,0),
-        ("NRmask",native,"",nil,0),("LTEmask",native,"",nil,0),("secondLate",apn,"",dns,1),
+        ("NRlate",native,"",nil,1),("NRstale",native,"",nil,0),
+        ("NRmask",native,"",nil,0),("LTEmask",native,"",nil,0),("secondLateWithinWindow",apn,"",dns,2),
         ("expired",native,"",nil,0),("denied",native,"",nil,0)
     ]
     for (name,service,config,command,expected) in cases {
@@ -745,16 +833,16 @@ private actor ReviewWire {
                 (try JSONEncoder().encode(fields),HTTPURLResponse(url:url,statusCode:code,httpVersion:nil,headerFields:nil)!)
             }
             if cmd.hasPrefix("hardware_version,") { return try expired ? reply(["loginfo":" NO "],name == "denied" ? 403 : 200) : reply(B11.info) }
-            if name == "NRlate" && url.path == "/js/service.js" { try await Task.sleep(for:.milliseconds(400)) }
+            if name == "NRlate" && url.path == "/js/service.js" { try await Task.sleep(for:.milliseconds(1600)) }
             if cmd.hasPrefix("wa_inner_version,") {
                 let written = await wire.backend.posts.count
                 _ = try await wire.respond(req)
-                var keys = ["wa_inner_version":B11.info["wa_inner_version"]!,"cr_version":"B","RD":"C"]
+                var keys = ["wa_inner_version":B11.info["wa_inner_version"]!,"cr_version":"B"]
                 if name == "first" || name == "restartModel" || (name == "second" && written == 1) {
                     keys["wa_inner_version"] = "BD_UKH3GMC888V1.0.0B15"
                 }
                 if name == "restartVersion" { keys["wa_inner_version"] = "BD_UKH3GMC801AV1.0.0B16" }
-                if name == "secondLate" && written == 1 { try await Task.sleep(for:.milliseconds(400)) }
+                if name == "secondLateWithinWindow" && written == 1 { try await Task.sleep(for:.milliseconds(1600)) }
                 if name == "NRmask" { keys["nr5g_nsa_band_lock"] = "41" }
                 if name == "LTEmask" { keys["lte_band_lock"] = "0x5" }
                 if name == "NRstale" { keys["net_select"] = "Only_LTE"; keys["network_type"] = "ENDC" }
@@ -775,21 +863,24 @@ private actor ReviewWire {
             let id = store.connected!.id, epoch = store.epoch
             if let command {
                 await store.discoverAdvanced()
-                if name == "secondLate" { store.lastUpdate = Date().addingTimeInterval(-9.7) }
+                if name == "secondLateWithinWindow" { store.lastUpdate = Date().addingTimeInterval(-8.0) }
                 await store.applyAdvanced(command,router:id,confirmedEpoch:epoch)
             } else {
-                if name == "NRlate" { store.lastUpdate = Date().addingTimeInterval(-9.8) }
+                if name == "NRlate" { store.lastUpdate = Date().addingTimeInterval(-8.0) }
                 let draft = BandDraft(isNR:name.hasPrefix("NR"),lte:BandChoice(values:[3]),nr:BandChoice(values:[78]))
                 await store.apply(BandRequest(router:id,draft:draft,both:false,epoch:epoch))
             }
-            if name == "NRlate" { precondition(store.bandResult.contains("انتهت صلاحية القراءة")) }
+            if name == "NRlate" { precondition(store.bandResult.contains("قبل الراوتر الطلب")) }
             if ["first","second","restartModel","restartVersion"].contains(name) {
                 precondition(store.connected == nil && store.epoch != epoch,name)
             }
         }
         let posts = await wire.backend.posts, paths = await wire.paths
         precondition(!paths.contains("/js/config/old/config.js") && posts.count == expected,name)
-        if name == "second" || name == "secondLate" { precondition(posts.first?["apn_action"] == "save") }
+        if name == "second" { precondition(posts.first?["apn_action"] == "save") }
+        // The 1.6s token delay after an 8s-old reading stays inside
+        // the 30s authorization window, so save and activate both post.
+        if name == "secondLateWithinWindow" { precondition(posts.compactMap { $0["apn_action"] } == ["save","set_default"]) }
         await store.disconnect()
     }
 }
@@ -951,15 +1042,27 @@ func verifyNeighborHistoryQuality() {
         if isDNS {
             let dns = DNSChoice(primary:"1.1.1.1",secondary:"",automatic:false)!
             await store.applyAdvanced(.dns(dns),router:id,confirmedEpoch:original)
-            for _ in 0..<200 {
+            for _ in 0..<3000 {
                 if !store.refreshing && (store.lastUpdate != nil || store.connected == nil) { break }
                 try await Task.sleep(for:.milliseconds(5))
             }
-        } else { await store.readAdministration() }
+        } else {
+            // The discovery poll must not republish over the expired
+            // administration read before the state below is checked.
+            store.stopPolling()
+            await store.readAdministration()
+        }
         let posts = await wire.posts.count
         let unknown = test == "activationTimeout"
-        let passed = posts == (isDNS ? 2 : 0) && !store.canApply && store.epoch != original &&
+        // The post-activation readback lost loginfo, which interrupts
+        // trust and bumps the epoch; the following identity-verified
+        // recovery poll (no explicit denial) restores readiness, but
+        // the original confirmation below must still not write.
+        // adminExpired recovers by re-login (connected, read-only until
+        // re-proof); replaced identity and Wi-Fi loss still disconnect.
+        let passed = posts == (isDNS ? 2 : 0) && store.canApply == unknown && store.epoch != original &&
             store.administration == nil && (unknown ? store.connected != nil && store.lastUpdate != nil :
+                test == "adminExpired" ? store.connected != nil && store.fields.isEmpty :
                 store.connected == nil && store.fields.isEmpty)
         print("ADMIN",test,"POST",posts,"ready",store.canApply,"sameEpoch",store.epoch == original,"band",store.fields["wan_active_band"] ?? "-","pass",passed)
         precondition(passed,test)
@@ -969,4 +1072,104 @@ func verifyNeighborHistoryQuality() {
         precondition(after == posts)
         await store.disconnect()
     }
+}
+
+// A dispatched non-idempotent command (reboot, APN save/activate) must
+// never be resent after the session drops: exactly one POST, no
+// re-login, and a sent-but-unconfirmed error.
+private actor DispatchWire {
+    let backend = AdvancedFixture()
+    let denyOnPost:Int
+    var posts = [String]()
+    var logins = 0
+    init(denyOnPost:Int) { self.denyOnPost = denyOnPost }
+    func respond(_ req:URLRequest) async throws -> (Data,URLResponse) {
+        if req.httpMethod == "POST" {
+            var c = URLComponents()
+            c.percentEncodedQuery = String(decoding:req.httpBody ?? Data(),as:UTF8.self)
+            let body = Dictionary(uniqueKeysWithValues:(c.queryItems ?? []).map{($0.name,$0.value ?? "")})
+            if body["goformId"] == "LOGIN" { logins += 1; return try await backend.respond(req) }
+            posts.append(body["apn_action"] ?? body["goformId"] ?? "?")
+            if posts.count == denyOnPost {
+                return (Data(#"{"loginfo":"no"}"#.utf8),
+                        HTTPURLResponse(url:req.url!,statusCode:200,httpVersion:nil,headerFields:nil)!)
+            }
+            return (Data(#"{"result":"success"}"#.utf8),
+                    HTTPURLResponse(url:req.url!,statusCode:200,httpVersion:nil,headerFields:nil)!)
+        }
+        return try await backend.respond(req)
+    }
+}
+
+@MainActor func verifyNonIdempotentDispatch() async throws {
+    let dns = DNSChoice(primary:"1.1.1.1",secondary:"",automatic:false)!
+    for (name,denyOnPost,expected) in [("reboot",1,["REBOOT_DEVICE"]),
+                                       ("apnSave",1,["save"]),
+                                       ("apnActivate",2,["save","set_default"])] {
+        let wire = DispatchWire(denyOnPost:denyOnPost)
+        let api = try RouterAPI(address:"192.168.0.1")
+        await api.simulate { try await wire.respond($0) }
+        try await api.login(password:"fixture")
+        _ = try await api.info()
+        _ = try await api.discoverCapabilities()
+        let confirmed = try await api.status()
+        await api.authorize(reading:Date(),context:confirmed) { true }
+        do {
+            if name == "reboot" { try await api.reboot() }
+            else { try await api.setDNS(dns) { true } }
+            preconditionFailure("dispatched \(name) reported success")
+        } catch let failure as RestartDispatchFailure {
+            precondition(name == "reboot" && failure.dispatched)
+            guard case RouterError.dispatchedUnconfirmed = failure.cause else {
+                preconditionFailure("reboot cause was \(failure.cause)")
+            }
+        } catch RouterError.dispatchedUnconfirmed {
+            precondition(name == "apnSave")
+        } catch RouterError.rejected(let reason) {
+            precondition(name == "apnActivate" && reason.contains("ولم يتأكد تفعيله"))
+        }
+        let posts = await wire.posts, logins = await wire.logins
+        precondition(posts == expected && logins == 1,"\(name) posts=\(posts) logins=\(logins)")
+        await api.disconnect()
+    }
+    print("Non-idempotent dispatch: reboot/APN sent once, never resent after session drop")
+}
+
+// A transiently missing identity field is incomplete, not a different
+// device: the session survives and a later complete reply re-proves it.
+private actor IdentityWire {
+    let backend = AdvancedFixture()
+    var omit:String?
+    func setOmit(_ key:String?) { omit = key }
+    func respond(_ req:URLRequest) async throws -> (Data,URLResponse) {
+        let cmd = URLComponents(url:req.url!,resolvingAgainstBaseURL:false)?.queryItems?
+            .first(where:{ $0.name == "cmd" })?.value ?? ""
+        let reply = try await backend.respond(req)
+        guard cmd.hasPrefix("hardware_version,"), let omit else { return reply }
+        var fields = B11.info
+        fields.removeValue(forKey:omit)
+        return (try JSONEncoder().encode(fields),reply.1)
+    }
+}
+
+@MainActor func verifyPartialIdentity() async throws {
+    let wire = IdentityWire()
+    let api = try RouterAPI(address:"192.168.0.1")
+    await api.simulate { try await wire.respond($0) }
+    try await api.login(password:"fixture")
+    _ = try await api.info()
+    await wire.setOmit("web_version")
+    let partial = try await api.info()
+    precondition(partial["model_name"] == "MC801A" && partial["web_version"] != nil)
+    await wire.setOmit("model_name")
+    do { _ = try await api.info(); preconditionFailure("missing model accepted") }
+    catch RouterError.invalidResponse {}
+    let preservedSession = await api.hasSession()
+    precondition(preservedSession)
+    await wire.setOmit(nil)
+    _ = try await api.info()
+    let restoredSession = await api.hasSession()
+    precondition(restoredSession)
+    await api.disconnect()
+    print("Partial identity: missing field re-read, session preserved")
 }

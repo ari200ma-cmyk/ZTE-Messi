@@ -12,7 +12,23 @@ final class RouterUITests: XCTestCase {
         return app
     }
 
+    private func settle(_ seconds:TimeInterval = 0.6) {
+        let exp = expectation(description:"settle"); exp.isInverted = true
+        _ = XCTWaiter.wait(for:[exp],timeout:seconds)
+    }
+
+    private func wait(_ element:XCUIElement,_ predicate:String,timeout:TimeInterval = 5) {
+        let exp = expectation(for:NSPredicate(format:predicate),evaluatedWith:element)
+        XCTAssertEqual(XCTWaiter.wait(for:[exp],timeout:timeout),.completed)
+    }
+
+    private func tapWhenHittable(_ element:XCUIElement,timeout:TimeInterval = 8) {
+        wait(element,"isHittable == true",timeout:timeout)
+        element.tap()
+    }
+
     private func retainScreenshot(_ name:String, in app:XCUIApplication) {
+        settle()
         let image = XCTAttachment(screenshot:app.screenshot())
         image.name = name
         image.lifetime = .keepAlways
@@ -29,14 +45,14 @@ final class RouterUITests: XCTestCase {
         let menu = app.buttons["home-display"]
         XCTAssertTrue(menu.waitForExistence(timeout:7))
         menu.tap()
-        app.buttons["عرض محترف"].tap()
+        tapWhenHittable(app.buttons["عرض محترف"])
     }
 
     func testDashboardWidePresentationAndAccessibilityAudit() throws {
         let app = launch(["-offline-radio","-dashboard-fixture","-wide-fixture"])
         XCTAssertTrue(app.staticTexts["home-status"].waitForExistence(timeout:8))
         app.buttons["home-display"].tap()
-        app.buttons["عرض مبسّط"].tap()
+        tapWhenHittable(app.buttons["عرض مبسّط"])
         XCTAssertTrue(app.staticTexts["معاينة محلية · بيانات تجريبية"].exists)
         XCTAssertFalse(app.staticTexts["home-delay-unavailable"].exists)
         XCTAssertTrue(app.tabBars.buttons["الخلايا"].exists)
@@ -49,7 +65,7 @@ final class RouterUITests: XCTestCase {
         useProfessional(app)
         XCTAssertTrue(app.staticTexts["signal-4G"].waitForExistence(timeout:6))
         app.buttons["home-display"].tap()
-        app.buttons["عرض مبسّط"].tap()
+        tapWhenHittable(app.buttons["عرض مبسّط"])
     }
 
     func testLiveAntennaPresentationWithOfflineSamples() {
@@ -71,10 +87,10 @@ final class RouterUITests: XCTestCase {
         XCTAssertTrue(lte.isSelected)
         XCTAssertTrue(nr.exists)
         nr.tap()
-        XCTAssertTrue(nr.isSelected)
+        wait(nr,"isSelected == true")
         XCTAssertFalse(lte.isSelected)
         lte.tap()
-        XCTAssertTrue(lte.isSelected)
+        wait(lte,"isSelected == true")
     }
 
     func testWideBandsShowTheAppliedMaskSeparatelyFromDraft() {
@@ -89,7 +105,9 @@ final class RouterUITests: XCTestCase {
         }
         XCTAssertTrue(cards[1].label.contains("مطبّق"))
         XCTAssertTrue(cards[1].label.contains("ثانوي"))
-        XCTAssertFalse(cards[1].isSelected)
+        // The draft is seeded from the configured mask (B1 + B3) on appear,
+        // so both applied bands start selected for editing.
+        XCTAssertTrue(cards[0].isSelected && cards[1].isSelected)
         retainScreenshot("rtl-bands-430pt-applied",in:app)
         app.buttons["تحرير القناع"].tap()
         XCTAssertTrue(cards[0].isSelected && cards[1].isSelected)
@@ -180,6 +198,7 @@ final class RouterUITests: XCTestCase {
             openBands(app)
             let start = app.buttons[target]
             XCTAssertTrue(start.waitForExistence(timeout:8))
+            settle()
             let scroll = app.scrollViews.firstMatch
             let actionBar = app.descendants(matching:.any)["band-action-bar"].firstMatch
             XCTAssertTrue(start.isHittable)
@@ -279,10 +298,9 @@ final class RouterUITests: XCTestCase {
         management.tap()
 
         let devices = app.buttons["advanced-connect"]
-        XCTAssertTrue(devices.waitForExistence(timeout:5))
-        devices.tap()
+        tapWhenHittable(devices)
         XCTAssertTrue(app.navigationBars["الإعدادات"].waitForExistence(timeout:5))
-        XCTAssertTrue(app.buttons["إضافة راوتر"].isHittable)
+        wait(app.buttons["إضافة راوتر"],"isHittable == true")
         XCTAssertFalse(devices.exists)
     }
 
@@ -351,9 +369,9 @@ final class RouterUITests: XCTestCase {
         XCTAssertTrue(advanced.isHittable)
         advanced.tap()
         XCTAssertTrue(app.navigationBars["التحكم المتقدم"].waitForExistence(timeout:5))
-        app.buttons["advanced-connect"].tap()
+        tapWhenHittable(app.buttons["advanced-connect"])
         XCTAssertTrue(app.navigationBars["الإعدادات"].waitForExistence(timeout:5))
-        XCTAssertTrue(app.buttons["router-management"].isHittable)
+        wait(app.buttons["router-management"],"isHittable == true")
     }
 
     func testCellsSeparatesNeighborReadingFromServingAndServingHistory() {
@@ -361,15 +379,15 @@ final class RouterUITests: XCTestCase {
         let cells = app.tabBars.buttons["الخلايا"]
         XCTAssertTrue(cells.waitForExistence(timeout:8))
         cells.tap()
-        app.buttons["المجاورة"].tap()
+        tapWhenHittable(app.buttons["المجاورة"])
         XCTAssertTrue(app.buttons["read-neighbors"].waitForExistence(timeout:5))
         retainScreenshot("rtl-cells-430pt-neighbors",in:app)
-        XCTAssertTrue(app.staticTexts["cell-row-500-160"].exists)
+        XCTAssertTrue(app.staticTexts["cell-row-500-160"].waitForExistence(timeout:5))
         XCTAssertFalse(app.staticTexts["cell-row-1300-30"].exists)
-        app.buttons["السجل"].tap()
-        XCTAssertFalse(app.staticTexts["cell-row-500-160"].exists)
-        app.buttons["الجوار المبلّغ عنه"].tap()
-        XCTAssertTrue(app.staticTexts["cell-row-500-160"].exists)
+        tapWhenHittable(app.buttons["السجل"])
+        wait(app.staticTexts["cell-row-500-160"],"exists == false")
+        tapWhenHittable(app.buttons["الجوار المبلّغ عنه"])
+        XCTAssertTrue(app.staticTexts["cell-row-500-160"].waitForExistence(timeout:5))
     }
 
     func testNeighborScanShowsSeparateReadingsAfterTapping() {
@@ -377,12 +395,12 @@ final class RouterUITests: XCTestCase {
         let cells = app.tabBars.buttons["الخلايا"]
         XCTAssertTrue(cells.waitForExistence(timeout:8))
         cells.tap()
-        app.buttons["المجاورة"].tap()
+        tapWhenHittable(app.buttons["المجاورة"])
         let first = app.staticTexts["cell-row-500-160"]
         let second = app.staticTexts["cell-row-38650-320"]
         XCTAssertFalse(first.exists)
         XCTAssertFalse(second.exists)
-        app.buttons["read-neighbors"].tap()
+        tapWhenHittable(app.buttons["read-neighbors"])
         XCTAssertTrue(first.waitForExistence(timeout:8))
         XCTAssertTrue(second.waitForExistence(timeout:8))
         XCTAssertTrue(first.exists)
@@ -394,9 +412,10 @@ final class RouterUITests: XCTestCase {
         let app = launch(["-offline-radio","-missing-lte-band"])
         useProfessional(app)
         XCTAssertTrue(app.staticTexts["signal-4G"].waitForExistence(timeout:5))
-        XCTAssertTrue(app.staticTexts["signal-4G-band-unknown"].exists)
-        XCTAssertTrue(app.staticTexts["signal-4G-RSRP"].exists)
-        XCTAssertTrue(app.staticTexts["signal-4G-SINR"].exists)
+        XCTAssertTrue(app.staticTexts["signal-4G-band-unknown"].waitForExistence(timeout:5))
+        for _ in 0..<4 where !app.staticTexts["signal-4G-RSRP"].exists { app.swipeUp() }
+        XCTAssertTrue(app.staticTexts["signal-4G-RSRP"].waitForExistence(timeout:5))
+        XCTAssertTrue(app.staticTexts["signal-4G-SINR"].waitForExistence(timeout:5))
     }
 
     func testOpenAndDismissRouterEditor() {
@@ -416,9 +435,9 @@ final class RouterUITests: XCTestCase {
         let advanced = app.tabBars.buttons["التشخيص"]
         XCTAssertTrue(advanced.waitForExistence(timeout:10))
         advanced.tap()
-        XCTAssertTrue(app.buttons["advanced-connect"].waitForExistence(timeout:5))
+        XCTAssertTrue(app.buttons["diagnostics-connect"].waitForExistence(timeout:5))
         XCTAssertFalse(app.buttons["إعادة تشغيل الراوتر"].exists)
-        app.buttons["advanced-connect"].tap()
+        tapWhenHittable(app.buttons["diagnostics-connect"])
         XCTAssertTrue(app.buttons["إضافة راوتر"].waitForExistence(timeout:5))
     }
 

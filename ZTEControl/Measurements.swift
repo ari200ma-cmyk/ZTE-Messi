@@ -50,18 +50,21 @@ struct MeasuredCell: Identifiable {
             let width = nr ? ["nr5g_action_bandwidth","nr5g_bandwidth"].compactMap { RadioNumber.double(f[$0],range:0.1...400) }.first : radio.primaryBandwidth
             let active = nr ? radio.liveNR : radio.liveLTE
             guard band != nil || (active && !metrics.isEmpty) else { continue }
-            if !active { metrics.removeAll() }
+            // Reported metrics stay visible even when activity is not
+            // confirmed; the header labels that state and `active` still
+            // gates series, rows and game context.
             cells.append(Self(band:band,nr:nr,channel:ch,pci:pci,cellID:cid.map { String($0,radix:16) },bandwidth:width,
                               secondary:false,active:active,metrics:metrics))
         }
         var seen = Set<String>()
         let aggregated = radio.lteCAActive && cells.contains { !$0.nr && $0.active }
         for s in radio.secondary.prefix(16) {
+            // Reported secondary signal stays visible even before CA
+            // aggregation is confirmed; `active` still gates series, rows
+            // and game context, and the header says activity is unconfirmed.
             var metrics = [SignalMetric:Double]()
-            if aggregated {
-                metrics[.rsrp] = s.rsrp
-                metrics[.sinr] = s.sinr
-            }
+            metrics[.rsrp] = s.rsrp
+            metrics[.sinr] = s.sinr
             let cell = Self(band:"B\(s.band)",nr:false,channel:Int(s.channel),pci:s.pci.flatMap { Int($0) },
                             cellID:cells.first(where:{ !$0.nr && !$0.secondary })?.cellID,
                             bandwidth:s.bandwidth,secondary:true,active:aggregated,metrics:metrics)

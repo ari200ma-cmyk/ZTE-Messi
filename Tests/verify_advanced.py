@@ -12,6 +12,14 @@ for name in ('setNetworkMode','setDNS','setLTECell','setNRCell','setBridge','reb
 assert 'recordTelemetry' in store and 'startScan' in store and 'runProbe' in store
 assert 'AdvancedView(store:store)' in ui
 assert (root/'Tests/AdvancedChecks.swift').is_file()
+# loginfo is requested in polling only, where its value is "ok" for a
+# live session and contrary readings get the three-strike counter.
+assert 'loginfo' in api.split('static let statusFields',1)[1].split('\n',1)[0]
+assert 'loginfo' not in api.split('static let identityFields',1)[1].split('\n',1)[0]
+_models=(root/'ZTEControl/AdvancedModels.swift').read_text()
+assert 'loginfo' not in _models.split('static let keys = [',1)[1].split(']',1)[0]
+assert 'loginfo' not in _models.split('static let fields =',1)[1].split('\n',1)[0]
+assert 'loginfo' not in api.split('func administration()',1)[1].split('func info(',1)[0].split('read(',1)[1]
 print('PASS: advanced telemetry, commands, models and UI wiring')
 probe=(root/'ZTEControl/NetworkProbe.swift').read_text()
 assert 'ICMPEchoPacket' in probe and 'IP_BOUND_IF' in probe, 'Missing interface-restricted ICMP echo'
