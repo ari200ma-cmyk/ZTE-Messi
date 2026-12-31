@@ -10,7 +10,7 @@ struct DiagnosticReportView: View {
 
     var body: some View {
         VStack(alignment:.leading,spacing:8) {
-            Label("حالة الاتصال والقراءة",systemImage:"stethoscope").font(.headline)
+            MessiSectionHeader(title:"حالة الاتصال والقراءة",icon:"stethoscope",tint:MessiDesign.accent)
             Label(store.connected == nil ? "غير متصل بالراوتر" :
                   (store.lastUpdate == nil ? "بانتظار قراءة موثوقة" : "متصل"),systemImage:"wifi")
                 .font(.subheadline)
@@ -38,7 +38,7 @@ struct DiagnosticReportView: View {
                     Text("يتضمن التقرير نوع العملية والوقت والنتيجة فقط.").font(.caption).foregroundStyle(.secondary)
                 }.font(.subheadline)
             }
-        }.surface()
+        }.surface(tint:MessiDesign.accent)
     }
 }
 
@@ -127,7 +127,7 @@ struct CarrierList: View {
                                 }.accessibilityElement(children:.combine)
                             }
                         }
-                    }.surface()
+                    }.surface(tint:cell.nr ? MessiDesign.nr : MessiDesign.lte)
                 }
             }.padding()
         }.background(MessiDesign.canvas).navigationTitle("قراءات الحوامل")
@@ -175,7 +175,7 @@ struct AimingView: View {
                                            color:cell.nr ? MessiDesign.nr : MessiDesign.lte,nr:cell.nr)
                             }
                         }
-                    }.surface()
+                    }.surface(tint:cell.nr ? MessiDesign.nr : MessiDesign.lte)
                 }
                 Text("حرّك الراوتر ببطء وقارن القراءات. السهم يوضح الفرق عن القراءة السابقة، ولا يحدد اتجاه البرج. ينقطع الرسم إذا غابت القراءة أو تغيّرت الخلية.")
                     .font(.footnote).foregroundStyle(.secondary)
@@ -333,7 +333,7 @@ struct CellsView: View {
                 }
                 Toggle("إخفاء الخلايا دون " + metric.rawValue,isOn:$onlyMeasured).font(.subheadline)
                 if section == 1 {
-                    NeighborControls(store:store).surface()
+                    NeighborControls(store:store).surface(tint:MessiDesign.nr)
                     if store.scanUntil != nil || store.scanFinished {
                         Text("نتائج الفحص · \(store.neighbors.count)").font(.footnote)
                             .accessibilityIdentifier("neighbor-scan-results")
@@ -397,7 +397,7 @@ struct CellsView: View {
                                               observedNeighbor:section == 1 ? row.id : nil)
                 }.disabled(!store.canApply || (p == 0 && ch == 0) || (section == 1 && !store.canLockNeighbor(row.id)))
             }
-        }.surface()
+        }.surface(tint:row.generation == 5 ? MessiDesign.nr : MessiDesign.lte)
     }
 }
 
@@ -408,7 +408,7 @@ struct GamingView: View {
     @State private var selected: UUID?
     var body: some View {
         VStack(alignment:.leading,spacing:12) {
-            Text("قياس اتصال الألعاب").font(.headline)
+            MessiSectionHeader(title:"قياس اتصال الألعاب",icon:"gamecontroller",tint:MessiDesign.accent)
             TextField("وصف التجربة مثل قرب النافذة",text:$label)
                 .textFieldStyle(.roundedBorder).disabled(store.probing)
             Text("يبدأ القياس بطلبك عبر Wi-Fi إلى 1.1.1.1. يقيس ICMP زمن الرد وTCP إنشاء الاتصال على المنفذ 443. الوجهة ليست خادم اللعبة.")
@@ -427,7 +427,7 @@ struct GamingView: View {
             if let current = store.gameRecords.first(where:{ $0.id == selected }) ?? store.gameRecords.first {
                 comparison(current)
             }
-        }.surface().confirmationDialog("مسح الاختبارات المحفوظة؟",isPresented:$showClear) {
+        }.surface(tint:MessiDesign.accent).confirmationDialog("مسح الاختبارات المحفوظة؟",isPresented:$showClear) {
             Button("مسح",role:.destructive) { store.clearGames(); selected = nil }
         }
     }
@@ -437,7 +437,7 @@ struct GamingView: View {
     private func comparison(_ current:GameRecord) -> some View {
         VStack(alignment:.leading,spacing:12) {
             Divider()
-            Text("مقارنة محلية").font(.headline)
+            MessiSectionHeader(title:"مقارنة محلية",icon:"chart.bar",tint:MessiDesign.accent)
             Text(verbatim:measurementTitle(current))
                 .font(.subheadline.monospacedDigit())
             Text("نفس الوجهة والطريقة وعدد المحاولات والوضع والحوامل. الترتيب حسب أقل انتهاء للمهلة ثم زمن الرد ثم التذبذب.")

@@ -203,7 +203,7 @@ struct ContentView: View {
                         Button { editing = nil; showEditor = true } label: { Label("إضافة راوتر",systemImage:"plus").frame(maxWidth:.infinity).padding(6) }.buttonStyle(.bordered).tint(MessiDesign.accent).disabled(store.busy)
                         if let p = store.connected {
                             VStack(alignment:.leading,spacing:10) {
-                                Text("معلومات الجهاز").font(.headline)
+                                MessiSectionHeader(title:"معلومات الجهاز",icon:MessiDesign.Symbol.router)
                                 infoRow("الراوتر",p.name)
                                 infoRow("الشبكة",store.fields["network_type"])
                                 infoRow("وضع الشبكة",RadioSnapshot(fields:store.fields).configuredModeLabel)
@@ -253,7 +253,7 @@ struct ContentView: View {
     private var diagnostics: some View {
         ScrollView {
             VStack(alignment:.leading,spacing:12) {
-                Label("أدوات القياس",systemImage:MessiDesign.Symbol.advanced).font(.title2.bold())
+                MessiSectionHeader(title:"أدوات القياس",icon:MessiDesign.Symbol.advanced)
                 Text("اختر القياس الذي تحتاجه. يبدأ كل اختبار خارجي بطلبك.").foregroundStyle(.secondary)
                 if store.connected == nil {
                     Button("الأجهزة والإعدادات") { store.tab = MessiTab.settings.rawValue }
@@ -265,7 +265,7 @@ struct ContentView: View {
                 TrafficCard(meter:store.traffic,reset:store.resetPeaks)
                 GamingView(store:store)
                 VStack(alignment:.leading,spacing:8) {
-                    Text("وصول التطبيق إلى الراوتر").font(.headline)
+                    MessiSectionHeader(title:"وصول التطبيق إلى الراوتر",icon:MessiDesign.Symbol.router)
                     infoRow("مسار الشبكة اللاسلكية",wifiPath.status)
                     infoRow("القراءات المتعثرة",String(store.failedReads))
                     infoRow("مدة آخر طلب",store.lastRequestMetrics.map { "\($0.durationMS) ms" })
@@ -498,7 +498,7 @@ struct BandView: View {
             }.padding(typeSize.isAccessibilitySize ? 12 : 8)
                 .frame(maxWidth:.infinity,minHeight:44,alignment:.leading)
                 .background(selected ? color.opacity(0.12) : MessiDesign.panel,in:RoundedRectangle(cornerRadius:18))
-                .overlay(RoundedRectangle(cornerRadius:18).stroke(selected ? color : Color.clear,lineWidth:1.5))
+                .overlay(RoundedRectangle(cornerRadius:18).stroke(selected ? color : color.opacity(0.35),lineWidth:1.5))
         }.buttonStyle(.plain).accessibilityIdentifier(nr ? "band-generation-5G" : "band-generation-4G").accessibilityAddTraits(selected ? .isSelected : [])
     }
     private func select(_ value:BandChoice) {
@@ -768,6 +768,7 @@ struct BandView: View {
                 .accessibilityIdentifier("apply-draft")
                 .disabled(!store.ready || !draft.current.valid)
         }.padding(.horizontal,16).padding(.vertical,12).background(.ultraThinMaterial)
+            .overlay(alignment:.top) { Rectangle().fill(tint.opacity(0.55)).frame(height:1.5) }
             .accessibilityElement(children:.contain)
             .accessibilityIdentifier("band-action-bar")
     }
@@ -799,7 +800,7 @@ struct BandTile: View {
     private var tileLabel: some View {
         let foreground: Color = chosen ? MessiDesign.canvas : (live ? color : .white)
         let background: Color = chosen ? color : MessiDesign.panel
-        let outline: Color = live ? color : .clear
+        let outline: Color = chosen ? Color.white.opacity(0.85) : (live ? color : color.opacity(0.4))
         return VStack(spacing:6) {
             titleAndIcons
             if let frequency {
@@ -818,7 +819,7 @@ struct BandTile: View {
             .padding(.vertical,4)
             .foregroundStyle(foreground)
             .background(background,in:RoundedRectangle(cornerRadius:16))
-            .overlay(RoundedRectangle(cornerRadius:16).stroke(outline,lineWidth:1))
+            .overlay(RoundedRectangle(cornerRadius:16).stroke(outline,lineWidth:1.5))
     }
 
     private var compactBadge: String {

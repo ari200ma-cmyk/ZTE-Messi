@@ -71,16 +71,28 @@ struct DashboardView: View {
         else if !wifiAvailable { state = "بانتظار شبكة لاسلكية" }
         else { state = "غير متصل بالراوتر" }
         return VStack(alignment:.leading,spacing:10) {
-            Text(mock ? "جهاز تجريبي" : (store.connected?.name ?? "ZTE Messi")).font(.title2.bold())
-            Label(state,systemImage:fresh ? "checkmark.circle.fill" : "info.circle")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(fresh ? MessiDesign.accent : .white)
-                .accessibilityIdentifier("home-status")
+            HStack(alignment:.center,spacing:10) {
+                Image(systemName:MessiDesign.Symbol.router)
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(MessiDesign.accent)
+                    .frame(width:44,height:44)
+                    .background(MessiDesign.accent.opacity(0.14),in:RoundedRectangle(cornerRadius:13))
+                    .accessibilityHidden(true)
+                VStack(alignment:.leading,spacing:3) {
+                    Text(mock ? "جهاز تجريبي" : (store.connected?.name ?? "ZTE Messi")).font(.title2.bold())
+                    Label(state,systemImage:fresh ? "checkmark.circle.fill" : "info.circle")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(fresh ? MessiDesign.accent : .white)
+                        .accessibilityIdentifier("home-status")
+                }
+                Spacer(minLength:0)
+                if fresh { MessiStatusPill(text:"متصل الآن") }
+            }
             if !data.primary.isEmpty {
                 let network = data.primary.map { cell in
                     (cell.nr ? "5G" : "4G") + (cell.band.map { " · " + $0 } ?? "")
                 }.joined(separator:"    +    ")
-                Text(network).font(.subheadline.bold().monospacedDigit())
+                Text(network).font(.title3.bold().monospacedDigit())
                     .foregroundStyle(MessiDesign.accent)
                     .environment(\.layoutDirection,.leftToRight)
                     .accessibilityIdentifier("home-active-radios")
@@ -108,13 +120,13 @@ struct DashboardView: View {
                 Button("الأجهزة والإعدادات") { store.tab = MessiTab.settings.rawValue }
                     .buttonStyle(.bordered).frame(minHeight:44)
             }
-        }.surface()
+        }.surface(tint:fresh ? MessiDesign.accent : MessiDesign.warning)
     }
 
     private func metrics(_ data:DashboardEvidence) -> some View {
         let traffic = meter
         return VStack(alignment:.leading,spacing:10) {
-            Label("حركة الشبكة الفعلية",systemImage:"speedometer").font(.headline)
+            MessiSectionHeader(title:"حركة الشبكة الفعلية",icon:"speedometer")
             LazyVGrid(columns:[GridItem(.adaptive(minimum:typeSize.isAccessibilitySize ? 190 : 120))],spacing:8) {
                 DashboardNumber(title:"التنزيل",value:data.fresh ? traffic.down : nil,unit:"Mbps")
                 DashboardNumber(title:"الرفع",value:data.fresh ? traffic.up : nil,unit:"Mbps")
@@ -150,57 +162,101 @@ struct DashboardView: View {
     private var actions: some View {
         LazyVGrid(columns:[GridItem(.adaptive(minimum:typeSize.isAccessibilitySize ? 150 : 110))],spacing:8) {
             Button { store.tab = MessiTab.bands.rawValue } label: {
-                quickAction("الترددات",MessiDesign.Symbol.bands)
+                quickAction("الترددات",MessiDesign.Symbol.bands,MessiDesign.lte)
+            }
+            Button { store.tab = MessiTab.cells.rawValue } label: {
+                quickAction("الخلايا",MessiDesign.Symbol.cells,MessiDesign.nr)
             }
             NavigationLink { AimingView(store:store) } label: {
-                quickAction("توجيه الأنتينا",MessiDesign.Symbol.antenna)
+                quickAction("توجيه الأنتينا",MessiDesign.Symbol.antenna,MessiDesign.accent)
             }.accessibilityIdentifier("home-aim")
             Button { store.tab = MessiTab.diagnostics.rawValue } label: {
-                quickAction("التشخيص",MessiDesign.Symbol.advanced)
+                quickAction("التشخيص",MessiDesign.Symbol.advanced,MessiDesign.warning)
             }
         }.buttonStyle(.plain)
     }
 
-    private func quickAction(_ label:String,_ icon:String) -> some View {
+    private func quickAction(_ label:String,_ icon:String,_ tint:Color) -> some View {
         VStack(spacing:5) {
-            Image(systemName:icon).foregroundStyle(MessiDesign.accent).accessibilityHidden(true)
+            Image(systemName:icon).foregroundStyle(tint).accessibilityHidden(true)
             Text(label).fixedSize(horizontal:false,vertical:true)
         }.font(.subheadline.weight(.medium))
             .frame(maxWidth:.infinity,minHeight:58)
             .padding(6)
-            .background(MessiDesign.panel,in:RoundedRectangle(cornerRadius:12))
+            .background(MessiDesign.panel,in:RoundedRectangle(cornerRadius:16))
+            .overlay(RoundedRectangle(cornerRadius:16).stroke(tint.opacity(0.4),lineWidth:1))
     }
 
     private func recommendation(_ text:String) -> some View {
         VStack(alignment:.leading,spacing:8) {
-            Label("ملاحظة من القراءة الحالية",systemImage:"lightbulb").font(.headline)
+            MessiSectionHeader(title:"ملاحظة من القراءة الحالية",icon:"lightbulb",tint:MessiDesign.warning)
             Text(text).font(.footnote)
             NavigationLink("قارن من شاشة التوجيه") { AimingView(store:store) }
                 .frame(minHeight:44)
-        }.surface()
+        }.surface(tint:MessiDesign.warning)
     }
 
     private func quality(_ data:DashboardEvidence) -> some View {
-        VStack(alignment:.leading,spacing:8) {
-            Text("الإشارة الحالية").font(.headline)
+        VStack(alignment:.leading,spacing:10) {
+            MessiSectionHeader(title:"الإشارة الحالية",icon:MessiDesign.Symbol.signal)
             if data.primary.isEmpty { Text("لا توجد قراءة مؤكدة").foregroundStyle(.secondary) }
             ForEach(data.primary) { cell in
                 if professional {
                     SignalCard(cell:cell)
                 } else {
-                    HStack {
-                        Text(cell.nr ? "5G" : "4G").foregroundStyle(cell.nr ? MessiDesign.nr : MessiDesign.lte)
-                            .accessibilityIdentifier("signal-" + (cell.nr ? "5G" : "4G"))
-                        Text(cell.band ?? "التردد غير معروف")
-                        Spacer(minLength:4)
-                        DashboardNumber(title:"قوة الإشارة",value:cell.metrics[.rsrp],unit:"dBm")
-                    }.font(.subheadline.bold())
+                    signalGauges(cell)
                 }
             }
             if store.connected != nil {
                 NavigationLink("كل الحوامل وقياساتها") { CarrierList(store:store) }.frame(minHeight:44)
             }
         }.surface()
+    }
+
+    /// Circular gauges for the simple dashboard, as approved in the
+    /// mockup. Values come only from the current reading; a missing
+    /// metric shows «غير متاح» instead of an invented number.
+    private func signalGauges(_ cell:MeasuredCell) -> some View {
+        let tint = cell.nr ? MessiDesign.nr : MessiDesign.lte
+        return VStack(alignment:.leading,spacing:8) {
+            HStack(spacing:8) {
+                Text(cell.nr ? "5G" : "4G").foregroundStyle(tint)
+                    .accessibilityIdentifier("signal-" + (cell.nr ? "5G" : "4G"))
+                Text(cell.band ?? "التردد غير معروف")
+                Spacer(minLength:4)
+                if let channel = cell.channel {
+                    Text(String(channel)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                        .environment(\.layoutDirection,.leftToRight)
+                }
+            }.font(.subheadline.bold())
+            LazyVGrid(columns:[GridItem(.adaptive(minimum:typeSize.isAccessibilitySize ? 120 : 70))],spacing:10) {
+                ForEach(SignalMetric.allCases,id:\.self) { metric in
+                    let value = cell.metrics[metric]
+                    VStack(spacing:4) {
+                        if let value {
+                            Gauge(value:value,in:metric.range) {
+                                Text(metric.rawValue)
+                            } currentValueLabel: {
+                                Text(technicalNumber(value)).minimumScaleFactor(0.6)
+                            }
+                            .gaugeStyle(.accessoryCircular)
+                            .tint(tint)
+                            Text(metric.unit).font(.caption2).foregroundStyle(.secondary)
+                        } else {
+                            Text("—").font(.title2).foregroundStyle(.secondary)
+                            Text("غير متاح").font(.caption2).foregroundStyle(.secondary)
+                        }
+                        Text(metric.rawValue).font(.caption.bold())
+                    }
+                    .accessibilityElement(children:.combine)
+                    .accessibilityLabel(metric.rawValue)
+                    .accessibilityValue(value.map { technicalNumber($0) + " " + metric.unit } ?? "غير متاح")
+                }
+            }
+        }
+        .padding(12)
+        .background(MessiDesign.canvas.opacity(0.65),in:RoundedRectangle(cornerRadius:16))
+        .overlay(RoundedRectangle(cornerRadius:16).stroke(tint.opacity(0.35),lineWidth:1))
     }
 }
 
@@ -222,7 +278,8 @@ private struct DashboardNumber: View {
                 Text("غير متاح").font(.footnote).foregroundStyle(.secondary)
             }
         }.frame(maxWidth:.infinity,alignment:.leading)
-            .padding(9).background(MessiDesign.canvas,in:RoundedRectangle(cornerRadius:10))
+            .padding(9).background(MessiDesign.canvas,in:RoundedRectangle(cornerRadius:12))
+            .overlay(RoundedRectangle(cornerRadius:12).stroke(MessiDesign.cardBorder,lineWidth:1))
             .accessibilityElement(children:.ignore)
             .accessibilityLabel(title)
             .accessibilityValue(number.map { $0 + " " + unit } ?? "غير متاح")

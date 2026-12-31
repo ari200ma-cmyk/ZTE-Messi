@@ -27,7 +27,7 @@ struct TrafficCard: View {
     let reset: () -> Void
     var body: some View {
         VStack(alignment:.leading,spacing:12) {
-            Text("استخدام الإنترنت اللحظي").font(.headline)
+            MessiSectionHeader(title:"استخدام الإنترنت اللحظي",icon:"arrow.up.arrow.down",tint:MessiDesign.accent)
             HStack(alignment:.top,spacing:12) {
                 rate("تحميل",meter.down,meter.peakDown,MessiDesign.accent,"arrow.down")
                 rate("رفع",meter.up,meter.peakUp,MessiDesign.nr,"arrow.up")
@@ -43,7 +43,7 @@ struct TrafficCard: View {
                 Link(destination:URL(string:"https://fast.com")!) { Label("اختبار السرعة",systemImage:"speedometer") }
             }.tint(MessiDesign.accent)
             Text("معدل نقل جميع الأجهزة من فرق عدادات البايت بالراوتر. لا يمثل أقصى سرعة الخط؛ القمم محسوبة خلال هذه الجلسة بالتطبيق. يفتح Fast.com في المتصفح بطلبك.").font(.caption).foregroundStyle(.secondary)
-        }.surface()
+        }.surface(tint:MessiDesign.accent)
     }
     private func rate(_ name:String,_ current:Double?,_ peak:Double?,_ color:Color,_ icon:String) -> some View {
         VStack(alignment:.leading,spacing:6) {
@@ -63,14 +63,14 @@ struct BandAuditCard: View {
     }
     var body: some View {
         VStack(alignment:.leading,spacing:7) {
-            Text("التحقق بعد التطبيق").font(.headline)
+            MessiSectionHeader(title:"التحقق بعد التطبيق",icon:"checkmark.seal",tint:MessiDesign.accent)
             Text(audit.label).font(.subheadline).foregroundStyle(audit.configuration == .matched ? MessiDesign.accent : .orange)
             if audit.configuration == .different { Text("انتظر استقرار القراءة، ثم أعد التطبيق يدويًا إن بقي مختلفًا.").font(.caption).foregroundStyle(.secondary) }
             if !audit.active.isEmpty { DetailRow(label:"نشط / ضمن دمج نشط",value:names(audit.active)) }
             if !audit.idle.isEmpty { DetailRow(label:"خلايا ثانوية مبلّغ عنها",value:names(audit.idle)) }
             if !audit.unobserved.isEmpty { DetailRow(label:"غير مبلّغ كنشط",value:names(audit.unobserved)) }
             Text("قد يكون قناع الترددات صحيحًا حتى لو لم يربط البرج جميع الترددات. الدمج يقرره الراوتر والبرج.").font(.caption).foregroundStyle(.secondary)
-        }.surface().accessibilityIdentifier("band-audit")
+        }.surface(tint:MessiDesign.accent).accessibilityIdentifier("band-audit")
     }
 }
 
@@ -80,7 +80,7 @@ private struct SignalHistoryCard: View {
     var body: some View {
         VStack(alignment:.leading,spacing:12) {
             HStack {
-                Text("تاريخ الإشارة").font(.headline)
+                MessiSectionHeader(title:"تاريخ الإشارة",icon:"waveform.path.ecg",tint:MessiDesign.accent)
                 Spacer()
                 Button("مسح",action:reset).font(.footnote).disabled(history.isEmpty)
             }
@@ -92,7 +92,7 @@ private struct SignalHistoryCard: View {
                 HStack { Label("4G",systemImage:"circle.fill").foregroundStyle(MessiDesign.accent); Spacer(); Label("5G",systemImage:"circle.fill").foregroundStyle(MessiDesign.nr) }.font(.caption)
             }
             Text("آخر 120 قراءة متاحة. تساعدك المقارنة أثناء تحريك الراوتر.").font(.caption).foregroundStyle(.secondary)
-        }.surface()
+        }.surface(tint:MessiDesign.accent)
     }
     private func graph(_ name:String,lte:KeyPath<SignalSample,Double?>,nr:KeyPath<SignalSample,Double?>) -> some View {
         VStack(alignment:.leading) {
@@ -124,7 +124,7 @@ private struct RouterAdministrationPanel: View {
     var body: some View {
         VStack(alignment:.leading,spacing:12) {
             HStack {
-                Label("إدارة الراوتر",systemImage:"wifi.router").font(.headline)
+                MessiSectionHeader(title:"إدارة الراوتر",icon:"wifi.router",tint:MessiDesign.accent)
                 Spacer()
                 Button("قراءة الإعدادات") { Task { await store.readAdministration() } }
                     .font(.footnote).frame(minHeight:44).disabled(store.busy || store.refreshing)
@@ -190,7 +190,7 @@ private struct RouterAdministrationPanel: View {
                 Link(destination:local) { Label("فتح لوحة الراوتر المحلية",systemImage:"arrow.up.right.square").frame(minHeight:44) }
                     .accessibilityIdentifier("open-local-router-page")
             }
-        }.surface()
+        }.surface(tint:MessiDesign.accent)
     }
 }
 
@@ -285,7 +285,7 @@ struct AdvancedView: View {
     }
     private var towerCard: some View {
         VStack(alignment:.leading,spacing:10) {
-            Text("الخلية الحالية").font(.headline)
+            MessiSectionHeader(title:"الخلية الحالية",icon:"antenna.radiowaves.left.and.right",tint:MessiDesign.lte)
             DetailRow(label:"المشغل",value:field["network_provider_fullname"])
             DetailRow(label:"Cell ID (LTE)",value:field["cell_id"])
             let tower = TowerIdentity(hex:field["cell_id"])
@@ -302,11 +302,11 @@ struct AdvancedView: View {
                 DetailRow(label:"RSRP / SINR",value:metricNumber(cell.rsrp) + " dBm / " + metricNumber(cell.sinr) + " dB")
             }
             Text("هوية eNodeB مشتقة من Cell ID المبلّغ بصيغة Hex؛ معرّفات خلايا 5G قد لا تتوفر في NSA.").font(.caption).foregroundStyle(.secondary)
-        }.surface()
+        }.surface(tint:MessiDesign.lte)
     }
     private var scanCard: some View {
         VStack(alignment:.leading,spacing:10) {
-            Text("اكتشاف الخلايا المجاورة").font(.headline)
+            MessiSectionHeader(title:"اكتشاف الخلايا المجاورة",icon:"dot.radiowaves.left.and.right",tint:MessiDesign.nr)
             NeighborControls(store:store)
             if !store.neighbors.isEmpty {
                 ForEach(store.neighbors) { cell in
@@ -329,11 +329,11 @@ struct AdvancedView: View {
                 }
             }
             Text("PCI وEARFCN لا يكفيان لتحديد هوية البرج الكاملة؛ لا يتم تخمينها.").font(.caption).foregroundStyle(.secondary)
-        }.surface()
+        }.surface(tint:MessiDesign.nr)
     }
     private var controls: some View {
         VStack(alignment:.leading,spacing:12) {
-            Text("التحكم بالراوتر").font(.headline)
+            MessiSectionHeader(title:"التحكم بالراوتر",icon:"slider.horizontal.3",tint:MessiDesign.accent)
             Button(cap.inspected ? "إعادة فحص توافق الفيرموير" : "فحص توافق الفيرموير") {
                 Task { await store.discoverAdvanced() }
             }.buttonStyle(.bordered).disabled(!store.canApply)
@@ -358,11 +358,11 @@ struct AdvancedView: View {
             lockControls
             Divider()
             secondaryControls
-        }.surface()
+        }.surface(tint:MessiDesign.accent)
     }
     private var modeControls: some View {
         VStack(alignment:.leading,spacing:8) {
-            Text("وضع الشبكة").font(.subheadline.bold())
+            MessiSectionHeader(title:"وضع الشبكة",icon:"network",tint:MessiDesign.accent)
             DetailRow(label:"الوضع المضبوط",value:snapshot.configuredModeLabel)
             ForEach(NetworkMode.allCases.filter{cap.modes.contains($0)}) { mode in
                 Button(mode.title) { stage(.mode(mode)) }.buttonStyle(.bordered).disabled(!store.canApply)
@@ -381,7 +381,7 @@ struct AdvancedView: View {
     }
     private var dnsControls: some View {
         VStack(alignment:.leading,spacing:8) {
-            Text("DNS").font(.subheadline.bold())
+            MessiSectionHeader(title:"DNS",icon:"server.rack",tint:MessiDesign.nr)
             DetailRow(label:"الوضع الحالي",value:field["dns_mode"])
             DetailRow(label:"الأساسي",value:field["prefer_dns_manual"])
             DetailRow(label:"الثانوي",value:field["standby_dns_manual"])
@@ -405,7 +405,7 @@ struct AdvancedView: View {
     }
     private var lockControls: some View {
         VStack(alignment:.leading,spacing:8) {
-            Text("قفل الخلية 4G").font(.subheadline.bold())
+            MessiSectionHeader(title:"قفل الخلية 4G",icon:"lock",tint:MessiDesign.lte)
             if !cap.lteCell { Text("لم يتأكد أمر قفل خلية 4G أو إلغاء القفل.").font(.caption).foregroundStyle(.secondary) }
             DetailRow(label:"القفل المبلّغ PCI / EARFCN",value:[field["lte_pci_lock"],field["lte_earfcn_lock"]].compactMap{$0}.joined(separator:" / "))
             if let cell = currentCell {
@@ -426,7 +426,7 @@ struct AdvancedView: View {
             }.buttonStyle(.bordered)
             if cap.nrCell {
                 Divider()
-                Text("قفل الخلية 5G").font(.subheadline.bold())
+                MessiSectionHeader(title:"قفل الخلية 5G",icon:"lock",tint:MessiDesign.nr)
                 DetailRow(label:"القفل المبلّغ",value:field["nr5g_cell_lock"])
                 nrLockForm
             } else { Text("لم يتأكد دعم قفل خلية 5G.").font(.caption).foregroundStyle(.secondary) }
@@ -435,7 +435,7 @@ struct AdvancedView: View {
     }
     private var secondaryControls: some View {
         VStack(alignment:.leading,spacing:8) {
-            Text("الاتصال والاستعادة").font(.subheadline.bold())
+            MessiSectionHeader(title:"الاتصال والاستعادة",icon:"arrow.clockwise",tint:MessiDesign.warning)
             Button("استعادة ترددات 4G و5G التلقائية") { stage(.resetBands) }.buttonStyle(.bordered).disabled(!store.canApply)
             if cap.wan {
                 Button("اتصال بيانات الشبكة") { stage(.wan(true)) }.buttonStyle(.bordered).disabled(!store.canApply)
@@ -448,7 +448,7 @@ struct AdvancedView: View {
             } else { Text("وضع الجسر غير مؤكد لهذا الفيرموير.").font(.caption).foregroundStyle(.secondary) }
             Text(store.restartHint).font(.caption).foregroundStyle(.secondary).accessibilityIdentifier("restart-reason")
             Button("إعادة تشغيل الراوتر",role:.destructive) { stage(.reboot) }
-                .buttonStyle(.bordered).disabled(!store.canRestart)
+                .buttonStyle(.bordered).tint(MessiDesign.danger).disabled(!store.canRestart)
                 .accessibilityIdentifier("restart-router")
                 .accessibilityHint(Text(store.restartHint))
         }
