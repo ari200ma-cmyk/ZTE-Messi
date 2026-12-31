@@ -171,6 +171,7 @@ enum Credentials {
         fields = [:]; lastUpdate = nil
         cellLog.record([:],at:Date())
         pauseAdvanced()
+        updateBandVerification(nil)
         publishesSinceRecovery = 0
     }
 

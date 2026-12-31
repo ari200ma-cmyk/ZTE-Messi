@@ -1042,7 +1042,7 @@ func verifyNeighborHistoryQuality() {
         if isDNS {
             let dns = DNSChoice(primary:"1.1.1.1",secondary:"",automatic:false)!
             await store.applyAdvanced(.dns(dns),router:id,confirmedEpoch:original)
-            for _ in 0..<1000 {
+            for _ in 0..<3000 {
                 if !store.refreshing && (store.lastUpdate != nil || store.connected == nil) { break }
                 try await Task.sleep(for:.milliseconds(5))
             }

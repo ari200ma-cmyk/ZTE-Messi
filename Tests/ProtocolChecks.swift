@@ -122,12 +122,12 @@ import Foundation
         try await verifyNeighborLockSchemaAndDisplayedReading()
         try await verifyNRConfirmation()
         verifyNeighborHistoryQuality()
-        print("Protocol and EN-DC fixture checks passed")
         try await verifyWiFiContinuity()
         try await verifyRecoveryBoundary()
         try await verifyAdministrationRecovery()
         try await verifyNonIdempotentDispatch()
         try await verifyPartialIdentity()
         try await verifyLoginResultCodes()
+        print("Protocol and EN-DC fixture checks passed")
     }
 }

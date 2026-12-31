@@ -12,7 +12,13 @@ final class RouterUITests: XCTestCase {
         return app
     }
 
+    private func settle(_ seconds:TimeInterval = 0.6) {
+        let exp = expectation(description:"settle"); exp.isInverted = true
+        _ = XCTWaiter.wait(for:[exp],timeout:seconds)
+    }
+
     private func retainScreenshot(_ name:String, in app:XCUIApplication) {
+        settle()
         let image = XCTAttachment(screenshot:app.screenshot())
         image.name = name
         image.lifetime = .keepAlways
@@ -182,6 +188,7 @@ final class RouterUITests: XCTestCase {
             openBands(app)
             let start = app.buttons[target]
             XCTAssertTrue(start.waitForExistence(timeout:8))
+            settle()
             let scroll = app.scrollViews.firstMatch
             let actionBar = app.descendants(matching:.any)["band-action-bar"].firstMatch
             XCTAssertTrue(start.isHittable)

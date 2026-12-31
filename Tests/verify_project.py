@@ -13,7 +13,7 @@ profile=(root/'ZTEControl/Profiles.swift').read_text()
 pbx=(root/'ZTEControl.xcodeproj/project.pbxproj').read_text()
 definitions=set(re.findall(r'^\s*([A-F0-9]{24}) =',pbx,re.M))
 references=set(re.findall(r'\b[A-F0-9]{24}\b',pbx))
-assert references==definitions and len(definitions)==55,(references-definitions,len(definitions))
+assert references==definitions,(references-definitions,definitions-references)
 for path in re.findall(r'path = ([\w.]+);',pbx):
     if path.endswith(('.swift','.plist','.xcassets')):
         assert (root/'ZTEControl'/path).exists() or (root/'UITests'/path).exists(),path

@@ -15,8 +15,9 @@ case "${1:-}" in
     --after-static) ;; # Only used after the workflow's Linux checks succeed.
     *) echo "Unknown option" >&2; exit 2 ;;
 esac
-swiftc -swift-version 5 -parse-as-library ZTEControl/DashboardEvidence.swift ZTEControl/Measurements.swift ZTEControl/AdvancedModels.swift ZTEControl/NetworkProbe.swift ZTEControl/RouterAPI.swift ZTEControl/Profiles.swift Tests/ProtocolChecks.swift Tests/TransportChecks.swift Tests/AdvancedChecks.swift -o /tmp/router-protocol-checks
-/tmp/router-protocol-checks
+checks="$(mktemp -d)/router-protocol-checks"
+swiftc -swift-version 5 -parse-as-library ZTEControl/DashboardEvidence.swift ZTEControl/Measurements.swift ZTEControl/AdvancedModels.swift ZTEControl/NetworkProbe.swift ZTEControl/RouterAPI.swift ZTEControl/Profiles.swift Tests/ProtocolChecks.swift Tests/TransportChecks.swift Tests/AdvancedChecks.swift -o "$checks"
+"$checks"
 if [[ ${1:-} == --verify-only ]]; then exit 0; fi
 xcodebuild -quiet -project ZTEControl.xcodeproj -scheme ZTEControl -configuration Release -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
 ipa="$(python3 Tests/artifact_path.py)"

@@ -1092,6 +1092,7 @@ private actor WiFiFixture {
         case "same","metadata":
             for _ in 0..<5 { store.observeWiFi(.usable(home)) }
             precondition(store.epoch == epoch && store.polling && store.canApply && store.fields == f)
+            store.stopPolling()
             await store.refresh()
             let count = await mock.statuses
             precondition(count == 2 && store.connected?.id == id)

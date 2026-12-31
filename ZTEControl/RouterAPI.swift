@@ -952,7 +952,7 @@ actor RouterAPI {
         let mask = try RouterProtocol.lteMask(bands,auto:auto)
         guard revision == authorizationRevision, let value = Self.maskValue(mask) else { throw RouterError.staleReading }
         try await action(["goformId":"BAND_SELECT","is_gw_band":"0","gw_band_mask":"0","is_lte_band":"1","lte_band_mask":mask])
-        return LTEAcceptance(router:ObjectIdentifier(self),revision:revision,mask:value)
+        return LTEAcceptance(router:ObjectIdentifier(self),revision:authorizationRevision,mask:value)
     }
     func setNR(_ bands:Set<Int>, auto:Bool, after accepted:LTEAcceptance? = nil) async throws {
         let revision = authorizationRevision
@@ -1084,6 +1084,7 @@ actor RouterAPI {
         try await action(change.save)
         guard await shouldContinue() else { throw RouterError.rejected("حُفظ الملف؛ لم يُطلب تفعيله لأن الاتصال أو حالة التطبيق تغيرت.") }
         do { try await action(change.activate) }
+        catch RouterError.incompatibleDevice { throw RouterError.incompatibleDevice }
         catch is URLError { throw RouterError.activationInterrupted }
         catch { throw RouterError.rejected("قُبل حفظ الملف، ولم يتأكد تفعيله. راجع إعدادات APN قبل المحاولة.") }
     }
