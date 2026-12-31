@@ -149,13 +149,18 @@ struct RadioSnapshot {
         var identity: String = ""
         var id: String { identity.isEmpty ? "\(band)-\(channel)-\(pci ?? "")" : identity }
     }
-    enum Attachment { case lte, sa, nsa, nr, unknown }
+    enum Attachment { case lte, sa, nsa, nr, legacy, unknown }
     var attachment: Attachment {
         switch mode {
-        case "LTE","LTE+","4G","4G+","ONLY_LTE": return .lte
-        case "SA","NR5G-SA","NR5G_SA","5G-SA","5G SA","5G_SA": return .sa
-        case "ENDC","EN-DC","LTE-NSA","5G NSA","5G_NSA","5G-NSA","NR5G-NSA","NR5G_NSA","NSA","LTE+NR","LTE+5G": return .nsa
-        case "5G": return .nr
+        case "LTE","LTE+","4G","4G+","ONLY_LTE","LTE-A","LTE_CA","4G LTE": return .lte
+        case "SA","NR5G-SA","NR5G_SA","5G-SA","5G SA","5G_SA","SA-5G","NR-SA","5GSA": return .sa
+        case "ENDC","EN-DC","LTE-NSA","5G NSA","5G_NSA","5G-NSA","NR5G-NSA","NR5G_NSA","NSA","LTE+NR","LTE+5G",
+             "LTE+NR5G","4G+5G","5G+4G","NSA-5G","5GNSA","NR-NSA","LTE/NR","5G/LTE": return .nsa
+        case "5G","5G+","NR5G","NR": return .nr
+        // Explicitly known non-LTE/NR states: stale carrier fields in the
+        // same reply must not resurrect a carrier the router left.
+        case "WCDMA","3G","2G","GSM","EDGE","UMTS","HSPA","HSPA+","NO_SERVICE","NO SERVICE",
+             "DISCONNECTED","OFFLINE","SEARCHING","ONLY_WCDMA","ONLY_GSM": return .legacy
         default: return .unknown
         }
     }
@@ -204,18 +209,31 @@ struct RadioSnapshot {
         let raw = clean(nr ? "nr5g_action_channel" : "wan_active_channel")
         return Self.channel(!nr && raw.isEmpty ? clean("lte_ca_pcell_arfcn") : raw,nr:nr)
     }
+    // Carrier activity follows the reported attachment and carrier evidence
+    // in this reply. The configured preference fields (net_select,
+    // net_select_mode, current_network_mode) are differently scoped and can
+    // legitimately disagree on real firmware; that disagreement must not
+    // blank signal readings, bands and neighbours. Write paths keep their
+    // own mode-uncertainty guards (modeUncertain, NRMaskReading, dual).
     var liveLTE: Bool {
-        guard !modeUncertain, [.lte,.nsa].contains(attachment),
-              !["ONLY_5G","ONLY_WCDMA","ONLY_GSM"].contains(configuredMode.uppercased()) else { return false }
-        if !clean("wan_active_channel").isEmpty || !clean("lte_ca_pcell_arfcn").isEmpty {
-            return channel(nr:false) != nil
+        if [.lte,.nsa].contains(attachment) {
+            if !clean("wan_active_channel").isEmpty || !clean("lte_ca_pcell_arfcn").isEmpty {
+                return channel(nr:false) != nil
+            }
+            return RadioNumber.double(fields["lte_rsrp"],range:SignalMetric.rsrp.range) != nil
         }
+        // Unrecognised network_type vocabulary: a complete serving-carrier
+        // identity plus a valid RSRP in the same reply is still evidence.
+        guard attachment == .unknown, lte != nil, channel(nr:false) != nil,
+              RouterProtocol.pci(fields["lte_pci"],nr:false) != nil else { return false }
         return RadioNumber.double(fields["lte_rsrp"],range:SignalMetric.rsrp.range) != nil
     }
     var liveNR: Bool {
-        guard !modeUncertain, [.sa,.nsa,.nr].contains(attachment), nr != nil, channel(nr:true) != nil,
-              !["ONLY_LTE","ONLY_WCDMA","ONLY_GSM","WCDMA_AND_LTE"].contains(configuredMode.uppercased()) else { return false }
-        return RadioNumber.double(fields["Z5g_rsrp"],range:SignalMetric.rsrp.range) != nil
+        guard nr != nil, channel(nr:true) != nil,
+              RadioNumber.double(fields["Z5g_rsrp"],range:SignalMetric.rsrp.range) != nil else { return false }
+        if [.sa,.nsa,.nr].contains(attachment) { return true }
+        guard attachment == .unknown else { return false }
+        return RouterProtocol.pci(fields["nr5g_pci"],nr:true) != nil
     }
     var dual: DualState {
         if modeUncertain { return .unknown }

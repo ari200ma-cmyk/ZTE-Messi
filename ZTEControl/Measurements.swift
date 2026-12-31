@@ -57,11 +57,12 @@ struct MeasuredCell: Identifiable {
         var seen = Set<String>()
         let aggregated = radio.lteCAActive && cells.contains { !$0.nr && $0.active }
         for s in radio.secondary.prefix(16) {
+            // Reported secondary signal stays visible even before CA
+            // aggregation is confirmed; `active` still gates series, rows
+            // and game context, and the header says activity is unconfirmed.
             var metrics = [SignalMetric:Double]()
-            if aggregated {
-                metrics[.rsrp] = s.rsrp
-                metrics[.sinr] = s.sinr
-            }
+            metrics[.rsrp] = s.rsrp
+            metrics[.sinr] = s.sinr
             let cell = Self(band:"B\(s.band)",nr:false,channel:Int(s.channel),pci:s.pci.flatMap { Int($0) },
                             cellID:cells.first(where:{ !$0.nr && !$0.secondary })?.cellID,
                             bandwidth:s.bandwidth,secondary:true,active:aggregated,metrics:metrics)

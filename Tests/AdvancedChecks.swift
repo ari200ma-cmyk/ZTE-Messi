@@ -96,6 +96,42 @@ import Foundation
     precondition(cells[0].metrics[.rssi] == -61 && cells[0].metrics[.sinr] == nil)
     precondition(cells[1].metrics[.rsrq] == -15 && cells[1].bandwidth == nil)
     precondition(cells[2].metrics[.rsrp] == nil)
+    // Real-firmware shape from the device report: B1 + B3 CA + n77 NSA,
+    // while the three configured-mode fields disagree with each other.
+    // Readings, bands and neighbours must stay visible; write-side mode
+    // certainty (GameContext, dual) must not be weakened.
+    let reported = ["network_type":"ENDC","net_select":"WL_AND_5G","net_select_mode":"LTE_AND_5G",
+                    "current_network_mode":"Only_LTE","wan_active_band":"B1","wan_active_channel":"500",
+                    "lte_pci":"30","cell_id":"1c5a108","lte_ca_pcell_bandwidth":"20",
+                    "lte_rsrp":"-93","lte_rsrq":"-11","lte_snr":"9","lte_rssi":"-65",
+                    "wan_lte_ca":"ca_activated","lte_multi_ca_scell_info":"1,30,1,3,1450,20",
+                    "lte_multi_ca_scell_sig_info":"-96,-12,7",
+                    "nr5g_action_band":"n77","nr5g_action_channel":"656640","nr5g_pci":"d",
+                    "Z5g_rsrp":"-98","Z5g_rsrq":"-12","Z5g_SINR":"14","Z5g_rssi":"-70",
+                    "ngbr_cell_info":"1450,31,-12,-97,8;500,32,-13,-101,5"]
+    let reportedRadio = RadioSnapshot(fields:reported)
+    precondition(reportedRadio.modeUncertain && reportedRadio.liveLTE && reportedRadio.liveNR)
+    precondition(reportedRadio.dual == .unknown && GameContext(reported) == nil)
+    let reportedCells = MeasuredCell.current(reported)
+    precondition(reportedCells.count == 3 && reportedCells.allSatisfy { $0.active })
+    precondition(reportedCells[0].band == "B1" && reportedCells[0].metrics[.rsrp] == -93 &&
+                 reportedCells[0].metrics[.sinr] == 9 && reportedCells[0].metrics[.rsrq] == -11 &&
+                 reportedCells[0].metrics[.rssi] == -65)
+    precondition(reportedCells[1].band == "n77" && reportedCells[1].metrics[.rsrp] == -98 &&
+                 reportedCells[1].metrics[.sinr] == 14)
+    precondition(reportedCells[2].band == "B3" && reportedCells[2].secondary &&
+                 reportedCells[2].metrics[.rsrp] == -96 && reportedCells[2].metrics[.sinr] == 7)
+    precondition(BandAudit.active(reportedRadio,nr:false) == [1,3])
+    precondition(BandAudit.active(reportedRadio,nr:true) == [77])
+    precondition(NeighborReading(fields:reported,at:t).state == .available)
+    // Unrecognised network_type vocabulary with complete carrier evidence.
+    let futureMode = reported.merging(["network_type":"FUTURE_MODE"]) { _,new in new }
+    precondition(RadioSnapshot(fields:futureMode).liveLTE && RadioSnapshot(fields:futureMode).liveNR)
+    precondition(MeasuredCell.current(futureMode).allSatisfy { $0.active && !$0.metrics.isEmpty })
+    // Idle secondary: reported signal visible, aggregation unconfirmed.
+    let idleCA = reported.merging(["wan_lte_ca":"ca_deactivated"]) { _,new in new }
+    let idleSecondary = MeasuredCell.current(idleCA).first { $0.secondary }
+    precondition(idleSecondary?.active == false && idleSecondary?.metrics[.rsrp] == -96)
     var log = CellLog()
     log.record(signals,at:t)
     signals["lte_rsrp"] = "-85"
