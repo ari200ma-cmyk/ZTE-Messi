@@ -816,7 +816,7 @@ private actor B11Wire {
                 await store.applyAdvanced(.reboot,router:id,confirmedEpoch:store.epoch)
             }
             let blocked = await wire.writes
-            precondition(blocked == (["decoys","unannounced"].contains(sample) ? ["0x4","78"] : []),
+            precondition(blocked == ([.decoys,.unannounced].contains(sample) ? ["0x4","78"] : []),
                          "band mask evidence fallback \(sample) \(blocked)")
             await store.disconnect()
             continue
