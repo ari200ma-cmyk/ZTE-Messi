@@ -386,11 +386,13 @@ actor RouterAPI {
     private enum IdentityVerdict { case match, incomplete, mismatch }
     private static func identityVerdict(expected:Fields,observed:Fields) -> IdentityVerdict {
         if observed.isEmpty { return .incomplete }
+        let common = Set(expected.keys).intersection(observed.keys)
+        // A present field that differs is a different device even when
+        // another identity field is missing from the same reply.
+        if common.contains(where:{ expected[$0] != observed[$0] }) { return .mismatch }
         for key in ["model_name","wa_inner_version"] where expected[key] != nil && observed[key] == nil {
             return .incomplete
         }
-        let common = Set(expected.keys).intersection(observed.keys)
-        if common.contains(where:{ expected[$0] != observed[$0] }) { return .mismatch }
         if common.isEmpty && !expected.isEmpty {
             // No overlap to compare: incomplete, unless the reply
             // explicitly names a different model.

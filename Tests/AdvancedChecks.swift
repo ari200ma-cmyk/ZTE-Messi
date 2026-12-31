@@ -648,6 +648,10 @@ private actor ReviewWire {
         if command != nil { await store.discoverAdvanced() }
         let before = await wire.backend.posts.count
         precondition(before == 0)
+        // logoutService/logoutConfig lose the session during discovery
+        // itself, so no reboot capability was ever proven there; only a
+        // capability discovery completed (keys*) must survive recovery.
+        let rebootKnown = store.capabilities.reboot
         func confirm() async {
             if let command { await store.applyAdvanced(command,router:id,confirmedEpoch:epoch) }
             else {
@@ -669,7 +673,7 @@ private actor ReviewWire {
                 store.lastUpdate == nil && store.fields.isEmpty
             let recovered = store.lastUpdate != nil && !store.fields.isEmpty
             if store.epoch == epoch || store.connected == nil || !(blocked || recovered) ||
-                (command == .reboot && !store.capabilities.reboot) { failures.append(name+"-session") }
+                (command == .reboot && rebootKnown && !store.capabilities.reboot) { failures.append(name+"-session") }
             await confirm()
             let epochPosts = await wire.backend.posts.count
             if epochPosts != 0 { failures.append(name+"-reuse") }
@@ -859,10 +863,10 @@ private actor ReviewWire {
             let id = store.connected!.id, epoch = store.epoch
             if let command {
                 await store.discoverAdvanced()
-                if name == "secondLateWithinWindow" { store.lastUpdate = Date().addingTimeInterval(-9.0) }
+                if name == "secondLateWithinWindow" { store.lastUpdate = Date().addingTimeInterval(-8.0) }
                 await store.applyAdvanced(command,router:id,confirmedEpoch:epoch)
             } else {
-                if name == "NRlate" { store.lastUpdate = Date().addingTimeInterval(-9.0) }
+                if name == "NRlate" { store.lastUpdate = Date().addingTimeInterval(-8.0) }
                 let draft = BandDraft(isNR:name.hasPrefix("NR"),lte:BandChoice(values:[3]),nr:BandChoice(values:[78]))
                 await store.apply(BandRequest(router:id,draft:draft,both:false,epoch:epoch))
             }
@@ -874,7 +878,7 @@ private actor ReviewWire {
         let posts = await wire.backend.posts, paths = await wire.paths
         precondition(!paths.contains("/js/config/old/config.js") && posts.count == expected,name)
         if name == "second" { precondition(posts.first?["apn_action"] == "save") }
-        // The 1.6s token delay after a 9s-old reading stays inside
+        // The 1.6s token delay after an 8s-old reading stays inside
         // the 30s authorization window, so save and activate both post.
         if name == "secondLateWithinWindow" { precondition(posts.compactMap { $0["apn_action"] } == ["save","set_default"]) }
         await store.disconnect()

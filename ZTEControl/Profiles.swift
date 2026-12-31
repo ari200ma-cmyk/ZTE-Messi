@@ -947,6 +947,11 @@ enum Credentials {
             note(.capability,detected.inspected ? .fresh : .incompleteEvidence)
         } catch {
             guard foreground, current === api, original == epoch else { return }
+            // A logout envelope/403 while reading service.js is a
+            // session expiry diagnosis, not a pending scan: record it
+            // (keeping any capabilities already proven) before the
+            // recovery path re-logins.
+            if case RouterError.noSession = error { capabilities.serviceRead = .expired }
             await expireIfNeeded(error,on:current)
             advancedResult = error.localizedDescription
             note(.capability,DiagnosticState.from(error))
@@ -1017,6 +1022,13 @@ enum Credentials {
     }
     private func expireIfNeeded(_ error:Error, on current:RouterAPI) async {
         guard current === api else { return }
+        // An identity mismatch is not a dropped session: never
+        // auto-re-login against a device that stopped matching the
+        // verified identity. Disconnect like the refresh path does.
+        if case RouterError.incompatibleDevice = error {
+            await endSession(current)
+            return
+        }
         switch error {
         case is URLError, RouterError.activationInterrupted: interruptReading()
         default: break

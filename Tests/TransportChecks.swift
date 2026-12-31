@@ -1075,8 +1075,15 @@ private actor WiFiFixture {
         let id = store.connected!.id, epoch = store.epoch
         let pending = BandRequest(router:id,draft:BandDraft(lte:BandChoice(values:[3])),both:false,epoch:epoch)
         func waitForRead() async throws {
+            // A denied loginfo read interrupts trust (epoch moves,
+            // fields cleared) without publishing or counting a failed
+            // read, and the three-strike session end needs two more
+            // 3s polls; return on that first interruption so the
+            // manual refresh loop below drives recovery instead of
+            // timing out here at 5s.
+            let waitEpoch = store.epoch
             for _ in 0..<500 {
-                if !store.refreshing && (store.lastUpdate != nil || store.connected == nil || store.failedReads > 0) { return }
+                if !store.refreshing && (store.lastUpdate != nil || store.connected == nil || store.failedReads > 0 || store.epoch != waitEpoch) { return }
                 try await Task.sleep(for:.milliseconds(10))
             }
             preconditionFailure(name)
