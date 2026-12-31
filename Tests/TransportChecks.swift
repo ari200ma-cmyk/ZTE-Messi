@@ -1084,7 +1084,13 @@ private actor WiFiFixture {
             if ["identity","denied","afterLoss"].contains(name) {
                 precondition(store.connected == nil && store.fields.isEmpty && !store.polling,name)
             } else {
-                if name == "unknown" || name == "timeout" {
+                if name == "unknown" {
+                    // No loginfo in the status reply is not a denial: the
+                    // identity-verified recovery refresh proves the
+                    // session, so the app must not stay read-only.
+                    precondition(store.canApply && store.polling && store.fields["loginfo"] == nil,name)
+                }
+                if name == "timeout" {
                     precondition(!store.canApply && store.polling,name)
                     await store.changeBands(nr:false,bands:[3],auto:false)
                     await mock.configure("recovered")
@@ -1213,8 +1219,21 @@ private actor RecoveryWire {
         // outage in single/dual blocks the request before any POST.
         // Restart has no such re-read: its POST is attempted once.
         let count = isRestart ? 1 : 0
+        if isRestart {
+            // The post-restart poll is asynchronous; wait for it to
+            // publish instead of racing its identity-verified refresh.
+            for _ in 0..<1000 where store.lastUpdate == nil {
+                try await Task.sleep(for:.milliseconds(5))
+            }
+        }
         let before = await mock.posted
-        precondition(before == count && !store.canApply && !store.canRestart && store.epoch != start,test)
+        // Firmware that never reports loginfo in the status reply must
+        // still recover: the validating refresh compared the router
+        // identity and the status read carried no explicit denial.
+        // Only timeout/missingInfo (no identity proof) stay read-only.
+        let recovered = ["normal","single","dual","admin","reboot","lostReply"].contains(test)
+        precondition(before == count && store.epoch != start,test)
+        precondition(store.canApply == recovered && store.canRestart == recovered,test)
         precondition(store.fields["wan_active_band"] != "B7" && store.fields["lte_rsrp"] != "-112",test)
         if ["changed","denied","raceStatus"].contains(test) {
             precondition(store.connected == nil && !store.polling && store.fields.isEmpty,test)
@@ -1224,9 +1243,12 @@ private actor RecoveryWire {
             if ["timeout","missingInfo"].contains(test) {
                 precondition(store.fields.isEmpty && store.lastUpdate == nil && store.polling,test)
             } else {
-                precondition(store.lastUpdate != nil && store.message.contains("فقط") && store.readOnlyReason == store.message,test)
+                precondition(store.lastUpdate != nil && store.readOnlyReason == nil &&
+                             store.fields["loginfo"] == nil,test)
             }
-            let unverified = store.epoch
+            // Requests staged before recovery (start epoch) and during
+            // the unverified window must not write after it completes.
+            let unverified = recovered ? start : store.epoch
             await submit(unverified)
             await store.applyAdvanced(.reboot,router:id,confirmedEpoch:unverified)
             await mock.set("ok")
@@ -1286,6 +1308,10 @@ private actor RecoveryWire {
                 }
                 let before = await wire.writes
                 precondition(before == reset)
+                // A later identity-verified recovery poll may legitimately
+                // restore readiness (covered in verifyRecoveryBoundary);
+                // stop polling so this checks the readback block itself.
+                if missing { store.stopPolling() }
                 if missing {
                     // A readback without loginfo==yes publishes nothing:
                     // no fields, no fresh timestamp, writes stay blocked

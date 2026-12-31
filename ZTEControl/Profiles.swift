@@ -183,12 +183,20 @@ enum Credentials {
         if trust == .steady && sessionConfirmed(fields) { trust = .checkContinuity }
     }
 
-    private func publishStatus(_ values:[String:String],at time:Date,started:Date? = nil) {
+    // Recovery proof is an identity-verified info read plus a status
+    // read with no explicit session denial in the same refresh. Some
+    // MC801A firmware never reports loginfo in the status reply (it is
+    // neither "yes" nor "no"), so requiring loginfo == "yes" here left
+    // the app read-only forever after any interruption or backgrounding
+    // even though readings published and the session was alive. An
+    // explicit loginfo == "no" still ends the session in the transport,
+    // and every write re-verifies identity and session in sendAction.
+    private func publishStatus(_ values:[String:String],at time:Date,started:Date? = nil,sessionProven:Bool = false) {
         switch trust {
         case .recovering:
-            if sessionConfirmed(values) {
+            if sessionConfirmed(values) || sessionProven {
                 epoch += 1 // Invalidate requests staged during read-only recovery.
-                trust = .checkContinuity
+                trust = .steady
             }
         case .checkContinuity:
             // The first regular poll after recovery must agree with its proof.
@@ -450,6 +458,7 @@ enum Credentials {
         refreshing = true; defer { refreshing = false }
         do {
             let validating = needsRecoveryProof
+            var sessionProven = false
             if validating {
                 // info() compares the existing authenticated identity before
                 // status can repopulate the dashboard. Never auto-login.
@@ -457,6 +466,10 @@ enum Credentials {
                 guard current === api, foreground, epoch == original, !Task.isCancelled else { return }
                 guard RouterProtocol.isTarget(verified) else { throw RouterError.incompatibleDevice }
                 details = verified
+                // info() has compared this identity with the authenticated
+                // one; a following status read without an explicit denial
+                // proves the management session (see publishStatus).
+                sessionProven = true
             }
             let snapshot = try await current.status()
             let receivedAt = Date()
@@ -485,7 +498,7 @@ enum Credentials {
                 }
             }
             lastRequestMetrics = metrics
-            publishStatus(snapshot,at:receivedAt,started:readStartedAt)
+            publishStatus(snapshot,at:receivedAt,started:readStartedAt,sessionProven:sessionProven)
             startPolling()
         } catch {
             let metrics = await current.metricsSnapshot()
@@ -1030,7 +1043,9 @@ enum Credentials {
                     throw RouterError.incompatibleDevice
                 }
                 details = observed
-                publishStatus(values,at:time)
+                // Identity matched the pre-restart router above and the
+                // status read carried no explicit session denial.
+                publishStatus(values,at:time,sessionProven:true)
                 restartResult = "عادت قراءة الراوتر بعد انقطاع الاتصال."
                 note(.restart,.returned)
                 return

@@ -1018,7 +1018,11 @@ func verifyNeighborHistoryQuality() {
         } else { await store.readAdministration() }
         let posts = await wire.posts.count
         let unknown = test == "activationTimeout"
-        let passed = posts == (isDNS ? 2 : 0) && !store.canApply && store.epoch != original &&
+        // The post-activation readback lost loginfo, which interrupts
+        // trust and bumps the epoch; the following identity-verified
+        // recovery poll (no explicit denial) restores readiness, but
+        // the original confirmation below must still not write.
+        let passed = posts == (isDNS ? 2 : 0) && store.canApply == unknown && store.epoch != original &&
             store.administration == nil && (unknown ? store.connected != nil && store.lastUpdate != nil :
                 store.connected == nil && store.fields.isEmpty)
         print("ADMIN",test,"POST",posts,"ready",store.canApply,"sameEpoch",store.epoch == original,"band",store.fields["wan_active_band"] ?? "-","pass",passed)
