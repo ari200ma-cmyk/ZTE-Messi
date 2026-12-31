@@ -1061,6 +1061,7 @@ private actor WiFiFixture {
             }
             await store.apply(pending)
             precondition(store.connected == nil && store.fields.isEmpty && !store.polling && !store.canApply,name)
+            precondition(store.bandResult.contains("لم يُرسل الطلب"),name)
         default:
             if name == "background" {
                 store.setForeground(false)
@@ -1145,7 +1146,7 @@ private actor RecoveryWire {
 @MainActor func verifyRecoveryBoundary() async throws {
     let route = WiFiRoute(index:4,address:0xc0a80002,mask:0xffffff00,gateways:[])
     let cases = ["normal","single","dual","admin","missingInfo","timeout","changed","denied",
-                 "raceInfo","raceStatus","reboot","lostReply","partial","emptyRecheck"]
+                 "raceInfo","raceStatus","reboot","lostReply","partial","emptyRecheck","partialIdentity"]
     for test in cases {
         let store = RouterStore(), mock = RecoveryWire(), api = try RouterAPI(address:"192.168.0.1")
         store.observeWiFi(.usable(route))
@@ -1168,6 +1169,16 @@ private actor RecoveryWire {
                          !store.canApply && store.fields.isEmpty && store.lastUpdate == nil)
             let attempts = await mock.posted
             precondition(attempts == 0)
+            continue
+        }
+        if test == "partialIdentity" {
+            // A partial identity reply must not freeze read-only: the next
+            // poll asks for info again until the model is confirmed.
+            store.details = ["web_version":"partial"]
+            precondition(!store.targetVerified)
+            await store.refresh()
+            precondition(store.targetVerified && store.canApply && store.epoch == start)
+            await store.disconnect()
             continue
         }
         if test == "partial" {
@@ -1259,20 +1270,30 @@ private actor RecoveryWire {
                 }
                 // Administration starts its first poll asynchronously.
                 for _ in 0..<300 {
-                    if !store.refreshing && store.lastUpdate != nil && store.fields["lte_band_lock"] == lte { break }
+                    if !store.refreshing && ((store.lastUpdate != nil && store.fields["lte_band_lock"] == lte) ||
+                                             (missing && store.fields.isEmpty && store.lastUpdate == nil)) { break }
                     try await Task.sleep(for:.milliseconds(5))
                 }
                 let before = await wire.writes
-                precondition(before == reset && store.fields["lte_band_lock"] == lte)
-                precondition(store.fields["nr5g_band_mask"] == (rejectNR ? "78" : nr))
-                precondition(!store.refreshing && store.lastUpdate != nil && store.connected?.id == id)
-                precondition((store.fields["loginfo"] == nil) == missing)
-                let ready = store.canApply, readOnly = store.readOnlyReason != nil, changed = store.epoch != start
+                precondition(before == reset)
+                if missing {
+                    // A readback without loginfo==yes publishes nothing:
+                    // no fields, no fresh timestamp, writes stay blocked
+                    // until a later confirmed reading.
+                    precondition(store.fields.isEmpty && store.lastUpdate == nil)
+                } else {
+                    precondition(store.fields["lte_band_lock"] == lte)
+                    precondition(store.fields["nr5g_band_mask"] == (rejectNR ? "78" : nr))
+                    precondition(store.lastUpdate != nil && store.fields["loginfo"] != nil)
+                }
+                precondition(!store.refreshing && store.connected?.id == id)
+                let ready = store.canApply, changed = store.epoch != start
                 let b3 = BandDraft(lte:BandChoice(values:[3]))
                 await store.apply(BandRequest(router:id,draft:b3,both:false,epoch:store.epoch))
                 let after = await wire.writes
                 precondition(after == (missing ? reset : reset + ["4G=0x4"]), "Unexpected B3 authorization after auto reset")
-                precondition(ready == !missing && readOnly == missing && changed == missing)
+                precondition(ready == !missing && changed == missing)
+                if missing { precondition(store.bandResult.contains("لم يُرسل الطلب")) }
                 await store.disconnect()
             }
         }
