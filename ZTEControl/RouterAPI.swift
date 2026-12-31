@@ -1004,13 +1004,8 @@ actor RouterAPI {
         #else
         (data,response) = try await session.data(for:req)
         #endif
-        // A write reply that already arrived is reported as-is even if
-        // the task was cancelled or the session generation moved on:
-        // discarding an accepted reply would invite a duplicate command.
-        if !write {
-            try Task.checkCancellation()
-            guard generation == original else { throw RouterError.noSession }
-        }
+        try Task.checkCancellation()
+        guard generation == original else { throw RouterError.noSession }
         guard let http = response as? HTTPURLResponse else { throw RouterError.invalidResponse }
         let envelope = (try? JSONSerialization.jsonObject(with:data)) as? [String:Any]
         try checkSession(http,object:envelope)
