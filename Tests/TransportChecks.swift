@@ -1208,7 +1208,11 @@ private actor RecoveryWire {
             }
             await store.refresh()
         }
-        let count = test == "dual" ? 2 : (isRestart || test == "single" ? 1 : 0)
+        // Band writes re-read the router after capability discovery and
+        // proceed only on an unchanged confirmed band state, so the
+        // outage in single/dual blocks the request before any POST.
+        // Restart has no such re-read: its POST is attempted once.
+        let count = isRestart ? 1 : 0
         let before = await mock.posted
         precondition(before == count && !store.canApply && !store.canRestart && store.epoch != start,test)
         precondition(store.fields["wan_active_band"] != "B7" && store.fields["lte_rsrp"] != "-112",test)
