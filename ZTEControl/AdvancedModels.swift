@@ -311,7 +311,11 @@ enum NRMaskReading {
         let nsa = snapshot.attachment == .nsa || mode == .nsa
         let sa = snapshot.attachment == .sa || mode == .sa
         let incompatible = (mode == .lte || mode == .wcdma) && (nsa || sa || snapshot.attachment == .nr)
-        guard !incompatible, !snapshot.modeUncertain, !(nsa && sa) else { self = .conflict; return }
+        // Disagreement among the configured-mode fields is not by itself a
+        // mask conflict: real firmware reports them with different scopes.
+        // The actual attachment selects the mask source; only disagreeing
+        // mask values, or NSA and SA both being claimed, conflict.
+        guard !incompatible, !(nsa && sa) else { self = .conflict; return }
         func parse(_ key:String) -> Set<Int>? {
             guard let raw = f[key], !raw.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else { return nil }
             let values = raw.components(separatedBy:",").map { Int($0.trimmingCharacters(in:.whitespaces)) }

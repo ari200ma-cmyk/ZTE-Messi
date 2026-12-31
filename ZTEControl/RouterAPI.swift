@@ -193,11 +193,13 @@ struct RadioSnapshot {
         }
     }
     var modeBlocksDual: Bool {
-        if modeUncertain { return true }
+        // Only a confirmed single-RAT preference or a single-RAT actual
+        // attachment blocks applying both masks. Configured-mode fields
+        // disagreeing with each other must not block the user's choice.
         switch NetworkMode.confirmed(fields) {
         case .lte,.sa,.wcdma: return true
         case .nsa: return attachment == .sa
-        default: return false
+        default: return [.sa,.lte,.legacy].contains(attachment)
         }
     }
     static func channel(_ text:String?,nr:Bool) -> Int? {
@@ -519,7 +521,8 @@ actor RouterAPI {
         guard !digits.isEmpty, digits.allSatisfy({ $0.isASCII && $0.isHexDigit }) else { return nil }
         return UInt64(digits,radix:16)
     }
-    private func validateRadio(_ keys:Fields, nr:Bool, after accepted:LTEAcceptance?) throws {
+    private func validateRadio(_ keys:Fields, command:String, after accepted:LTEAcceptance?) throws {
+        let nr = command == "WAN_PERFORM_NR5G_BAND_LOCK"
         if let accepted {
             guard nr, accepted.router == ObjectIdentifier(self), accepted.revision == authorizationRevision else {
                 throw RouterError.staleReading
@@ -527,18 +530,40 @@ actor RouterAPI {
         }
         // A missing optional key does not erase the authorized reading. An
         // explicitly changed field cannot be supplied from that older reading.
+        // Band writes compare only the masks they depend on: network_type and
+        // the configured-mode fields legitimately flip between reads on real
+        // firmware and must not veto a confirmed band choice. Other commands
+        // keep the strict whole-snapshot comparison.
+        let relevant: [String]
+        switch command {
+        case "BAND_SELECT": relevant = ["lte_band_lock"]
+        case "WAN_PERFORM_NR5G_BAND_LOCK":
+            relevant = ["lte_band_lock","nr5g_band_mask","nr5g_nsa_band_lock","nr5g_sa_band_lock"]
+        default: relevant = Self.radioKeys
+        }
         var radio = authorizedRadio
         for key in Self.radioKeys {
             guard let raw = keys[key] else { continue }
             let before = (authorizedRadio[key] ?? "").trimmingCharacters(in:.whitespacesAndNewlines)
             let now = raw.trimmingCharacters(in:.whitespacesAndNewlines)
-            if key == "lte_band_lock", !now.isEmpty || !before.isEmpty {
-                guard let value = Self.maskValue(now),
-                      value == Self.maskValue(before) || value == accepted?.mask else { throw RouterError.staleReading }
-            } else if now != before { throw RouterError.staleReading }
+            if relevant.contains(key) {
+                if key == "lte_band_lock", !now.isEmpty || !before.isEmpty {
+                    guard let value = Self.maskValue(now),
+                          value == Self.maskValue(before) || value == accepted?.mask else { throw RouterError.staleReading }
+                } else if now != before { throw RouterError.staleReading }
+            }
             radio[key] = now
         }
-        if nr && NRMaskReading(RadioSnapshot(fields:radio)).conflictDetected { throw RouterError.staleReading }
+        if nr {
+            let current = NRMaskReading(RadioSnapshot(fields:radio))
+            if current.conflictDetected { throw RouterError.staleReading }
+            // An NSA-to-SA (or reverse) source switch since confirmation
+            // changes which lock the mask lands in; stop instead of writing.
+            let before = NRMaskReading(RadioSnapshot(fields:authorizedRadio))
+            if let old = before.source, let new = current.source, old != new {
+                throw RouterError.staleReading
+            }
+        }
     }
     private func sendAction(_ args:Fields,after accepted:LTEAcceptance? = nil,observedNR:NRLockTarget? = nil,onDispatch:(() -> Void)? = nil) async throws -> Fields {
         guard authenticated else { throw RouterError.noSession }
@@ -580,7 +605,7 @@ actor RouterAPI {
             let latest = observedFields.merging(keys) { _,new in new }
             guard NRLockTarget(latest) == observedNR else { throw RouterError.changedNRCell }
         }
-        try validateRadio(keys,nr:args["goformId"] == "WAN_PERFORM_NR5G_BAND_LOCK",after:accepted)
+        try validateRadio(keys,command:args["goformId"] ?? "",after:accepted)
         var body = args
         body["isTest"] = "false"
         body["AD"] = RouterProtocol.actionToken(inner: inner, firmware: cr, rd: rd)
@@ -597,8 +622,18 @@ actor RouterAPI {
     func requireBands(lte:Bool,nr:Bool) async throws {
         guard authenticated else { throw RouterError.noSession }
         guard targetVerified else { throw RouterError.incompatibleDevice }
+        // A verified MC801A that itself reports a band-lock mask proves the
+        // feature exists; the fragile firmware-JS grammar must not be the
+        // sole gate for the core band commands. Identity, session, fresh
+        // authorization and mask stability are still enforced in sendAction,
+        // and the router's success reply plus readback decide the result.
+        func reported(_ key:String) -> Bool {
+            !(authorizedRadio[key] ?? "").trimmingCharacters(in:.whitespacesAndNewlines).isEmpty
+        }
+        let lteEvidence = reported("lte_band_lock")
+        let nrEvidence = ["nr5g_band_mask","nr5g_nsa_band_lock","nr5g_sa_band_lock"].contains(where:reported)
         func supported(_ result:RouterCapabilities) -> Bool {
-            (!lte || result.lteBands) && (!nr || result.nrBands)
+            (!lte || result.lteBands || lteEvidence) && (!nr || result.nrBands || nrEvidence)
         }
         if supported(advancedCapabilities) { return }
         if !advancedCapabilities.inspected { _ = try await discoverCapabilities(includeRestart:false) }

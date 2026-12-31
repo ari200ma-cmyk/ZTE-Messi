@@ -124,6 +124,13 @@ import Foundation
     precondition(BandAudit.active(reportedRadio,nr:false) == [1,3])
     precondition(BandAudit.active(reportedRadio,nr:true) == [77])
     precondition(NeighborReading(fields:reported,at:t).state == .available)
+    // The same disagreeing mode fields must not block changing bands: the
+    // ENDC attachment selects the NSA mask source and dual apply stays open.
+    let reportedMask = reported.merging(["lte_band_lock":"0x5","nr5g_nsa_band_lock":"77",
+                                         "nr5g_sa_band_lock":"41"]) { _,new in new }
+    precondition(!NRMaskReading(RadioSnapshot(fields:reportedMask)).conflictDetected)
+    precondition(BandAudit.configured(RadioSnapshot(fields:reportedMask),nr:true) == [77])
+    precondition(!RadioSnapshot(fields:reportedMask).modeBlocksDual)
     // Unrecognised network_type vocabulary with complete carrier evidence.
     let futureMode = reported.merging(["network_type":"FUTURE_MODE"]) { _,new in new }
     precondition(RadioSnapshot(fields:futureMode).liveLTE && RadioSnapshot(fields:futureMode).liveNR)
@@ -685,9 +692,13 @@ private actor ReviewWire {
         let d = BandDraft(isNR:true,lte:BandChoice(values:[3]),nr:BandChoice(values:[78]))
         await store.apply(BandRequest(router:id,draft:d,both:both,epoch:store.epoch))
         let first = await wire.backend.posts.count
-        if both || name == "wrong-mode" {
+        if name == "wrong-mode" {
             if first != 0 { failures.append(name+"=\(first)") }
-            if both && RadioSnapshot(fields:status).dual != .unknown { failures.append(name+"-display") }
+        } else if both {
+            // Configured-mode fields disagreeing must not block applying both
+            // masks; the dual display state stays honestly unknown.
+            if first != 2 || store.previous?.nr != [77] ||
+                RadioSnapshot(fields:status).dual != .unknown { failures.append(name+"-dual") }
         } else if name == "stable" {
             precondition(first == 1 && store.previous?.nr == [77] && store.bandResult.contains("تم التطبيق"))
             let previous = store.previous!
@@ -767,7 +778,7 @@ private actor ReviewWire {
         ("shadow",bridge,"var bridge=false;var cfg={bridge:'LTE_BRIDGE',bridge};",.bridge(true),0),
         ("restartModel",native,"",.reboot,0),("restartVersion",native,"",.reboot,0),
         ("first",apn,"",dns,0),("second",apn,"",dns,1),("stableDNS",apn,"",dns,2),
-        ("NRlate",native,"",nil,0),("NRstale",native,"",nil,0),
+        ("NRlate",native,"",nil,1),("NRstale",native,"",nil,0),
         ("NRmask",native,"",nil,0),("LTEmask",native,"",nil,0),("secondLate",apn,"",dns,1),
         ("expired",native,"",nil,0),("denied",native,"",nil,0)
     ]
@@ -818,7 +829,7 @@ private actor ReviewWire {
                 let draft = BandDraft(isNR:name.hasPrefix("NR"),lte:BandChoice(values:[3]),nr:BandChoice(values:[78]))
                 await store.apply(BandRequest(router:id,draft:draft,both:false,epoch:epoch))
             }
-            if name == "NRlate" { precondition(store.bandResult.contains("انتهت صلاحية القراءة")) }
+            if name == "NRlate" { precondition(store.bandResult.contains("قبل الراوتر الطلب")) }
             if ["first","second","restartModel","restartVersion"].contains(name) {
                 precondition(store.connected == nil && store.epoch != epoch,name)
             }

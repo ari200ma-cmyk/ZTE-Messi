@@ -818,7 +818,8 @@ private actor B11Wire {
                 await store.applyAdvanced(.reboot,router:id,confirmedEpoch:store.epoch)
             }
             let blocked = await wire.writes
-            precondition(blocked.isEmpty)
+            precondition(blocked == (["decoys","unannounced"].contains(sample) ? ["0x4","78"] : []),
+                         "band mask evidence fallback \(sample) \(blocked)")
             await store.disconnect()
             continue
         }
@@ -883,9 +884,12 @@ private actor B11Wire {
     let lteAuto = try RouterProtocol.lteMask([],auto:true)
     let nrAuto = try RouterProtocol.nrMask([],auto:true)
     let cases:[(String,[String])] = [
-        ("lteDuplicate",[]),("lteReplace",[]),("nrDuplicate",[]),("nrReplace",[]),
-        ("restartDuplicate",[]),("restartReplace",[]),("lteWrongReference",[]),("lteShadowAfter",[]),
-        ("lteLiteralDuplicate",[]),("lteLiteralReplace",[]),("lteLiteralExport",["0x4"]),
+        // Band commands also accept the router's own reported band-lock
+        // mask as evidence, so a JS shape the parser rejects no longer
+        // bricks band changes on a verified MC801A. Restart stays gated.
+        ("lteDuplicate",["0x4"]),("lteReplace",["0x4"]),("nrDuplicate",["78"]),("nrReplace",["78"]),
+        ("restartDuplicate",[]),("restartReplace",[]),("lteWrongReference",["0x4"]),("lteShadowAfter",["0x4"]),
+        ("lteLiteralDuplicate",["0x4"]),("lteLiteralReplace",["0x4"]),("lteLiteralExport",["0x4"]),
         ("lteNative",["0x4"]),("nrNative",["78"]),("nrThird",[]),("nrPartial",["78"]),
         ("nrSameHex",["78"]),("nrBadHex",[]),("nrChanged",[]),
         ("dualThird",["0x4"]),("dualOld",["0x4","78"]),("dualSameHex",["0x4","78"]),

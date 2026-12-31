@@ -505,6 +505,25 @@ enum Credentials {
             startPolling()
         }
     }
+    private func bandState(_ values:[String:String]) -> String {
+        let radio = RadioSnapshot(fields:values)
+        let lte = BandAudit.configured(radio,nr:false)?.sorted().map(String.init).joined(separator:",") ?? "-"
+        let nr = NRMaskReading(radio)
+        let nrBands = nr.bands?.sorted().map(String.init).joined(separator:",") ?? "-"
+        return lte + "|" + nrBands + "|" + String(describing:nr.source)
+    }
+    // Capability discovery can outlast the ten-second freshness window.
+    // Re-read after discovery and proceed only if the band state the user
+    // confirmed is unchanged; the caller then re-authorizes on the fresh
+    // reading instead of failing with a stale-reading error.
+    private func refreshForBandWrite(_ current:RouterAPI,original:Int,confirmed:[String:String]) async -> Bool {
+        await refreshStatus(current)
+        guard original == epoch, current === api, foreground, wifiAvailable,
+              !needsRecoveryProof, targetVerified,
+              let updated = lastUpdate,
+              (0...10).contains(Date().timeIntervalSince(updated)) else { return false }
+        return bandState(fields) == bandState(confirmed)
+    }
     // Finish an in-flight read before committing a user-confirmed change.
     func apply(_ request: BandRequest) async {
         guard let current = api, ready, epoch == request.epoch, connected?.id == request.router else { return }
@@ -536,7 +555,8 @@ enum Credentials {
             return
         }
         guard let device = connected?.id else { return }
-        let snapshot = PreviousSettings(router:device,epoch:epoch,fields:fields)
+        let confirmed = fields
+        var snapshot = PreviousSettings(router:device,epoch:epoch,fields:fields)
         let original = epoch
         busy = true; stopPolling(); pauseAdvanced()
         await authorize(current)
@@ -550,6 +570,11 @@ enum Credentials {
             let detected = try await current.requireReadbackCapabilities()
             guard original == epoch, current === api else { throw CancellationError() }
             capabilities = detected
+            guard await refreshForBandWrite(current,original:original,confirmed:confirmed),
+                  !nr || !NRMaskReading(RadioSnapshot(fields:fields)).conflictDetected
+            else { throw RouterError.staleReading }
+            snapshot = PreviousSettings(router:device,epoch:epoch,fields:fields)
+            await authorize(current)
         } catch {
             if original == epoch, current === api {
                 await expireIfNeeded(error,on:current)
@@ -620,7 +645,8 @@ enum Credentials {
             return
         }
         guard let device = connected?.id else { return }
-        let snapshot = PreviousSettings(router:device,epoch:epoch,fields:fields)
+        let confirmed = fields
+        var snapshot = PreviousSettings(router:device,epoch:epoch,fields:fields)
         busy = true; stopPolling(); pauseAdvanced()
         bandVerification = nil
         bandResult = ""
@@ -635,6 +661,12 @@ enum Credentials {
             let detected = try await current.requireReadbackCapabilities()
             guard startEpoch == epoch && current === api else { throw CancellationError() }
             capabilities = detected
+            guard await refreshForBandWrite(current,original:startEpoch,confirmed:confirmed),
+                  !NRMaskReading(RadioSnapshot(fields:fields)).conflictDetected,
+                  !RadioSnapshot(fields:fields).modeBlocksDual
+            else { throw RouterError.staleReading }
+            snapshot = PreviousSettings(router:device,epoch:epoch,fields:fields)
+            await authorize(current)
             accepted = try await current.setLTE(lte, auto: lteAuto)
             guard startEpoch == epoch && current === api else { throw CancellationError() }
             remember(.lte,from:snapshot)
@@ -1098,10 +1130,14 @@ enum Credentials {
                 if bandVerification != nil { bandResult = "" }
                 bandVerification = nil
                 auditLTE = nil; auditNR = nil
+                let confirmed = fields
                 try await current.requireBands(lte:true,nr:true)
                 let detected = try await current.requireReadbackCapabilities()
                 guard mayContinueAdvanced(current,epoch:original) else { throw CancellationError() }
                 capabilities = detected
+                guard await refreshForBandWrite(current,original:original,confirmed:confirmed)
+                else { throw RouterError.staleReading }
+                await authorize(current)
                 let accepted = try await current.setLTE([],auto:true)
                 guard mayContinueAdvanced(current,epoch:original) else { throw CancellationError() }
                 expectRadioReadback()

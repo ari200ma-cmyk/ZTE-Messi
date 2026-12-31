@@ -361,6 +361,7 @@ struct BandView: View {
     @State private var more = false
     @State private var joint = false
     @State private var request: BandRequest?
+    @State private var seededEpoch = -1
     @State private var notice = ""
     @State private var addRouter = false
     @State private var showNetworkMode = false
@@ -448,9 +449,11 @@ struct BandView: View {
                          secondaryButton:.cancel(Text("إلغاء")))
         }
         .onChange(of:store.connected?.id) { _ in
-            request = nil; notice = ""
+            request = nil; notice = ""; seededEpoch = -1
             if store.connected == nil { draft = BandDraft(); joint = false; more = false }
         }
+        .onChange(of:store.lastUpdate) { _ in seedDraftFromConfigured() }
+        .onAppear { seedDraftFromConfigured() }
     }
     private var connection: some View {
         HStack(spacing:9) {
@@ -651,6 +654,22 @@ struct BandView: View {
             return (nr ? "5G" : "4G") + " • المطبّق: " + before + "، اختيارك: " + after
         }.joined(separator:"\n")
     }
+    // Start from the mask the router already reports so the user edits a
+    // real selection instead of facing a locked apply button with an empty
+    // draft. Seed once per connection epoch and never overwrite a choice.
+    private func seedDraftFromConfigured() {
+        guard store.connected != nil, store.lastUpdate != nil, seededEpoch != store.epoch else { return }
+        seededEpoch = store.epoch
+        if !draft.lte.valid, let configured = BandAudit.configured(snapshot,nr:false),
+           configured.isSubset(of:Set(RouterProtocol.lteBands)) {
+            draft.lte = BandChoice(values:configured)
+        }
+        if !draft.nr.valid, let configured = BandAudit.configured(snapshot,nr:true),
+           configured.isSubset(of:Set(RouterProtocol.nrBands)) {
+            draft.nr = BandChoice(values:configured)
+        }
+        more = !Set(draft.extras).isDisjoint(with:draft.current.values)
+    }
     private func stage(_ both: Bool) {
         guard let id = store.connected?.id else { return }
         notice = ""
@@ -719,6 +738,11 @@ struct BandView: View {
                 }
             } else {
                 Text("اختر ترددًا أو أكثر، أو اضغط تلقائي").font(.footnote).foregroundStyle(.secondary)
+            }
+            if draft.current.valid && !store.ready {
+                Text(store.readOnlyReason ?? (!store.targetVerified ? "للقراءة فقط • تعذّر تأكيد الطراز" :
+                     store.connected == nil ? "اتصل بالراوتر أولًا" : "بانتظار قراءة حديثة من الراوتر"))
+                    .font(.footnote).foregroundStyle(.orange)
             }
             Button { stage(false) } label: {
                 Label(draft.current.automatic ? "استعادة التلقائي لـ " + draft.generation : "تطبيق ترددات " + draft.generation,
