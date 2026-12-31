@@ -1268,10 +1268,16 @@ private actor RecoveryWire {
                     let auto = BandDraft(lte:.auto,nr:.auto)
                     await store.apply(BandRequest(router:id,draft:auto,both:true,epoch:start))
                 }
-                // Administration starts its first poll asynchronously.
-                for _ in 0..<300 {
+                // Administration starts its first poll asynchronously, and
+                // the poll that carries the post-reset readback can be a
+                // full retry delay away. Empty fields alone do not prove
+                // that readback arrived: the admin path clears them before
+                // returning. In the missing case the readback is proven by
+                // the epoch bump from interruptReading().
+                for _ in 0..<1000 {
                     if !store.refreshing && ((store.lastUpdate != nil && store.fields["lte_band_lock"] == lte) ||
-                                             (missing && store.fields.isEmpty && store.lastUpdate == nil)) { break }
+                                             (missing && store.fields.isEmpty && store.lastUpdate == nil &&
+                                              store.epoch != start)) { break }
                     try await Task.sleep(for:.milliseconds(5))
                 }
                 let before = await wire.writes
