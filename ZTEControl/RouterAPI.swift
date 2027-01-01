@@ -373,6 +373,7 @@ actor RouterAPI {
     // password, or a login lock: each extra attempt can extend the lock.
     private enum LoginBlock { case duplicate, wrongPassword, locked(until:Date?,detail:String) }
     private var loginBlock: LoginBlock?
+    private var loginInProgress = false
     private static let identityFields = "hardware_version,web_version,wa_inner_version,cr_version,software_version,model_name,product_name"
     private var identity = Fields()
     private var targetVerified:Bool { !identity.isEmpty }
@@ -592,14 +593,21 @@ actor RouterAPI {
         }
         guard let http = response as? HTTPURLResponse else { throw RouterError.invalidResponse }
         let object = (try? JSONSerialization.jsonObject(with:data)) as? [String:Any]
+        // A write reply from an older generation is reported as-is
+        // but must not mutate the newer session: checkSession could
+        // invalidate it and the reply's stok would overwrite the
+        // current token.
+        let staleGeneration = generation != original
         let wasAuthenticated = authenticated
-        try checkSession(http,object:object,tolerateLoginfo:(values["cmd"] ?? "").components(separatedBy:",").contains("loginfo"))
+        if !staleGeneration {
+            try checkSession(http,object:object,tolerateLoginfo:(values["cmd"] ?? "").components(separatedBy:",").contains("loginfo"))
+        }
         let sessionInvalidated = wasAuthenticated && !authenticated
         guard http.statusCode == 200, let object else { throw RouterError.invalidResponse }
         let headers = http.allHeaderFields.reduce(into: [String:String]()) { result, pair in
             result[String(describing: pair.key)] = String(describing: pair.value)
         }
-        if !sessionInvalidated,
+        if !staleGeneration, !sessionInvalidated,
            let token = HTTPCookie.cookies(withResponseHeaderFields: headers, for: url).first(where: { $0.name == "stok" }) {
             // Some firmware quotes the stok value; echoing the quotes back
             // is tolerated by reads but can fail write authentication.
@@ -616,6 +624,13 @@ actor RouterAPI {
         return try await request(write: false, values: values)
     }
     func login(password: String, automatic:Bool = false) async throws {
+        // The actor re-enters at every await, so without this guard
+        // two overlapping logins would both post LOGIN and race on
+        // stok/credential/loginBlock; the second could hit the
+        // duplicate-session reply or consume a lock attempt.
+        guard !loginInProgress else { throw RouterError.noSession }
+        loginInProgress = true
+        defer { loginInProgress = false }
         // Login itself is not a confirmed write; the write-authorization
         // closure (which requires an in-flight confirmed command) must not
         // veto re-login during polling recovery.

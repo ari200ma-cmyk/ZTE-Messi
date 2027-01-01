@@ -1119,8 +1119,13 @@ struct DNSChoice: Equatable {
     }
     static func validIPv4(_ value:String) -> Bool {
         var address = in_addr()
-        return !value.utf8.contains(0) && value != "0.0.0.0" && value != "255.255.255.255" &&
-            value.withCString { inet_pton(AF_INET,$0,&address) } == 1
+        guard !value.utf8.contains(0),
+              value.withCString({ inet_pton(AF_INET,$0,&address) }) == 1 else { return false }
+        // 0/8, multicast 224/4 and reserved space above it can never
+        // be a DNS server; sending one breaks name resolution for
+        // every client until the setting is repaired.
+        let first = UInt32(bigEndian: address.s_addr) >> 24
+        return first != 0 && first < 224
     }
 }
 
@@ -1154,9 +1159,12 @@ struct DNSSetting {
             // pair is resent unchanged in the same write, so it
             // must be known and valid first; an unreported pair
             // refuses the write instead of blanking IPv6 DNS.
-            guard let primary6 = f["ipv6_prefer_dns_manual"],
-                  let secondary6 = f["ipv6_standby_dns_manual"],
-                  primary6.isEmpty || Self.validIPv6(primary6),
+            guard let rawPrimary6 = f["ipv6_prefer_dns_manual"],
+                  let rawSecondary6 = f["ipv6_standby_dns_manual"]
+            else { return nil }
+            let primary6 = rawPrimary6.trimmingCharacters(in:.whitespacesAndNewlines)
+            let secondary6 = rawSecondary6.trimmingCharacters(in:.whitespacesAndNewlines)
+            guard primary6.isEmpty || Self.validIPv6(primary6),
                   secondary6.isEmpty || Self.validIPv6(secondary6),
                   !(primary6.isEmpty && secondary6.isEmpty)
             else { return nil }
@@ -1239,16 +1247,23 @@ enum AdvancedCommand: Equatable, Identifiable {
         case .mode(let mode):
             return result(NetworkMode.confirmed(fields).map { $0 == mode })
         case .dns(let dns):
-            guard let mode = fields["dns_mode"], !mode.isEmpty else { return result(nil) }
+            // Same normalization as the builder and the badge: a
+            // reply of "Manual" or a padded address is a successful
+            // apply, not a mismatch.
+            func norm(_ key:String) -> String? {
+                fields[key]?.trimmingCharacters(in:.whitespacesAndNewlines)
+            }
+            guard let mode = norm("dns_mode")?.lowercased(), !mode.isEmpty else { return result(nil) }
             guard ["auto","manual"].contains(mode) else { return result(nil) }
-            if let mode6 = fields["ipv6_dns_mode"], !mode6.isEmpty, mode6 != mode {
+            if let mode6 = norm("ipv6_dns_mode")?.lowercased(), !mode6.isEmpty, mode6 != mode {
                 return result(false)
             }
             if mode == "manual" {
-                guard let a = fields["prefer_dns_manual"], let b = fields["standby_dns_manual"],
+                guard let a = norm("prefer_dns_manual"), let b = norm("standby_dns_manual"),
                       DNSChoice(primary:a,secondary:b,automatic:false) != nil else { return result(nil) }
+                return result(!dns.automatic && a == dns.primary && b == dns.secondary)
             }
-            return result(dns.automatic ? mode == "auto" : mode == "manual" && fields["prefer_dns_manual"] == dns.primary && (fields["standby_dns_manual"] == dns.secondary))
+            return result(dns.automatic)
         case .lteCell(let pci,let channel,let clear):
             guard let p = fields["lte_pci_lock"], let c = fields["lte_earfcn_lock"] else { return result(nil) }
             let candidates = Set([Int(p),RadioNumber.hex(p).flatMap { Int(exactly:$0) }]

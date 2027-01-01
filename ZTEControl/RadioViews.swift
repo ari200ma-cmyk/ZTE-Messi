@@ -246,10 +246,13 @@ struct AimingView: View {
                     Text(rsrp.map(technicalNumber) ?? "—")
                         .font(.system(.largeTitle,design:.rounded).bold())
                         .foregroundStyle(tint).environment(\.layoutDirection,.leftToRight)
+                        .accessibilityLabel("قوة الإشارة RSRP " + (rsrp.map { technicalNumber($0) + " dBm" } ?? "غير متاحة")
+                            + (cell?.band.map { "، التردد " + $0 } ?? ""))
                         .accessibilityIdentifier("aim-hero-rsrp")
                     Text("dBm · RSRP" + (cell.map { " · " + ($0.band ?? "") } ?? ""))
                         .font(.caption).foregroundStyle(.secondary)
                         .environment(\.layoutDirection,.leftToRight)
+                        .accessibilityHidden(true)
                     if let bestRSRP {
                         Text("أفضل قراءة منذ بدء التتبّع: " + technicalNumber(bestRSRP) + " dBm")
                             .font(.caption.weight(.semibold)).foregroundStyle(MessiDesign.accent)
@@ -273,10 +276,10 @@ struct AimingView: View {
                             .font(.title3.bold().monospacedDigit()).lineLimit(1).minimumScaleFactor(0.6)
                         Text("dBm").font(.caption2).foregroundStyle(.secondary)
                     }.environment(\.layoutDirection,.leftToRight)
-                }.frame(width:128,height:128)
+                }.frame(width:128,height:128).accessibilityHidden(true)
             }
             HStack(spacing:10) {
-                aimStat("RSRP",rsrp,"dBm",MessiDesign.lte)
+                aimStat("RSRP",rsrp,"dBm",MessiDesign.lte).accessibilityHidden(true)
                 aimStat("SINR",sinr,"dB",MessiDesign.nr)
             }
             Button {
@@ -303,7 +306,7 @@ struct AimingView: View {
     private func heroHint(fresh:Bool) -> String {
         if !fresh { return "بانتظار قراءة حديثة قبل بدء التوجيه." }
         if aiming { return "جارٍ تتبّع القراءات القادمة من الراوتر؛ حرّك الأنتينا ببطء وقارن." }
-        return "سيبدأ البحث المباشر عن أفضل اتجاه من قراءات الراوتر."
+        return "ستُقارن القراءات أثناء تحريك الجهاز لتثبيته عند أفضل قراءة مستقرة."
     }
     private func gaugeFraction(_ value:Double?) -> Double {
         guard let value else { return 0.02 }
@@ -318,6 +321,7 @@ struct AimingView: View {
             }.environment(\.layoutDirection,.leftToRight)
             ProgressView(value:title == "SINR" ? min(1,max(0,((value ?? -5) + 5) / 30)) : gaugeFraction(value)).tint(tint)
                 .environment(\.layoutDirection,.leftToRight)
+                .accessibilityHidden(true)
         }.frame(maxWidth:.infinity,alignment:.leading).padding(12)
             .background(MessiDesign.tile,in:RoundedRectangle(cornerRadius:15))
             .overlay(RoundedRectangle(cornerRadius:15).stroke(tint.opacity(0.6),lineWidth:1.2))
@@ -395,7 +399,9 @@ struct NeighborControls: View {
                     ProgressView()
                     Text(until,style:.timer).monospacedDigit()
                     Spacer()
-                    Button("إيقاف") { store.finishScan() }.frame(minHeight:44)
+                    Button { store.finishScan() } label: {
+                        Text("إيقاف").frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+                    }
                 }
             } else {
                 Button("قراءة الجوار (18 ثانية)") { store.startScan() }
@@ -467,7 +473,7 @@ struct CellsView: View {
         let visibleRows: [CellRow] = rows
         return ScrollView {
             VStack(alignment:.leading,spacing:14) {
-                MessiScreenHeader(title:"الخلايا المجاورة")
+                MessiScreenHeader(title:section == 0 ? "الخلايا الحالية" : section == 1 ? "الخلايا المجاورة" : "سجل الخلايا")
                 summary(visibleRows)
                 filterChips
                 Text("القائمة").font(.subheadline.weight(.semibold))
@@ -502,11 +508,15 @@ struct CellsView: View {
                     }
                 }.onChange(of:section) { value in
                     if (value == 1 || value == 3) && metric != .rsrp && metric != .rsrq { metric = .rsrp }
+                    // The neighbor list has no 5G chip; a 5G filter
+                    // carried over from "current" would empty it
+                    // with no visible way to clear it.
+                    if value == 1 && generation == 5 { generation = 0 }
                 }
                 Toggle("إخفاء الخلايا دون " + metric.rawValue,isOn:$onlyMeasured).font(.subheadline)
                 if section == 1 {
                     NeighborControls(store:store).surface(tint:MessiDesign.nr)
-                    if store.scanUntil != nil || store.scanFinished {
+                    if store.scanUntil != nil || store.scanEvidenceFresh {
                         Text("نتائج الفحص · \(store.neighbors.count)").font(.footnote)
                             .accessibilityIdentifier("neighbor-scan-results")
                     }
@@ -514,15 +524,17 @@ struct CellsView: View {
                 if section == 2 { Text("آخر ظهور لكل خلية نشطة ضمن آخر 120 قراءة.").font(.caption) }
                 if section == 3 { Text("آخر 256 خلية جوار رصدها الراوتر خلال هذا الاتصال.").font(.caption) }
                 if section < 2 && store.capabilities.lteCell, let id = store.connected?.id {
-                    Button("إلغاء قفل 4G") {
+                    Button {
                         pending = AdvancedRequest(router:id,epoch:store.epoch,command:.lteCell(0,0,true))
-                    }.disabled(!store.canApply).frame(minHeight:44)
+                    } label: {
+                        Text("إلغاء قفل 4G").frame(minHeight:44).contentShape(Rectangle())
+                    }.disabled(!store.canApply)
                     if !store.advancedResult.isEmpty { Text(store.advancedResult).font(.footnote) }
                     if let command = store.lastAdvancedCommand { Text(command.readback(store.fields)).font(.caption) }
                 }
                 if visibleRows.isEmpty { Text("لا توجد بيانات مطابقة").surface(tint:MessiDesign.warning) }
                 ForEach(Array(visibleRows.enumerated()),id:\.element.id) { index,row in
-                    cellCard(row,best:index == 0 && !recentFirst && row.metrics[metric] != nil && (section >= 2 || store.readingFresh))
+                    cellCard(row,best:index == 0 && !(recentFirst && section > 0) && row.metrics[metric] != nil && (section >= 2 || store.readingFresh))
                 }
                 if !store.capabilities.lteCell {
                     Text("لإتاحة القفل عند دعمه، افحص توافق الفيرموير من قسم «التحكم بالراوتر» في شاشة خدمات.")
@@ -574,7 +586,7 @@ struct CellsView: View {
                 countPill("4G",lte,MessiDesign.lte)
                 countPill("5G",nr,MessiDesign.nr)
                 Spacer()
-                Text("مرتبة حسب " + (recentFirst ? "الأحدث" : metric.rawValue))
+                Text("مرتبة حسب " + (recentFirst && section > 0 ? "الأحدث" : metric.rawValue))
                     .font(.caption).foregroundStyle(.secondary)
             }
         }.glowCard(tint:MessiDesign.accent)
@@ -659,7 +671,9 @@ struct CellsView: View {
                 }.font(.caption)
             } else if let time = row.time { Text(time,style:.time).font(.caption).foregroundStyle(.secondary) }
             let metrics: [SignalMetric] = metricOptions
-            let columns: [GridItem] = Array(repeating:GridItem(.flexible(),spacing:8),count:metrics.count)
+            let columns: [GridItem] = metrics.count > 2
+                ? [GridItem(.adaptive(minimum:76),spacing:8)]
+                : Array(repeating:GridItem(.flexible(),spacing:8),count:metrics.count)
             LazyVGrid(columns:columns,spacing:8) {
                 ForEach(metrics,id:\.self) { key in
                     metricTile(key,row.metrics[key],tint)
@@ -703,6 +717,7 @@ struct CellsView: View {
             }.environment(\.layoutDirection,.leftToRight)
             ProgressView(value:fraction).tint(tint)
                 .environment(\.layoutDirection,.leftToRight)
+                .accessibilityHidden(true)
             Text(verdict)
                 .font(.caption2.weight(.semibold)).foregroundStyle(verdictColor)
         }.frame(maxWidth:.infinity,alignment:.leading).padding(10)

@@ -86,6 +86,7 @@ enum Credentials {
     @Published private(set) var neighborLog = NeighborLog()
     @Published private(set) var scanUntil: Date?
     @Published private(set) var scanFinished = false
+    private var scanFinishedAt: Date?
     @Published private(set) var probeSamples: [Double?] = []
     @Published private(set) var probing = false
     @Published private(set) var probeKind: ProbeKind = .icmp
@@ -165,6 +166,9 @@ enum Credentials {
     }
 
     private func interruptReading() {
+        // Collected neighbor rows are evidence from before the
+        // interruption; they must not keep presenting as current.
+        scanFinished = false; scanFinishedAt = nil
         message = "بانتظار استعادة قراءة الراوتر…"
         trust = .recovering
         epoch += 1
@@ -226,7 +230,7 @@ enum Credentials {
         }
         note(.status,.fresh)
         recordTelemetry(values,at:time,readStartedAt:started)
-        message = readOnlyReason ?? "تم الاتصال"
+        message = readOnlyReason ?? (targetVerified ? "تم الاتصال" : "متصل · لم يتأكد طراز MC801A بعد")
     }
     func observeWiFi(_ observation:WiFiObservation) {
         #if targetEnvironment(simulator)
@@ -373,7 +377,7 @@ enum Credentials {
             #if DEBUG
             if arguments.contains("-nr-lock-fixture") {
                 capabilities.nrCell = true
-                fields.merge(["network_type":"ENDC","net_select":"LTE_AND_5G","nr5g_pci":"26",
+                fields.merge(["network_type":"ENDC","net_select":"LTE_AND_5G","nr5g_pci":"0x26",
                               "nr5g_action_band":"n78","nr5g_action_channel":"640000","Z5g_rsrp":"-98"]) { _,v in v }
             }
             #endif
@@ -404,6 +408,16 @@ enum Credentials {
             return
         }
         #endif
+        #if DEBUG && targetEnvironment(simulator)
+        // UI tests must not inherit saved profiles or favorites
+        // from an earlier run on the same simulator: several
+        // assertions depend on the empty state.
+        if CommandLine.arguments.contains("-reset-saved-routers") {
+            for key in [storeKey,"favoriteLTE","favoriteNR","jointFavoriteLTE","jointFavoriteNR"] {
+                UserDefaults.standard.removeObject(forKey:key)
+            }
+        }
+        #endif
         if let data = UserDefaults.standard.data(forKey: storeKey),
            let decoded = try? JSONDecoder().decode([RouterProfile].self, from: data) { profiles = decoded }
     }
@@ -432,7 +446,7 @@ enum Credentials {
         if let data = try? JSONEncoder().encode(profiles) { UserDefaults.standard.set(data, forKey: storeKey) }
     }
     func remove(_ p: RouterProfile) async {
-        guard !busy else { return }
+        guard !busy else { message = "عملية جارية الآن. انتظر انتهاءها ثم احذف الراوتر."; return }
         if connected?.id == p.id { await disconnect() }
         UserDefaults.standard.removeObject(forKey:"gaming.v1." + p.id.uuidString)
         profiles.removeAll { $0.id == p.id }; Credentials.remove(p.id); persist()
@@ -447,11 +461,16 @@ enum Credentials {
         epoch += 1
         let original = epoch
         stopPolling()
-        if let old = api { await old.logoutBestEffort(); await old.disconnect() }
-        guard validEpoch(original) else { return }
+        // Clear the old connection before the logout await: if the
+        // epoch moves on during it (background, Wi-Fi route change),
+        // returning early must not leave the old router displayed as
+        // connected with polling stopped.
+        let old = api
         api = nil; connected = nil; fields = [:]; details = [:]; lastUpdate = nil; combinedResult = ""; bandResult = ""; failedReads = 0; lastRequestMetrics = nil
         consecutiveRecoveries = 0; publishesSinceRecovery = 0
         resetAdvanced()
+        if let old { await old.logoutBestEffort(); await old.disconnect() }
+        guard validEpoch(original) else { return }
         message = "جارٍ الاتصال بـ \(p.name)…"
         guard let password = Credentials.read(p.id) else { message = "أعد إدخال كلمة المرور"; return }
         do {
@@ -459,7 +478,12 @@ enum Credentials {
             await authorize(new)
             do { try await new.login(password: password) }
             catch { await new.disconnect(); throw error }
-            guard validEpoch(original) else { await new.disconnect(); return }
+            guard validEpoch(original) else {
+                // The login succeeded, so close the management session
+                // on the router too; a local-only disconnect leaves it
+                // open and the next attempt fails as duplicate.
+                await new.logoutBestEffort(); await new.disconnect(); return
+            }
             trust = .steady
             api = new; connected = p; tab = 0
             lastReliableRead = nil
@@ -478,7 +502,7 @@ enum Credentials {
         }
     }
     func disconnect() async {
-        guard !busy else { return }
+        guard !busy else { message = "عملية جارية الآن. انتظر انتهاءها ثم افصل الاتصال."; return }
         busy = true; defer { busy = false }
         epoch += 1
         stopPolling()
@@ -886,14 +910,17 @@ enum Credentials {
         neighborScan.entries.filter { neighborReading?.couldBeServing($0.cell) != true }
     }
     var neighbors: [NeighborCell] { NeighborCell.sort(collectedNeighbors.map(\.cell)) }
+    var scanEvidenceFresh: Bool {
+        scanFinished && (scanFinishedAt.map { Date().timeIntervalSince($0) <= 60 } ?? false)
+    }
     var displayedNeighborRows: [CellRow] {
-        if scanUntil != nil || scanFinished {
+        if scanUntil != nil || scanEvidenceFresh {
             return collectedNeighbors.flatMap { CellRow.nearby([$0.cell],at:$0.last) }
         }
         return CellRow.nearby(neighborReading?.cells ?? [],at:neighborReading?.time)
     }
     func displayedNeighbor(_ id:String) -> NeighborCell? {
-        if scanUntil != nil || scanFinished {
+        if scanUntil != nil || scanEvidenceFresh {
             guard let cell = neighborScan.cell(for:id), neighborReading?.couldBeServing(cell) != true else { return nil }
             return cell
         }
@@ -945,7 +972,7 @@ enum Credentials {
         }
     }
     func finishScan() {
-        scanTask?.cancel(); scanTask = nil; scanStartedAt = nil; scanUntil = nil; scanFinished = true
+        scanTask?.cancel(); scanTask = nil; scanStartedAt = nil; scanUntil = nil; scanFinished = true; scanFinishedAt = Date()
     }
     func readAdministration() async {
         guard let current = api, foreground, wifiAvailable, !needsRecoveryProof, connected != nil, !refreshing, !busy else {
@@ -1515,4 +1542,28 @@ struct BandRequest: Identifiable {
     let draft: BandDraft
     let both: Bool
     let epoch: Int
+}
+
+/// One capability-discovery retry loop for every screen that needs
+/// proven commands (home mode buttons, services, advanced controls).
+/// discoverAdvanced is a no-op while busy or without a fresh
+/// reading, so retry briefly instead of leaving the scan pending
+/// until the manual check button is found.
+struct CapabilityDiscovery: ViewModifier {
+    @ObservedObject var store: RouterStore
+    func body(content:Content) -> some View {
+        content.task(id:store.connected?.id) {
+            for _ in 0..<15 {
+                guard store.connected != nil, store.capabilities.serviceRead == .pending else { return }
+                await store.discoverAdvanced()
+                guard store.capabilities.serviceRead == .pending else { return }
+                try? await Task.sleep(nanoseconds:2_000_000_000)
+            }
+        }
+    }
+}
+extension View {
+    func capabilityDiscovery(_ store:RouterStore) -> some View {
+        modifier(CapabilityDiscovery(store:store))
+    }
 }

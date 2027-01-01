@@ -128,6 +128,20 @@ struct GameContext: Codable, Equatable {
         if radio.attachment == .nsa && radio.dual != .active { return nil }
         if radio.attachment == .sa && (configured == .nsa || !radio.liveNR) { return nil }
         if radio.attachment == .nr && !radio.liveNR { return nil }
+        // A verified context must not certify a contradictory pair:
+        // LTE attachment under Only_5G, or SA/NSA/NR attachment
+        // under Only_LTE/Only_WCDMA, means one of the two readings
+        // is stale, so probe records would compare unlike contexts.
+        switch configured {
+        case .sa:
+            guard radio.attachment == .sa || radio.attachment == .nr else { return nil }
+        case .lte, .wcdma:
+            guard radio.attachment == .lte || radio.attachment == .legacy else { return nil }
+        case .nsa:
+            guard radio.attachment == .nsa || radio.attachment == .lte else { return nil }
+        case .auto, .autoAlt, .networkAuto:
+            break
+        }
         if radio.lteCAActive {
             let rawCount = fields["lte_multi_ca_scell_info"]?.split(separator:";").count ?? 0
             guard !radio.secondary.isEmpty, rawCount == 0 || rawCount == radio.secondary.count else { return nil }

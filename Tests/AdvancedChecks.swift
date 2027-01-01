@@ -947,14 +947,14 @@ private actor NRReviewReads {
             guard cmd.hasPrefix("lte_pci,") else { return reply }
             let number = await reads.next()
             var fields = ["network_type":"ENDC","net_select":"LTE_AND_5G","nr5g_action_band":"n78",
-                          "nr5g_pci":"26","nr5g_action_channel":"640000","Z5g_rsrp":"-98","nr5g_cell_id":"1af"]
+                          "nr5g_pci":"0x26","nr5g_action_channel":"640000","Z5g_rsrp":"-98","nr5g_cell_id":"1af"]
             if number > 1 {
                 switch test {
                 case "manual","changed","refreshing":
                     if test == "refreshing" { try await Task.sleep(for:.milliseconds(100)) }
-                    fields["nr5g_pci"] = "28"; fields["nr5g_action_channel"] = "642000"
+                    fields["nr5g_pci"] = "0x28"; fields["nr5g_action_channel"] = "642000"
                 case "absent": fields["network_type"] = "LTE"
-                case "pci": fields["nr5g_pci"] = "28"
+                case "pci": fields["nr5g_pci"] = "0x28"
                 case "channel": fields["nr5g_action_channel"] = "642000"
                 case "band": fields["nr5g_action_band"] = "n77"
                 case "cellID": fields["nr5g_cell_id"] = "1b0"

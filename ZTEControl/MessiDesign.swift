@@ -34,12 +34,6 @@ enum MessiDesign {
         LinearGradient(colors: [selectedDeep, selectedTeal],
                        startPoint: .topLeading, endPoint: .bottomTrailing)
     }
-    /// Bright gradient for primary apply actions (dark text on top).
-    static var applyGradient: LinearGradient {
-        LinearGradient(colors: [lte, accent, nr],
-                       startPoint: .leading, endPoint: .trailing)
-    }
-
     enum Symbol {
         static let home = "house"
         static let cells = "dot.radiowaves.left.and.right"
@@ -47,7 +41,6 @@ enum MessiDesign {
         static let bands = "slider.horizontal.3"
         static let signal = "waveform.path.ecg"
         static let router = "wifi.router"
-        static let advanced = "chart.xyaxis.line"
         static let antenna = "antenna.radiowaves.left.and.right"
     }
 }
@@ -176,8 +169,11 @@ extension View {
 /// the antenna mark in a glowing rounded square.
 struct MessiScreenHeader: View {
     let title: String
-    var subtitle: String = "\u{2066}ZTE MC801A\u{2069} • الإصدار "
-        + (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")
+    var subtitle: String {
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+        return version.isEmpty ? "\u{2066}ZTE MC801A\u{2069}"
+            : "\u{2066}ZTE MC801A\u{2069} • الإصدار " + version
+    }
     var body: some View {
         HStack(alignment: .center, spacing: 12) {
             // Leading in RTL is the physical right, matching the
@@ -207,10 +203,9 @@ struct MessiScreenHeader: View {
 struct MessiGauge: View {
     let metric: SignalMetric
     let value: Double?
-    /// Kept for call-site compatibility; the ring color is fixed per
-    /// metric as in the mockups (RSRP/RSRQ green, SINR/RSSI sky) so a
-    /// metric reads the same on every carrier.
-    let tint: Color
+    /// The ring color is fixed per metric as in the mockups
+    /// (RSRP/RSRQ green, SINR/RSSI sky) so a metric reads the same
+    /// on every carrier.
     var size: CGFloat = 96
     @ScaledMetric(relativeTo: .title3) private var scaledSize: CGFloat = 96
     private var gaugeSize: CGFloat { scaledSize * size / 96 }
@@ -380,7 +375,6 @@ struct BandConfirmSheet: View {
     let both: Bool
     let note: String
     let confirm: () -> Void
-    let cancel: () -> Void
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
     var body: some View {
@@ -415,8 +409,11 @@ struct BandConfirmSheet: View {
                             .font(.headline).frame(maxWidth: .infinity, minHeight: 52)
                     }.buttonStyle(ApplyBandStyle(tint: MessiDesign.accent))
                         .accessibilityIdentifier("confirm-apply-bands")
-                    Button("إلغاء") { dismiss(); cancel() }
-                        .font(.headline).frame(minWidth: 96, minHeight: 52)
+                    Button { dismiss() } label: {
+                        Text("إلغاء").font(.headline)
+                            .frame(minWidth: 96, minHeight: 52)
+                            .contentShape(RoundedRectangle(cornerRadius: 16))
+                    }
                         .background(MessiDesign.tile, in: RoundedRectangle(cornerRadius: 16))
                         .overlay(RoundedRectangle(cornerRadius: 16)
                             .stroke(MessiDesign.cardBorder, lineWidth: 1.2))

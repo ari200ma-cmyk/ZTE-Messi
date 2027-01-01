@@ -172,7 +172,7 @@ private struct RouterAdministrationPanel: View {
                 Text(store.administrationMessage).font(.footnote).accessibilityIdentifier("administration-state")
             }
             deviceGroup
-            networkGroup
+            networkGroup.id(AdvancedSection.apn.rawValue)
             wifiGroup
             securityGroup
             maintenanceGroup
@@ -334,7 +334,7 @@ struct AdvancedView: View {
                     }.surface()
                 } else {
                     if store.lastUpdate == nil { Label("بانتظار استعادة قراءة الراوتر",systemImage:"hourglass").surface() }
-                    RouterAdministrationPanel(store:store,expandAPN:section == .apn).id(AdvancedSection.apn.rawValue)
+                    RouterAdministrationPanel(store:store,expandAPN:section == .apn)
                     if controlsFirst { controls }
                     TrafficCard(meter:store.traffic,fresh:store.readingFresh,reset:store.resetPeaks)
                     SignalHistoryCard(history:store.signalHistory,reset:store.resetHistory).id(AdvancedSection.history.rawValue)
@@ -353,21 +353,7 @@ struct AdvancedView: View {
             }
         }
         }
-        .task(id:store.connected?.id) {
-            // Opening the controls is the moment capabilities matter:
-            // scan the firmware interface once per connection instead
-            // of leaving mode and restart gated behind a manual check
-            // the band flow never triggers on a mask-reporting router.
-            // discoverAdvanced is a no-op while busy or without a
-            // fresh reading, so retry briefly instead of leaving the
-            // scan pending until the manual button is found.
-            for _ in 0..<15 {
-                guard store.connected != nil, store.capabilities.serviceRead == .pending else { return }
-                await store.discoverAdvanced()
-                guard store.capabilities.serviceRead == .pending else { return }
-                try? await Task.sleep(nanoseconds:2_000_000_000)
-            }
-        }
+        .capabilityDiscovery(store)
         .alert(item:$request) { item in
             Alert(title:Text(item.command.title + "؟"),message:Text(item.command.warning),
                   primaryButton:.destructive(Text("تأكيد")) { Task { await store.applyAdvanced(item.command,router:item.router,confirmedEpoch:item.epoch,observedLTE:item.observedLTE,observedNeighbor:item.observedNeighbor,nrSource:item.nrSource) } },
@@ -473,7 +459,13 @@ struct AdvancedView: View {
             MessiSectionHeader(title:"وضع الشبكة",icon:"network",tint:MessiDesign.accent)
             DetailRow(label:"الوضع المضبوط",value:snapshot.configuredModeLabel)
             ForEach(NetworkMode.allCases.filter{cap.modes.contains($0)}) { mode in
-                Button(mode.title) { stage(.mode(mode)) }.buttonStyle(.bordered).controlSize(.large).disabled(!store.canApply)
+                let current = NetworkMode.confirmed(store.fields) == mode
+                Button { stage(.mode(mode)) } label: {
+                    if current { Label(mode.title + " · الحالي",systemImage:"checkmark") }
+                    else { Text(mode.title) }
+                }.buttonStyle(.bordered).controlSize(.large)
+                    .disabled(!store.canApply || current)
+                    .accessibilityAddTraits(current ? .isSelected : [])
             }
             if let old = store.previous?.mode, cap.modes.contains(old) {
                 Button("استعادة الوضع السابق · " + old.title) { stage(.mode(old)) }

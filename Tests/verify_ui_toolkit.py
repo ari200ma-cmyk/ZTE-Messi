@@ -26,6 +26,7 @@ for foreground, background in [
     ("white", "panel"), ("accent", "panel"), ("nr", "panel"),
     ("lte", "panel"), ("warning", "panel"), ("danger", "panel"),
     ("canvas", "nr"), ("black", "accent"), ("black", "lte"),
+    ("white", "selectedDeep"), ("white", "selectedTeal"),
     ("black", "warning"), ("black", "danger"),
 ]:
     lower, upper = sorted((luminance(colors[foreground]), luminance(colors[background])))

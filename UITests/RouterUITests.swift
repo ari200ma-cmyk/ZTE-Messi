@@ -10,7 +10,7 @@ final class RouterUITests: XCTestCase {
         // A launch-argument value for the AppStorage key itself would
         // pin professional mode off for the whole run (argument domain
         // outranks writes), so reset through a separate fixture flag.
-        app.launchArguments = ["-AppleLanguages","(ar)","-AppleLocale","ar_SA","-reset-dashboard-professional"] + arguments
+        app.launchArguments = ["-AppleLanguages","(ar)","-AppleLocale","ar_SA","-reset-dashboard-professional","-reset-saved-routers"] + arguments
         app.launch()
         return app
     }
@@ -66,8 +66,12 @@ final class RouterUITests: XCTestCase {
     }
 
     private func showExists(_ app:XCUIApplication,_ element:XCUIElement) {
-        // Non-interactive content (charts, labels) may never be hittable.
+        // Non-interactive content (charts, labels) may never be
+        // hittable. Search downward first, then back upward: an
+        // element above the current scroll position is otherwise
+        // never found.
         for _ in 0..<24 where !element.exists { app.swipeUp(); settle(0.25) }
+        for _ in 0..<24 where !element.exists { app.swipeDown(); settle(0.25) }
         XCTAssertTrue(element.waitForExistence(timeout:5))
     }
 
@@ -82,9 +86,16 @@ final class RouterUITests: XCTestCase {
         for _ in 0..<3 {
             if destination.exists { return }
             let full = app.buttons["home-bands-full"]
+            // If the link is gone, a previous tap already pushed
+            // the manager and it is merely slow: wait for the
+            // destination instead of scrolling behind it.
+            if !full.exists {
+                if destination.waitForExistence(timeout:8) { return }
+                continue
+            }
             show(app,full)
             tapWhenHittable(full)
-            if destination.waitForExistence(timeout:4) { return }
+            if destination.waitForExistence(timeout:6) { return }
         }
         XCTAssertTrue(destination.waitForExistence(timeout:8))
     }
@@ -133,7 +144,7 @@ final class RouterUITests: XCTestCase {
         let app = launch(["-offline-radio","-dashboard-fixture","-wide-fixture"])
         let aim = app.buttons["home-aim"]
         show(app,aim)
-        aim.tap()
+        tapWhenHittable(aim)
         XCTAssertTrue(app.staticTexts["aim-header-4G"].waitForExistence(timeout:6))
         retainScreenshot("rtl-antenna-430pt-carriers",in:app)
         showExists(app,app.descendants(matching:.any)["aim-plot-4G-RSRP"].firstMatch)
@@ -147,10 +158,10 @@ final class RouterUITests: XCTestCase {
         XCTAssertTrue(lte.waitForExistence(timeout: 10))
         XCTAssertTrue(lte.isSelected)
         XCTAssertTrue(nr.exists)
-        nr.tap()
+        tapWhenHittable(nr)
         wait(nr,"isSelected == true")
         XCTAssertFalse(lte.isSelected)
-        lte.tap()
+        tapWhenHittable(lte)
         wait(lte,"isSelected == true")
     }
 
@@ -171,18 +182,21 @@ final class RouterUITests: XCTestCase {
         // but nothing looks chosen until the user edits the mask.
         XCTAssertFalse(cards[0].isSelected || cards[1].isSelected)
         retainScreenshot("rtl-bands-430pt-applied",in:app)
-        app.buttons["تحرير القناع"].tap()
-        XCTAssertTrue(cards[0].isSelected && cards[1].isSelected)
-        cards[0].tap()
+        tapWhenHittable(app.buttons["تحرير القناع"])
+        wait(cards[0],"isSelected == true")
         XCTAssertTrue(cards[1].isSelected)
-        XCTAssertFalse(cards[0].isSelected)
+        tapWhenHittable(cards[0])
+        wait(cards[0],"isSelected == false")
+        XCTAssertTrue(cards[1].isSelected)
         XCTAssertTrue(cards[0].label.contains("مطبّق"))
         let comparison = app.staticTexts["draft-comparison"]
         XCTAssertTrue(comparison.label.contains("مختلفة"))
         XCTAssertEqual(app.staticTexts["draft-bands"].label,"B3")
-        cards[0].tap()
+        tapWhenHittable(cards[0])
+        wait(cards[0],"isSelected == true")
         XCTAssertTrue(comparison.label.contains("يطابق"))
-        cards[1].tap()
+        tapWhenHittable(cards[1])
+        wait(cards[1],"isSelected == false")
         XCTAssertTrue(cards[0].isSelected && !cards[1].isSelected)
         XCTAssertEqual(app.staticTexts["draft-bands"].label,"B1")
         XCTAssertTrue(cards[1].label.contains("أساسي") && cards[0].label.contains("ثانوي"))
@@ -291,13 +305,13 @@ final class RouterUITests: XCTestCase {
         let app = launch()
         let aim = app.buttons["home-aim"]
         show(app,aim)
-        aim.tap()
+        tapWhenHittable(aim)
         XCTAssertTrue(app.staticTexts["aim-empty"].waitForExistence(timeout:5))
         app.navigationBars.buttons.element(boundBy:0).tap()
         openBands(app)
         let select = app.buttons["select-all"]
-        XCTAssertTrue(select.waitForExistence(timeout:5))
-        select.tap()
+        show(app,select)
+        tapWhenHittable(select)
         XCTAssertFalse(app.buttons["apply-draft"].isEnabled)
         XCTAssertFalse(app.alerts.firstMatch.exists)
     }
@@ -305,7 +319,7 @@ final class RouterUITests: XCTestCase {
     func testPartialReadingsOnSimulator() {
         let app = launch(["-offline-radio"])
         show(app,app.buttons["home-aim"])
-        app.buttons["home-aim"].tap()
+        tapWhenHittable(app.buttons["home-aim"])
         XCTAssertTrue(app.staticTexts["aim-header-4G"].waitForExistence(timeout:5))
         show(app,app.staticTexts["aim-missing-RSSI"])
         XCTAssertLessThanOrEqual(app.navigationBars.firstMatch.frame.width,321)
@@ -519,7 +533,7 @@ final class RouterUITests: XCTestCase {
         let services = app.buttons["nav-services"]
         XCTAssertTrue(services.waitForExistence(timeout:8))
         services.tap()
-        XCTAssertTrue(app.staticTexts["خدمات الراوتر"].waitForExistence(timeout:5))
+        XCTAssertTrue(app.descendants(matching:.any)["services-title"].firstMatch.waitForExistence(timeout:5))
         retainScreenshot("rtl-services-430pt",in:app)
         show(app,app.buttons["services-restart-router"])
         XCTAssertFalse(app.buttons["services-restart-router"].isEnabled)

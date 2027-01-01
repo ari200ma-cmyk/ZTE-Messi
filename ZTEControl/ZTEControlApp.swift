@@ -24,6 +24,10 @@ import Darwin
             #if DEBUG && targetEnvironment(simulator)
             if CommandLine.arguments.contains("-ui-toolkit-large-type") {
                 rootView.dynamicTypeSize(.accessibility2)
+            } else if CommandLine.arguments.contains("-reset-saved-routers") {
+                // UI tests pin the text size instead of inheriting
+                // whatever the simulator was left with.
+                rootView.dynamicTypeSize(.large)
             } else {
                 rootView
             }
@@ -169,7 +173,7 @@ struct ContentView: View {
             NavigationStack { CellsView(store:store) }
                 .tabItem { Label("الخلايا",systemImage:MessiDesign.Symbol.cells) }
                 .tag(MessiTab.cells.rawValue)
-            NavigationStack { ServicesView(store:store,wifiStatus:wifiPath.status) }
+            NavigationStack { ServicesView(store:store) }
                 .tabItem { Label("خدمات",systemImage:"square.grid.2x2") }
                 .tag(MessiTab.services.rawValue)
             NavigationStack { settings }
@@ -379,9 +383,11 @@ struct ContentView: View {
                     }
                     HStack {
                         Button { Task { await store.connect(p) } } label: {
-                            Label("اتصال",systemImage:"link").frame(maxWidth:.infinity)
+                            Label(store.connected?.id == p.id ? "متصل" : "اتصال",
+                                  systemImage:store.connected?.id == p.id ? "checkmark.circle.fill" : "link")
+                                .frame(maxWidth:.infinity)
                         }.buttonStyle(.borderedProminent).controlSize(.large).tint(MessiDesign.accent).foregroundStyle(.black)
-                            .disabled(store.busy)
+                            .disabled(store.busy || store.connected?.id == p.id)
                         Button { editing = p; showEditor = true } label: {
                             Image(systemName:"pencil").frame(width:44,height:44)
                         }.buttonStyle(.bordered).accessibilityLabel("تعديل الجهاز").disabled(store.busy)
@@ -412,12 +418,11 @@ struct ContentView: View {
 /// that exist in the app; unproven firmware commands stay labeled.
 struct ServicesView: View {
     @ObservedObject var store: RouterStore
-    let wifiStatus: String
     @State private var restartRequest: AdvancedRequest?
     var body: some View {
         ScrollView {
             VStack(alignment:.leading,spacing:14) {
-                MessiScreenHeader(title:"خدمات الراوتر")
+                MessiScreenHeader(title:"خدمات الراوتر").accessibilityIdentifier("services-title")
                 statusBanner
                 groupHeader("الشبكة",MessiDesign.nr,icon:"network",count:4)
                 serviceRow("DNS","عناوين DNS اليدوية أو التلقائية","globe",MessiDesign.nr,
@@ -432,7 +437,7 @@ struct ServicesView: View {
                 }
                 serviceRow("وضع الشبكة","تبديل 4G و5G والتلقائي","network",MessiDesign.accent,
                            badge:store.readingFresh ? RadioSnapshot(fields:store.fields).configuredModeLabel : nil,
-                           blocked:store.capabilities.modes.isEmpty ? "بانتظار فحص التوافق" : nil) {
+                           blocked:store.capabilities.modes.isEmpty ? (store.capabilities.inspected ? "غير مؤكد في هذا الفيرموير" : "بانتظار فحص التوافق") : nil) {
                     AdvancedView(store:store,controlsFirst:true,section:.mode)
                 }
                 serviceRow("قفل الترددات","مجموعات ومفضلة ودمج الجيلين",MessiDesign.Symbol.bands,MessiDesign.lte,
@@ -476,14 +481,7 @@ struct ServicesView: View {
                   },
                   secondaryButton:.cancel(Text("إلغاء")))
         }
-        .task(id:store.connected?.id) {
-            for _ in 0..<15 {
-                guard store.connected != nil, store.capabilities.serviceRead == .pending else { return }
-                await store.discoverAdvanced()
-                guard store.capabilities.serviceRead == .pending else { return }
-                try? await Task.sleep(nanoseconds:2_000_000_000)
-            }
-        }
+        .capabilityDiscovery(store)
     }
 
     private var statusBanner: some View {
@@ -510,7 +508,7 @@ struct ServicesView: View {
         return base + " · 12 خدمة مدرجة"
     }
     private var pingBadge: String? {
-        guard let record = store.gameRecords.first else { return nil }
+        guard let record = store.gameRecords.first(where:{ $0.kind == .icmp }) else { return nil }
         let time: String = record.date.formatted(date:.abbreviated,time:.shortened)
         guard let average = record.summary.average else {
             return record.kind.rawValue + " · " + time + " · لا ردود"
@@ -661,7 +659,7 @@ struct SignalCard: View {
                     .accessibilityIdentifier("signal-" + generation + "-" + metric.rawValue + (value == nil ? "-missing" : ""))
                 Text(metric.unit).font(.caption2).foregroundStyle(.secondary)
             }.environment(\.layoutDirection,.leftToRight)
-            if value != nil { ProgressView(value:level).tint(tint).environment(\.layoutDirection,.leftToRight) }
+            if value != nil { ProgressView(value:level).tint(tint).environment(\.layoutDirection,.leftToRight).accessibilityHidden(true) }
             Text(value == nil ? metric.rawValue : metric.rawValue + " · " + quality)
                 .font(.caption2).foregroundStyle(Color.secondary)
                 .fixedSize(horizontal:false,vertical:true)
@@ -838,8 +836,7 @@ struct BandView: View {
             case .confirm(let item):
                 BandConfirmSheet(draft:item.draft,both:item.both,
                                  note:confirmNote(item),
-                                 confirm:{ Task { await store.apply(item) } },
-                                 cancel:{})
+                                 confirm:{ Task { await store.apply(item) } })
             }
         }
         .onChange(of:store.connected?.id) { _ in
@@ -928,15 +925,19 @@ struct BandView: View {
                      " خارج قائمة التطبيق؛ لا يُحرّر هنا، وتطبيق اختيار جديد يستبدل القناع كله.")
                     .font(.caption).foregroundStyle(MessiDesign.warning)
             } else if let configured, !configured.isEmpty {
-                Button("تحرير القناع") {
+                Button {
                     if store.readingFresh { select(BandChoice(values:configured)) }
                     else { notice = "القراءة ليست حديثة؛ لم يُنسخ قناع قديم. انتظر قراءة حديثة." }
-                }.frame(minHeight:44)
+                } label: {
+                    Text("تحرير القناع").frame(minHeight:44).contentShape(Rectangle())
+                }
             }
             if supported, let previous {
-                Button("استعادة الاختيار السابق للمراجعة") {
+                Button {
                     select(BandChoice(values:previous,restoreSource:source))
-                }.frame(minHeight:44)
+                } label: {
+                    Text("استعادة الاختيار السابق للمراجعة").frame(minHeight:44).contentShape(Rectangle())
+                }
             }
             Text("المجموعات مقترحات. لن يتغير القناع حتى تؤكد التطبيق.").font(.caption2).foregroundStyle(.secondary)
         }.font(.footnote)
@@ -1015,8 +1016,10 @@ struct BandView: View {
                 }.padding(.vertical,6)
             }
             Text("— غير متاح").font(.caption).foregroundStyle(.secondary)
-            NavigationLink { CarrierList(store:store) } label: { Label("كل الحوامل",systemImage:MessiDesign.Symbol.signal) }
-                .frame(minHeight:44)
+            NavigationLink { CarrierList(store:store) } label: {
+                Label("كل الحوامل",systemImage:MessiDesign.Symbol.signal)
+                    .frame(maxWidth:.infinity,minHeight:44,alignment:.leading).contentShape(Rectangle())
+            }
         }.surface()
     }
 
