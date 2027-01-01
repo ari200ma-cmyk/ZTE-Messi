@@ -39,9 +39,9 @@
 | `MessiDesign.swift` | 482 | رموز التصميم (ألوان/بطاقات/عدّادات/شرائح/نافذة تأكيد التطبيق) — طبقة بصرية فقط |
 | `RadioViews.swift` | ~760 | الخلايا/المجاورة، توجيه الأنتينا، `SpeedView` (يضم `GamingHubView`) |
 | `Measurements.swift` | 333 | `MeasuredCell`، `CellLog`، `GameContext`، `GameRecord`، `PreviousSettings` |
-| `NetworkProbe.swift` | ~330 | محرك القياس: ICMP echo وTCP handshake وUDP DNS إلى وجهة كتالوج، حلّ DNS مع حارس عنوان عام، إلغاء يقاطع الانتظار |
-| `GamingModels.swift` | 345 | كتالوج الألعاب العشر والمدن الثماني، أنواع الوجهات ووسم التقدير، محلّل Valve SDR، حارس IPv4 العام، حزم DNS، مساعدات Cloudflare، `SpeedRecord` |
-| `GamingEngine.swift` | 343 | `GamingStore`: قياس 30 عينة، جلب Relay حيًا، Speedtest Cloudflare متسلسل قابل للإلغاء، سجل سرعة لكل راوتر |
+| `NetworkProbe.swift` | ~330 | محرك القياس: ICMP echo وTCP handshake وUDP DNS وUDP Beacon إلى وجهة كتالوج، حلّ DNS موقوت مع حارس عنوان عام، إلغاء يقاطع الانتظار |
+| `GamingModels.swift` | 345 | كتالوج الألعاب العشر والمدن الثماني من `GameServers.json`، أنواع الوجهات ووسم التقدير، محلّل Valve SDR، حزم Beacon، ترتيب الاكتشاف، التشخيص، حارس IPv4 العام، مساعدات Cloudflare، `SpeedRecord` بـIdle/Loaded |
+| `GamingEngine.swift` | 343 | `GamingStore`: قياس 30 عينة، اكتشاف سيرفرات مرتّب، جلب Relay حيًا، Speedtest Cloudflare بـIdle/Loaded قابل للإلغاء، سجل سرعة لكل راوتر |
 | `GamingViews.swift` | 451 | واجهات Gaming Ping وServers وSpeedtest بتصميم 0.8.8: إحصاءات كاملة، رسوم عينات وسجل، إفصاح مصدر |
 | `DashboardEvidence.swift` | 42 | `MessiTab` + تجميع أدلة الرئيسية (منها آخر قياس Ping) |
 | `UIToolkitPreviews.swift` | 59 | معاينات SwiftUI فقط |
@@ -164,57 +164,97 @@
   وتُعرض؛ IP العميل في الرد لا يُحفظ أبدًا.
 - M-Lab NDT7 مفتوح بأقرب سيرفر مع إفصاح نشر النتائج؛ لم يُنفَّذ بعد،
   فلا يُذكر كمصدر قياس حالي.
-- Fortnite: نقطة ICMP رسمية `ping-bah.ds.on.epicgames.com` (المنامة).
-- CS2/Dota 2: عناوين Valve Relay تُجلب حيًا من `GetSDRConfig`
-  (appid 730/570)، وتُعرض وجهتا دبي (`dxb`) والفجيرة (`fuj`) فقط،
-  ممثل واحد لكل PoP، موسومة «Relay — ليس خادم مباراة». القياس ICMP
-  إلى عنوان الـRelay؛ قد لا يردّ، فتظهر النتيجة فقدًا صادقًا لا رقمًا مخترعًا.
-- Siege: نقطة PlayFab QoS ‏(`uaenorth`) منطقة رمادية فلا تُستخدم.
-- بقية الألعاب العشر (Call of Duty، Valorant، PUBG، Rocket League،
-  League of Legends، Overwatch 2 إضافة إلى Siege): لا hostname منشور، فتُعرض «تقدير منطقة —
-  ليس سيرفر اللعبة» مقيسًا إلى أقرب نقطة Cloudflare (`1.1.1.1`).
+- منهجية فقط دون نسخ كود أو خوادم طرف ثالث: Cloudflare speedtest
+  (MIT فكريًا/خوارزميًا)، LagLens ‏(MIT إحصاءات/تشخيص)، تصميم UDP
+  echo من net_meter/ultra_ping ‏(MIT). FAST/Ookla/GamePingTest
+  وLatencyScope (بلا ترخيص) أفكار فقط؛ لا خوادم Netflix/Ookla.
+- قائمة الألعاب العشر بترتيب المستخدم: Valorant، CS2، PUBG،
+  Fortnite، Apex Legends، Call of Duty، Overwatch 2، Rainbow Six
+  Siege، League of Legends، Rocket League (Apex بدل Dota 2).
+- Fortnite: ثلاث نقاط ICMP رسمية `ping-bah` (البحرين) و`ping-mum`
+  (مومباي) و`ping-il` (إسرائيل) على `ds.on.epicgames.com`؛ نقطة
+  اختبار لا خادم مباراة بالضرورة، واللعب UDP.
+- CS2: عناوين Valve Relay تُجلب حيًا من `GetSDRConfig` (appid 730)،
+  دبي (`dxb`) والفجيرة (`fuj`) حتى عنوانين لكل موقع (4 عناوين)،
+  موسومة «Relay — ليس خادم مباراة» ولا تُخزَّن. القياس ICMP إلى
+  عنوان الـRelay؛ قد لا يردّ، فتظهر النتيجة فقدًا صادقًا.
+- Apex: ‏UDP Beacon رسمي من Amazon GameLift في البحرين
+  `gamelift-ping.me-south-1.api.aws:7770`؛ صدى حرفي للحمولة
+  (غير فارغة، أقل من 300 بايت)، حد معدل 3 معاملات/ثانية لكل
+  IP+منفذ ففاصل العينات 400ms. يقيس منطقة الاستضافة لا مباراة بعينها.
+- Siege: ‏UDP Beacon رسمي من Microsoft PlayFab QoS في Azure UAE
+  North ‏`mpsqosprod.uaenorth.cloudapp.azure.com:3075`؛ تبدأ الرسالة
+  بـ`0xFFFF` ويرد بقلب أول بايتين إلى `0x0000` ونسخ الباقي.
+- Valorant وPUBG وCall of Duty وOverwatch 2 وLeague of Legends
+  وRocket League: لا وجهة موثوقة منشورة، فتُعرض «تقدير منطقة —
+  ليس سيرفر اللعبة» مقيسًا إلى أقرب نقطة Cloudflare (`1.1.1.1`)،
+  ولا تدخل ترتيب الاكتشاف.
 
 ### ما نُفّذ
 
-- **المحرك** (`NetworkProbe` معمَّم + `GamingStore` مستقل): ICMP/TCP/UDP DNS
-  عبر Wi-Fi فقط، 30 عينة بفاصل 250ms، إحصاءات Median/Average/Min/Max/
-  P95 (nearest-rank)/Jitter/فقد حزم، إلغاء يقاطع انتظار TCP/UDP فورًا
-  وICMP خلال 100ms، ونوع القياس موضح بنصه في الواجهة والسجل.
-  أسماء المضيفين تُحلّ ويُشترط أن تكون كل عناوين A عامة
-  (`PublicIPv4`: رفض خاص/loopback/link-local/CGNAT/محجوز) حتى لا يصير
-  القياس ماسح شبكة محلية. `unavailable` يوقف القياس ولا يُحسب فقدًا.
+- **قاعدة وجهات موثقة** `ZTEControl/GameServers.json`: مورد داخل
+  حزمة التطبيق مسجّل في `project.pbxproj` (قسم Resources)،
+  schemaVersion 1، 13 سجلًا للألعاب العشر بمنطقة/مدينة وhostname
+  وبروتوكول/منفذ ومصدر ورابط وتاريخ تحقق 2027-01-01 ونوع سيرفر
+  وقابلية قياس وملاحظة. `host=null` يعني لا وجهة موثوقة أو عنوانًا
+  حيًا فقط (CS2). الكتالوج يقرأ JSON عند توفره ويرجع لجدول احتياطي
+  مطابق في `GamingModels.swift`؛ بوابة `verify_advanced.py` تتحقق
+  من المخطط وتطابق المعرفات والمضيفين وتسجيل المورد وغياب
+  Dota/Ookla/Netflix. لا ملف Swift جديد.
+- **المحرك** (`NetworkProbe` معمَّم + `GamingStore` مستقل):
+  ICMP/TCP/UDP DNS/UDP Beacon عبر Wi-Fi فقط، 30 عينة بفاصل 250ms
+  (400ms للـBeacon احترامًا لحد GameLift)، إحصاءات Min/Average/
+  Max/Median/P95 (nearest-rank)/Jitter/فقد حزم/Stability (نسبة
+  العينات المرسلة الرادّة ضمن ±10ms أو ±15% من الوسيط؛ تعريفها
+  معروض في الواجهة)/Timeout بعدد ومهلة لكل طريقة، وزمن حل DNS عبر
+  محلّل النظام (قد يجيب من الذاكرة المؤقتة؛ IP المباشر بلا حل).
+  إلغاء يقاطع انتظار TCP/UDP فورًا وICMP خلال 100ms. أسماء
+  المضيفين تُحلّ ويُشترط أن تكون كل عناوين A عامة (`PublicIPv4`)
+  قبل أي قياس بما فيه Beacon، حتى لا يصير القياس ماسح شبكة محلية.
+  `unavailable` يوقف القياس ولا يُحسب فقدًا.
+- **اكتشاف سيرفرات الألعاب**: زر موحد في Gaming Ping وServers
+  يجلب CS2 Relay حيًا ثم يفحص كل وجهة موثقة تسلسليًا بـ10 عينات
+  ويرتّب حسب فقد الحزم ثم الوسيط ثم التذبذب (`GamingRanking`)؛
+  من لا وجهة له نتيجة صريحة أخيرة، وغير المتاحة قبلها، وتقدير
+  المنطقة لا يدخل الترتيب. النتائج في الذاكرة فقط.
+- **تشخيص عربي**: لقطة خلايا نشطة (نطاق/PCI/Cell ID للعرض الحي
+  فقط وRSRP/RSRQ/SINR/RSSI) ونص يربط النتيجة بالإشارة دون سببية
+  قاطعة، مع أسباب بديلة (مسار المشغّل/ازدحام/الوجهة).
 - **الواجهات**: لا تبويب خامس. `GamingHubView` بثلاثة أقسام
   (Gaming Ping / Servers / Speedtest) داخل «قياس السرعة» و«Gaming Ping»
   في خدمات و«السرعة» في الرئيسية، بعربي RTL وتصميم 0.8.8.
-  Servers يعرض المدن الثماني وحالة PoP لكل مدينة (أبوظبي بلا PoP صراحة)
-  وقياس أقرب نقطة وDNS عام (Cloudflare/Google/Quad9).
+  Servers يعرض المدن الثماني وحالة PoP (أبوظبي بلا PoP صراحة)
+  وقائمة الوجهات الموثقة بمصادرها وقياس أقرب نقطة وDNS عام.
 - **Speedtest داخلي** عبر Cloudflare فقط وموسوم بالمصدر: trace للـPoP
-  الفعلي، زمن استجابة HTTP وسيطًا وتذبذبًا، تحميل ورفع متسلسلان
-  بحمولات متدرجة (المجموع أقل من 75MB مع تأكيد قبل البدء)، جلسة
-  `URLSession` مؤقتة مستقلة تمامًا عن جلسة الراوتر (لا كوكي `stok`،
-  لا خلوي، لا كاش)، إلغاء فوري، وسجل لكل راوتر مع رسم بياني.
-- **السجل والرسم**: `GameRecord` اكتسب حقولًا اختيارية
-  (`serverID`/عنوان/لعبة/مدينة/`targetKind`) تُفكّ من سجلات `gaming.v1`
-  القديمة دون كسر؛ المقارنة ما زالت تشترط تطابق الوجهة والطريقة
-  والعدد والسياق. رسم عينات Swift Charts لكل قياس، ورسم سجل سرعة.
+  الفعلي، Idle (10 عينات HTTP قبل الحمل) وLoaded (عينات HTTP أثناء
+  تنزيل الحمولة الكبيرة فعليًا، تتوقف عند اكتمالها وعددها محفوظ
+  ومعروض) وفرق Bufferbloat، تحميل ورفع متسلسلان بحمولات متدرجة
+  (المجموع أقل من 75MB مع تأكيد)، جلسة `URLSession` مؤقتة مستقلة
+  عن جلسة الراوتر (لا كوكي `stok`، لا خلوي، لا كاش)، إلغاء فوري،
+  وسجل لكل راوتر مع رسم بياني.
+- **السجل والرسم**: `GameRecord` بحقول اختيارية متوافقة مع
+  `gaming.v1` القديم؛ `SpeedRecord` اكتسب Idle/Loaded اختيارية.
+  المقارنة الدقيقة تشترط تطابق الوجهة والطريقة والعدد والسياق،
+  وهناك مقارنة أوسع مرتّبة مع تحذير اختلاف النوع. رسوم Swift Charts.
 - **الحماية من الكسر**: بوابة `RouterStore.ready` نفسها، سياق راديو
   يُلتقط ويُتحقق في النهاية، تغيّر السياق أو الخلفية يوقف القياس
-  (`gamingContextCheck`/`gamingStop`)، وقياس واحد في كل مرة
-  (`gamingBusy` يمنع تزامن Ping وSpeedtest والقياس القديم).
-  لا مساس بمسارات كتابة الراوتر أو بوابة القدرات.
-- **الاختبارات**: `verifyGamingModels` في `AdvancedChecks` (كتالوج،
-  حارس عناوين، محلّل SDR، حزم DNS، Cloudflare، إحصاءات 30 عينة،
-  توافق سجل قديم) و`GamingModels.swift` في قائمة `swiftc` في
-  `Tests/build.sh`. عدد اختبارات الواجهة (23) واللقطات (10) لم يتغير.
+  والاكتشاف، وقياس واحد في كل مرة. لا مساس بمسارات كتابة الراوتر
+  أو بوابة القدرات أو التصميم.
+- **الاختبارات**: `verifyGamingModels` موسّعة (ترتيب الألعاب،
+  وجهات Fortnite/Apex/Siege، قاعدة البيانات، حزم Beacon، حارس
+  عناوين، محلّل SDR بسقف عنوانين، Stability/Timeout، ترتيب
+  الاكتشاف، التشخيص، Idle/Loaded) وبوابة JSON في
+  `verify_advanced.py`. عدد اختبارات الواجهة (23) واللقطات (10)
+  لم يتغير.
 
 ### حدود باقية
 
-- تقدير المنطقة لكل الألعاب غير الموثقة يقيس الوجهة نفسها
+- تقدير المنطقة للألعاب الست غير الموثقة يقيس الوجهة نفسها
   (أقرب Cloudflare)؛ قيمته مقارنة اتصالك بالمنطقة لا بنق اللعبة.
-- ICMP قد يحجبه المشغل أو الوجهة (خصوصًا Relay)؛ TCP/UDP DNS بديلان
-  حيث يتيحهما الكتالوج، ولكلٍّ معناه المختلف الموضح.
-- سرعة Cloudflare لأقرب PoP، لا لمدينة مختارة ولا لخادم لعبة،
-  وقد تختلف عن Speedtest/Fast باختلاف المنهجية.
+- Beacon/Relay/Ping Host تقيس منطقة استضافة أو وسيطًا، لا خادم
+  مباراتك؛ ICMP قد يحجبه المشغل أو الوجهة خصوصًا Relay.
+- Loaded على رابط سريع جدًا قد يجمع عينات قليلة؛ العدد معروض.
+- سرعة Cloudflare لأقرب PoP، لا لمدينة مختارة ولا لخادم لعبة.
 - لم يُبنَ ولم يُجرَّب على جهاز بعد (بأمر المستخدم: لا بناء الآن).
 
 ## قواعد عمل ملزمة في هذا المشروع

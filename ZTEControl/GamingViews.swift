@@ -64,6 +64,14 @@ private struct GamingStatsGrid: View {
             stat("P95", summary.p95, "ms")
             stat("التذبذب Jitter", summary.jitter, "ms")
             stat("فقد الحزم", summary.packetLossPercent, "%")
+            stat("الاستقرار Stability", summary.stabilityPercent, "%")
+            VStack(spacing: 2) {
+                Text("\(summary.timeoutCount)").font(.headline.monospacedDigit())
+                Text("Timeout (مهلة لكل عينة)").font(.caption2).foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            }.frame(maxWidth: .infinity, minHeight: 56).padding(.horizontal, 4)
+                .background(MessiDesign.canvas.opacity(0.65), in: RoundedRectangle(cornerRadius: 12))
+                .accessibilityElement(children: .combine)
             VStack(spacing: 2) {
                 Text("\(summary.received)/\(summary.sent)").font(.headline.monospacedDigit())
                 Text("ردود/محاولات").font(.caption2).foregroundStyle(.secondary)
@@ -102,6 +110,75 @@ private struct GamingSamplesChart: View {
                 .chartXAxisLabel("العينة").chartYAxisLabel("ms")
                 .environment(\.layoutDirection, .leftToRight)
                 .accessibilityIdentifier("gaming-chart")
+        }
+    }
+}
+
+private struct GamingDiagnosisCard: View {
+    @ObservedObject var gaming: GamingStore
+    var body: some View {
+        if !gaming.diagnosisLines.isEmpty || !gaming.radioLines.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                MessiSectionHeader(title: "تشخيص مرتبط بإشارة الراوتر", icon: "antenna.radiowaves.left.and.right", tint: MessiDesign.violet)
+                ForEach(gaming.radioLines, id: \.self) { line in
+                    Text(line).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                        .environment(\.layoutDirection, .leftToRight)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                ForEach(gaming.diagnosisLines, id: \.self) { line in
+                    Text("• " + line).font(.caption).foregroundStyle(.secondary)
+                }
+            }.accessibilityIdentifier("gaming-diagnosis")
+        }
+    }
+}
+
+private struct GamingDiscoverySection: View {
+    @ObservedObject var store: RouterStore
+    @ObservedObject var gaming: GamingStore
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Divider()
+            MessiSectionHeader(title: "اكتشاف سيرفرات الألعاب", icon: "magnifyingglass", tint: MessiDesign.accent)
+            Text("يفحص كل الوجهات الموثقة للألعاب العشر (Fortnite ثلاث نقاط، Apex وSiege عبر UDP Beacon، وCS2 Relay حي حتى 4 عناوين) بـ\(GamingCatalog.discoverySampleCount) عينات لكل وجهة، ويرتّب حسب فقد الحزم ثم الوسيط ثم التذبذب. الألعاب بلا وجهة موثوقة تظهر صراحة ولا تُرتَّب كسيرفرات، وتقدير المنطقة لا يدخل الترتيب.")
+                .font(.caption).foregroundStyle(.secondary)
+            if gaming.activity == .discovery {
+                ProgressView()
+                Text(gaming.discoveryProgress).font(.caption)
+                    .accessibilityIdentifier("gaming-discovery-progress")
+                Button("إيقاف الاكتشاف", role: .destructive) { gaming.stop() }
+                    .buttonStyle(.bordered).controlSize(.large).frame(minHeight: 44)
+                    .accessibilityIdentifier("gaming-discovery-stop")
+            } else {
+                Button("اكتشاف سيرفرات الألعاب") { gaming.runDiscovery() }
+                    .buttonStyle(.borderedProminent).controlSize(.large)
+                    .tint(MessiDesign.accent).foregroundStyle(.black)
+                    .frame(maxWidth: .infinity, minHeight: 50)
+                    .disabled(!store.ready || store.probing || gaming.busy)
+                    .accessibilityIdentifier("gaming-discovery-start")
+            }
+            ForEach(Array(gaming.discoveryResults.enumerated()), id: \.element.id) { index, row in
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 8) {
+                        Text(row.measured ? "\(index + 1)." : "—")
+                            .font(.subheadline.bold().monospacedDigit())
+                            .foregroundStyle(MessiDesign.accent)
+                        Text(row.targetTitle).font(.subheadline.weight(.semibold))
+                        Spacer(minLength: 0)
+                        MessiStatusPill(text: row.methodLabel, tint: MessiDesign.blue)
+                    }
+                    Text(row.kindLabel).font(.caption2).foregroundStyle(.secondary)
+                    if row.measured {
+                        Text("وسيط \(gamingNumber(row.summary.median)) ms · متوسط \(gamingNumber(row.summary.average)) ms · أدنى \(gamingNumber(row.summary.minimum)) · أعلى \(gamingNumber(row.summary.maximum)) · تذبذب \(gamingNumber(row.summary.jitter)) ms · فقد \(gamingNumber(row.summary.packetLossPercent))% · استقرار \(gamingNumber(row.summary.stabilityPercent))% · Timeout \(row.summary.timeoutCount)/\(row.summary.sent)")
+                            .font(.caption2.monospacedDigit())
+                    }
+                    if !row.note.isEmpty {
+                        Text(row.note).font(.caption2).foregroundStyle(.secondary)
+                    }
+                }.padding(10).frame(minHeight: 56)
+                    .background(MessiDesign.canvas.opacity(0.65), in: RoundedRectangle(cornerRadius: 12))
+                    .accessibilityIdentifier("gaming-discovery-row-\(row.id)")
+            }
         }
     }
 }
@@ -188,12 +265,21 @@ struct GamingPingView: View {
             GamingLockReason(store: store, gaming: gaming)
             if !gaming.samples.isEmpty {
                 GamingStatsGrid(summary: gaming.summary)
+                Text(ProbeSummary.stabilityDefinition + " مهلة Timeout: \(method.timeoutSeconds) ثوانٍ لكل عينة بهذه الطريقة.")
+                    .font(.caption2).foregroundStyle(.secondary)
                 GamingSamplesChart(samples: gaming.samples)
+            }
+            if !gaming.dnsNote.isEmpty {
+                Text(gaming.dnsResolutionMS.map { "زمن حل DNS: \(gamingNumber($0)) ms — " + gaming.dnsNote } ?? gaming.dnsNote)
+                    .font(.caption).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("gaming-dns-resolution")
             }
             if !gaming.message.isEmpty {
                 Text(gaming.message).font(.caption).foregroundStyle(MessiDesign.warning)
                     .accessibilityIdentifier("gaming-message")
             }
+            GamingDiagnosisCard(gaming: gaming)
+            GamingDiscoverySection(store: store, gaming: gaming)
             history
         }.surface(tint: MessiDesign.accent)
             .confirmationDialog("مسح الاختبارات المحفوظة؟", isPresented: $showClear) {
@@ -210,6 +296,19 @@ struct GamingPingView: View {
                 .textSelection(.enabled)
             if let city = target.city {
                 Text("المدينة: \(city.title) — \(city.country)").font(.caption).foregroundStyle(.secondary)
+            }
+            if let region = target.region {
+                Text("المنطقة: \(region)").font(.caption).foregroundStyle(.secondary)
+            }
+            if let source = target.sourceName {
+                Text("المصدر: \(source)\(target.verifiedAt.map { " · تحقق \($0)" } ?? "")\(target.serverType.map { " · النوع \($0)" } ?? "")")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
+            if let url = target.sourceURL {
+                Text(url).font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                    .environment(\.layoutDirection, .leftToRight)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .textSelection(.enabled)
             }
         }
     }
@@ -248,6 +347,18 @@ struct GamingPingView: View {
                             }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                         }.buttonStyle(.plain)
                         Divider()
+                    }
+                    Text("مقارنة أوسع (كل الوجهات، مرتّبة بفقد الحزم ثم الوسيط — انتبه لاختلاف نوع الوجهة والطريقة):")
+                        .font(.caption).foregroundStyle(.secondary)
+                    ForEach(store.gameRecords.sorted {
+                        let a = $0.summary, b = $1.summary
+                        if a.packetLossPercent != b.packetLossPercent {
+                            return (a.packetLossPercent ?? 100) < (b.packetLossPercent ?? 100)
+                        }
+                        return (a.median ?? .infinity) < (b.median ?? .infinity)
+                    }.prefix(10)) { row in
+                        Text("\(recordName(row)) · \(row.targetKind?.label ?? row.kind.rawValue) · وسيط \(gamingNumber(row.summary.median)) ms · فقد \(gamingNumber(row.summary.packetLossPercent))% · استقرار \(gamingNumber(row.summary.stabilityPercent))%")
+                            .font(.caption2.monospacedDigit()).frame(minHeight: 44)
                     }
                     Button("حذف نتائج الجهاز", role: .destructive) { showClear = true }
                         .frame(minHeight: 44)
@@ -310,8 +421,35 @@ struct GamingServersView: View {
             }
             Divider()
             MessiSectionHeader(title: "وجهات ألعاب موثقة", icon: "gamecontroller", tint: MessiDesign.accent)
-            Text("Fortnite: نقطة ICMP رسمية في المنامة. CS2/Dota 2: Valve Relay في دبي/الفجيرة تُجلب حيًا من تبويب Gaming Ping. بقية الألعاب بلا اسم مضيف منشور وتُعرض تقدير منطقة موسومًا.")
+            Text("الوجهات الموثقة من قاعدة GameServers.json (تحقق \(GamingCatalog.verifiedAt)): Fortnite ثلاث نقاط ICMP، Apex وSiege عبر UDP Beacon لمنطقة الاستضافة، وCS2 Valve Relay حي في دبي/الفجيرة. بقية الألعاب الست بلا وجهة موثوقة وتُعرض تقدير منطقة موسومًا فقط.")
                 .font(.caption).foregroundStyle(.secondary)
+            ForEach(GamingCatalog.entries) { entry in
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 8) {
+                        Text(entry.gameValue?.title ?? entry.game).font(.subheadline.weight(.semibold))
+                        Spacer(minLength: 0)
+                        MessiStatusPill(text: entry.measurable ? (entry.availability == "live" ? "حي" : "قابل للقياس") : "لا وجهة موثوقة",
+                                        tint: entry.measurable ? MessiDesign.accent : MessiDesign.warning)
+                    }
+                    Text("\(entry.region)\(entry.city.map { " — \($0)" } ?? "") · \(entry.serverType)\(entry.protocolName.map { " · \($0)" } ?? "")\(entry.port.map { ":\($0)" } ?? "")")
+                        .font(.caption).foregroundStyle(.secondary)
+                    if let host = entry.host {
+                        Text(host).font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                            .environment(\.layoutDirection, .leftToRight)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .textSelection(.enabled)
+                    }
+                    Text("المصدر: \(entry.source) · تحقق \(entry.verifiedAt)")
+                        .font(.caption2).foregroundStyle(.secondary)
+                    if !entry.note.isEmpty {
+                        Text(entry.note).font(.caption2).foregroundStyle(.secondary)
+                    }
+                }.padding(10).frame(minHeight: 56)
+                    .background(MessiDesign.canvas.opacity(0.65), in: RoundedRectangle(cornerRadius: 12))
+                    .accessibilityIdentifier("servers-entry-\(entry.id)")
+            }
+            GamingDiscoverySection(store: store, gaming: gaming)
+            GamingDiagnosisCard(gaming: gaming)
             if gaming.activity == .ping {
                 ProgressView(value: Double(gaming.samples.count),
                              total: Double(GamingCatalog.sampleCount))
@@ -374,6 +512,7 @@ struct GamingSpeedtestView: View {
             if let record = gaming.lastSpeed {
                 resultCard(record)
             }
+            GamingDiagnosisCard(gaming: gaming)
             if !gaming.message.isEmpty {
                 Text(gaming.message).font(.caption).foregroundStyle(MessiDesign.warning)
                     .accessibilityIdentifier("speedtest-message")
@@ -426,8 +565,17 @@ struct GamingSpeedtestView: View {
                 speedStat("الرفع", record.uploadMbps, MessiDesign.nr)
             }
             HStack(spacing: 8) {
-                speedStat("زمن الاستجابة (وسيط HTTP)", record.latencyMS, MessiDesign.blue, unit: "ms")
-                speedStat("التذبذب", record.jitterMS, MessiDesign.violet, unit: "ms")
+                speedStat("Idle خامل (وسيط HTTP)", record.idleLatencyMS ?? record.latencyMS, MessiDesign.blue, unit: "ms")
+                speedStat("Loaded تحت الحمل (\(record.loadedSampleCount ?? 0) عينات)", record.loadedLatencyMS, MessiDesign.orange, unit: "ms")
+            }
+            HStack(spacing: 8) {
+                speedStat("تذبذب Idle", record.idleJitterMS ?? record.jitterMS, MessiDesign.violet, unit: "ms")
+                speedStat("تذبذب Loaded", record.loadedJitterMS, MessiDesign.violet, unit: "ms")
+            }
+            if let idle = record.idleLatencyMS ?? record.latencyMS, let loaded = record.loadedLatencyMS {
+                Text("فرق الحمل Bufferbloat: Loaded − Idle = \(gamingNumber(loaded - idle)) ms. Loaded قيس أثناء تنزيل الحمولة الكبيرة فعليًا، وعدد عيناته معروض أعلاه.")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("speedtest-bufferbloat")
             }
             Text("نقطة Cloudflare الفعلية: \(record.cityTitle ?? "غير معروفة")\(record.colo.map { " (\($0))" } ?? "") · \(record.date.formatted(date: .abbreviated, time: .shortened))")
                 .font(.caption).foregroundStyle(.secondary)

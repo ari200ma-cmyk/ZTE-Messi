@@ -9,7 +9,7 @@ import Combine
 @MainActor
 final class GamingStore: ObservableObject {
     enum Activity: Equatable {
-        case idle, ping, speedtest, fetchingRelays
+        case idle, ping, speedtest, fetchingRelays, discovery
     }
 
     @Published private(set) var activity: Activity = .idle
@@ -23,6 +23,14 @@ final class GamingStore: ObservableObject {
     @Published private(set) var speedProgress: Double = 0
     @Published private(set) var lastSpeed: SpeedRecord?
     @Published private(set) var speedRecords: [SpeedRecord] = []
+    @Published private(set) var discoveryResults: [DiscoveryResult] = []
+    @Published private(set) var discoveryProgress = ""
+    /// System-resolver DNS resolution time of the current target;
+    /// nil with a note when the target is an IP literal.
+    @Published private(set) var dnsResolutionMS: Double?
+    @Published private(set) var dnsNote = ""
+    @Published private(set) var diagnosisLines: [String] = []
+    @Published private(set) var radioLines: [String] = []
 
     private weak var router: RouterStore?
     private var task: Task<Void, Never>?
@@ -44,7 +52,7 @@ final class GamingStore: ObservableObject {
     }
 
     private func checkContext() {
-        guard busy, activity == .ping || activity == .speedtest,
+        guard busy, activity == .ping || activity == .speedtest || activity == .discovery,
               let router, capturedContext != router.currentGameContext else { return }
         stop(reason: "تغيّر الوضع أو الحامل أثناء القياس. لم تُحفظ النتيجة.")
     }
@@ -123,6 +131,10 @@ final class GamingStore: ObservableObject {
         currentTarget = target
         currentMethod = method
         message = ""
+        dnsResolutionMS = nil
+        dnsNote = ""
+        diagnosisLines = []
+        radioLines = GamingDiagnosis.snapshotLines(cells: MeasuredCell.current(router.fields))
         activity = .ping
         router.gamingBusy = true
         generation += 1
@@ -137,33 +149,21 @@ final class GamingStore: ObservableObject {
                 self.finishPing(gen, message: "لم تتوفر واجهة Wi-Fi لإرسال ICMP.")
                 return
             }
-            for sequence in 0..<GamingCatalog.sampleCount {
-                guard self.generation == gen, !token.isCancelled else { return }
-                let result: EchoResult
-                switch method {
-                case .icmp:
-                    result = await NetworkProbe.echo(host: target.host, interface: interface ?? 0,
-                                                     sequence: UInt16(sequence), token: token)
-                case .tcp:
-                    result = await NetworkProbe.sampleTCP(host: target.host,
-                                                          port: target.port ?? 443, token: token)
-                case .udpDNS:
-                    result = await NetworkProbe.sampleDNS(host: target.host, token: token)
-                }
-                guard self.generation == gen else { return }
-                switch result {
-                case .reply(let ms): self.samples.append(ms)
-                case .timeout: self.samples.append(nil)
-                case .cancelled: return
-                case .unavailable:
-                    self.finishPing(gen, message: method == .icmp
-                        ? "لم يتمكن الجهاز من إرسال أو استقبال ICMP لهذه الوجهة، أو حُجبت لأن عنوانها غير عام. لم تُحفظ النتيجة."
-                        : "الوجهة غير متاحة بهذه الطريقة. لم تُحسب كفقد ولم تُحفظ النتيجة.")
-                    return
-                }
-                if sequence + 1 < GamingCatalog.sampleCount {
-                    try? await Task.sleep(for: .milliseconds(GamingCatalog.sampleIntervalMS))
-                }
+            await self.measureDNS(target: target, gen: gen)
+            guard self.generation == gen, !token.isCancelled else { return }
+            let outcome = await self.measure(target: target, method: method,
+                                             count: GamingCatalog.sampleCount,
+                                             interface: interface, token: token, gen: gen)
+            guard self.generation == gen else { return }
+            switch outcome {
+            case .cancelled: return
+            case .unavailable:
+                self.finishPing(gen, message: method == .icmp
+                    ? "لم يتمكن الجهاز من إرسال أو استقبال ICMP لهذه الوجهة، أو حُجبت لأن عنوانها غير عام. لم تُحفظ النتيجة."
+                    : "الوجهة غير متاحة بهذه الطريقة. لم تُحسب كفقد ولم تُحفظ النتيجة.")
+                return
+            case .samples(let collected):
+                self.samples = collected
             }
             guard self.generation == gen, let router = self.router else { return }
             guard router.epoch == epoch, router.ready,
@@ -171,6 +171,9 @@ final class GamingStore: ObservableObject {
                 self.finishPing(gen, message: "تعذّر تأكيد الحالة النهائية. لم تُحفظ النتيجة.")
                 return
             }
+            self.radioLines = GamingDiagnosis.snapshotLines(cells: MeasuredCell.current(router.fields))
+            self.diagnosisLines = GamingDiagnosis.lines(
+                summary: self.summary, cells: MeasuredCell.current(router.fields))
             router.saveGame(GameRecord(target: target, kind: method,
                                        context: self.capturedContext,
                                        label: label, samples: self.samples))
@@ -187,6 +190,190 @@ final class GamingStore: ObservableObject {
         activity = .idle
         task = nil
         token = nil
+        router?.gamingBusy = false
+        self.message = message
+    }
+
+    private enum MeasureOutcome {
+        case samples([Double?]), unavailable, cancelled
+    }
+
+    /// Shared sample loop for single-target ping and discovery.
+    /// `unavailable` aborts without counting as loss; timeouts are
+    /// nil samples. Beacon spacing respects the GameLift rate limit.
+    private func measure(target: GamingTarget, method: ProbeKind, count: Int,
+                         interface: UInt32?, token: ProbeCancellation,
+                         gen: Int) async -> MeasureOutcome {
+        var collected: [Double?] = []
+        for sequence in 0..<count {
+            guard generation == gen, !token.isCancelled else { return .cancelled }
+            let result: EchoResult
+            switch method {
+            case .icmp:
+                result = await NetworkProbe.echo(host: target.host, interface: interface ?? 0,
+                                                 sequence: UInt16(sequence), token: token)
+            case .tcp:
+                result = await NetworkProbe.sampleTCP(host: target.host,
+                                                      port: target.port ?? 443, token: token)
+            case .udpDNS:
+                result = await NetworkProbe.sampleDNS(host: target.host, token: token)
+            case .udpBeacon:
+                guard let beacon = target.beacon, let port = target.port else { return .unavailable }
+                result = await NetworkProbe.sampleBeacon(host: target.host, port: port,
+                                                         beacon: beacon, token: token)
+            }
+            guard generation == gen else { return .cancelled }
+            switch result {
+            case .reply(let ms): collected.append(ms)
+            case .timeout: collected.append(nil)
+            case .cancelled: return .cancelled
+            case .unavailable: return .unavailable
+            }
+            if activity == .ping { samples = collected }
+            if sequence + 1 < count {
+                let interval = method == .udpBeacon
+                    ? GamingCatalog.beaconIntervalMS : GamingCatalog.sampleIntervalMS
+                try? await Task.sleep(for: .milliseconds(interval))
+            }
+        }
+        return .samples(collected)
+    }
+
+    private func measureDNS(target: GamingTarget, gen: Int) async {
+        if PublicIPv4.isPublic(target.host) {
+            dnsResolutionMS = nil
+            dnsNote = "الوجهة عنوان IP مباشر؛ لا حل DNS."
+            return
+        }
+        let resolved = await NetworkProbe.resolveTimed(target.host)
+        guard generation == gen else { return }
+        dnsResolutionMS = resolved?.ms
+        dnsNote = resolved == nil
+            ? "تعذّر حل اسم المضيف إلى عنوان IPv4 عام."
+            : "زمن حل DNS عبر محلّل النظام (قد يجيب من الذاكرة المؤقتة)."
+    }
+
+    // MARK: - Unified game-server discovery
+
+    /// Probes every documented destination of the ten games
+    /// sequentially (10 samples each), ranks by loss/median/jitter,
+    /// and states explicitly which games have no trustworthy
+    /// destination. Region estimates are never ranked as servers.
+    /// Results stay in memory; they do not flood the saved history.
+    func runDiscovery() {
+        guard let router, router.ready, !router.probing, !busy else {
+            if !busy { message = "يلزم اتصال مؤكد بالراوتر وقراءة حديثة قبل الاكتشاف." }
+            return
+        }
+        #if os(macOS)
+        message = "القياس الحي على iPhone فقط."
+        return
+        #else
+        capturedContext = router.currentGameContext
+        discoveryResults = []
+        discoveryProgress = "جارٍ جلب عناوين CS2 Relay حيًا…"
+        message = ""
+        diagnosisLines = []
+        radioLines = GamingDiagnosis.snapshotLines(cells: MeasuredCell.current(router.fields))
+        activity = .discovery
+        router.gamingBusy = true
+        generation += 1
+        let gen = generation
+        let epoch = router.epoch
+        let token = ProbeCancellation()
+        self.token = token
+        task = Task { [weak self] in
+            guard let self else { return }
+            if let url = ValveSDRConfig.url(appID: 730),
+               let data = try? await Self.publicGET(url) {
+                let found = ValveSDRConfig.relays(from: data)
+                if !found.isEmpty { self.relays[.cs2] = found }
+            }
+            guard self.generation == gen, !token.isCancelled else { return }
+            let interface = await NetworkProbe.wifiInterface()
+            guard self.generation == gen else { return }
+            var results: [DiscoveryResult] = []
+            for game in GamingGame.allCases {
+                guard self.generation == gen, !token.isCancelled else { return }
+                let targets: [GamingTarget]
+                if game == .cs2 {
+                    targets = (self.relays[.cs2] ?? []).map { $0.target(game: .cs2) }
+                } else if GamingCatalog.hasDocumentedDestination(game) {
+                    targets = GamingCatalog.targets(for: game)
+                } else {
+                    targets = []
+                }
+                if targets.isEmpty {
+                    results.append(DiscoveryResult(
+                        id: "none-\(game.rawValue)", gameTitle: game.title,
+                        targetTitle: game.title, kindLabel: "لا وجهة موثوقة",
+                        methodLabel: "—", samples: [],
+                        note: game == .cs2
+                            ? "تعذّر جلب عناوين Relay حيًا الآن؛ لا تُخترع عناوين."
+                            : "لا وجهة موثوقة منشورة لهذه اللعبة؛ لم تُقَس ولم تُرتَّب كسيرفر."))
+                    self.discoveryResults = GamingRanking.ranked(results)
+                    continue
+                }
+                for target in targets {
+                    guard self.generation == gen, !token.isCancelled else { return }
+                    let method = target.methods[0]
+                    self.discoveryProgress =
+                        "قياس \(target.title) — \(GamingCatalog.discoverySampleCount) عينات…"
+                    self.currentTarget = target
+                    self.currentMethod = method
+                    if method == .icmp && interface == nil {
+                        results.append(DiscoveryResult(
+                            id: target.id, gameTitle: game.title, targetTitle: target.title,
+                            kindLabel: target.kind.label, methodLabel: method.rawValue,
+                            samples: [], note: "لم تتوفر واجهة Wi-Fi لإرسال ICMP.",
+                            unavailable: true))
+                        continue
+                    }
+                    let outcome = await self.measure(
+                        target: target, method: method,
+                        count: GamingCatalog.discoverySampleCount,
+                        interface: interface, token: token, gen: gen)
+                    guard self.generation == gen else { return }
+                    switch outcome {
+                    case .cancelled: return
+                    case .unavailable:
+                        results.append(DiscoveryResult(
+                            id: target.id, gameTitle: game.title, targetTitle: target.title,
+                            kindLabel: target.kind.label, methodLabel: method.rawValue,
+                            samples: [],
+                            note: "الوجهة غير متاحة بهذه الطريقة الآن؛ لم تُحسب كفقد.",
+                            unavailable: true))
+                    case .samples(let collected):
+                        results.append(DiscoveryResult(
+                            id: target.id, gameTitle: game.title, targetTitle: target.title,
+                            kindLabel: target.kind.label, methodLabel: method.rawValue,
+                            samples: collected, note: target.sourceName ?? ""))
+                    }
+                    self.discoveryResults = GamingRanking.ranked(results)
+                }
+            }
+            guard self.generation == gen, let router = self.router else { return }
+            guard router.epoch == epoch, router.ready,
+                  self.capturedContext == router.currentGameContext else {
+                self.finishDiscovery(gen, message: "تغيّر سياق الراديو أثناء الاكتشاف؛ النتائج المعروضة غير مؤكدة السياق.")
+                return
+            }
+            self.radioLines = GamingDiagnosis.snapshotLines(cells: MeasuredCell.current(router.fields))
+            if let best = self.discoveryResults.first(where: { $0.summary.received > 0 }) {
+                self.diagnosisLines = GamingDiagnosis.lines(
+                    summary: best.summary, cells: MeasuredCell.current(router.fields))
+            }
+            self.finishDiscovery(gen, message: "اكتمل اكتشاف سيرفرات الألعاب ورُتّبت النتائج حسب فقد الحزم ثم الوسيط ثم التذبذب.")
+        }
+        #endif
+    }
+
+    private func finishDiscovery(_ gen: Int, message: String) {
+        guard generation == gen else { return }
+        activity = .idle
+        task = nil
+        token = nil
+        discoveryProgress = ""
         router?.gamingBusy = false
         self.message = message
     }
@@ -250,7 +437,7 @@ final class GamingStore: ObservableObject {
                 }
                 try self.checkSpeed(gen)
 
-                self.speedPhase = "قياس زمن الاستجابة…"
+                self.speedPhase = "قياس زمن الاستجابة الخامل Idle…"
                 var latencies: [Double?] = []
                 for _ in 0..<10 {
                     try self.checkSpeed(gen)
@@ -262,13 +449,42 @@ final class GamingStore: ObservableObject {
                 let latency = ProbeSummary(samples: latencies)
                 self.speedProgress = 0.2
 
-                self.speedPhase = "قياس التحميل…"
+                self.speedPhase = "قياس التحميل وزمن الاستجابة تحت الحمل Loaded…"
                 var download: Double?
+                var loadedLatencies: [Double?] = []
                 for (index, size) in CloudflareSpeed.downloadSizes.enumerated() {
                     try self.checkSpeed(gen)
                     guard let url = CloudflareSpeed.downloadURL(bytes: size) else { continue }
                     let start = DispatchTime.now().uptimeNanoseconds
-                    let (data, response) = try await session.data(from: url)
+                    let data: Data
+                    let response: URLResponse
+                    if size == CloudflareSpeed.downloadSizes.max() {
+                        // Loaded latency: probe HTTP round-trips while
+                        // the largest payload is genuinely in flight,
+                        // stopping as soon as it completes. On a very
+                        // fast link few samples fit; the count is
+                        // stored and shown so the number is not
+                        // overstated.
+                        let done = CompletionFlag()
+                        let downloadTask = Task { () throws -> (Data, URLResponse) in
+                            defer { done.set() }
+                            return try await session.data(from: url)
+                        }
+                        while !done.isSet && loadedLatencies.count < 10 {
+                            try self.checkSpeed(gen)
+                            guard let probeURL = CloudflareSpeed.downloadURL(bytes: 0) else { break }
+                            let probeStart = DispatchTime.now().uptimeNanoseconds
+                            if (try? await session.data(from: probeURL)) != nil {
+                                loadedLatencies.append(
+                                    Double(DispatchTime.now().uptimeNanoseconds - probeStart) / 1_000_000)
+                            } else {
+                                loadedLatencies.append(nil)
+                            }
+                        }
+                        (data, response) = try await downloadTask.value
+                    } else {
+                        (data, response) = try await session.data(from: url)
+                    }
                     let seconds = Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000_000
                     guard (response as? HTTPURLResponse)?.statusCode == 200, !data.isEmpty else {
                         throw URLError(.badServerResponse)
@@ -305,10 +521,23 @@ final class GamingStore: ObservableObject {
                     self.finishSpeed(gen, message: "تعذّر تأكيد الحالة النهائية. لم تُحفظ النتيجة.")
                     return
                 }
+                let loaded = ProbeSummary(samples: loadedLatencies)
+                self.radioLines = GamingDiagnosis.snapshotLines(cells: MeasuredCell.current(router.fields))
+                self.diagnosisLines = GamingDiagnosis.lines(
+                    summary: loaded.received > 0 ? loaded : latency,
+                    cells: MeasuredCell.current(router.fields))
+                if let idle = latency.median, let underLoad = loaded.median {
+                    self.diagnosisLines.insert(
+                        "فرق الحمل Bufferbloat: Loaded أعلى من Idle بـ\(Int((underLoad - idle).rounded()))ms تقريبًا (\(loaded.received) عينات تحت الحمل).",
+                        at: 0)
+                }
                 let record = SpeedRecord(source: CloudflareSpeed.sourceLabel, colo: colo,
                                          downloadMbps: download, uploadMbps: upload,
                                          latencyMS: latency.median, jitterMS: latency.jitter,
-                                         context: self.capturedContext)
+                                         context: self.capturedContext,
+                                         idleLatencyMS: latency.median, idleJitterMS: latency.jitter,
+                                         loadedLatencyMS: loaded.median, loadedJitterMS: loaded.jitter,
+                                         loadedSampleCount: loaded.received)
                 self.lastSpeed = record
                 self.speedRecords = Array(([record] + self.speedRecords).prefix(50))
                 if let key = self.speedKey,
@@ -340,4 +569,13 @@ final class GamingStore: ObservableObject {
         router?.gamingBusy = false
         self.message = message
     }
+}
+
+
+/// Lock-guarded completion flag for the loaded-latency probe loop.
+private final class CompletionFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+    var isSet: Bool { lock.lock(); defer { lock.unlock() }; return value }
+    func set() { lock.lock(); value = true; lock.unlock() }
 }

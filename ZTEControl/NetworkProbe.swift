@@ -33,12 +33,20 @@ final class ProbeCancellation: @unchecked Sendable {
 }
 
 enum ProbeKind: String, Codable, CaseIterable {
-    case icmp = "ICMP", tcp = "TCP", udpDNS = "UDP DNS"
+    case icmp = "ICMP", tcp = "TCP", udpDNS = "UDP DNS", udpBeacon = "UDP Beacon"
     var explanation: String {
         switch self {
         case .icmp: return "ICMP Echo — زمن رد المضيف نفسه"
         case .tcp: return "TCP — زمن إنشاء الاتصال (Handshake)"
         case .udpDNS: return "UDP DNS — زمن رد استعلام DNS على المنفذ 53"
+        case .udpBeacon: return "UDP Beacon — زمن رد صدى UDP موثق لمنطقة الاستضافة (GameLift/PlayFab)"
+        }
+    }
+    /// Per-sample timeout, displayed next to the timeout count.
+    var timeoutSeconds: Int {
+        switch self {
+        case .tcp: return 3
+        case .icmp, .udpDNS, .udpBeacon: return 2
         }
     }
 }
@@ -106,6 +114,66 @@ enum NetworkProbe {
             token?.onCancel { queue.async { waiter.finish(.cancelled) } }
             connection.start(queue: queue)
             queue.asyncAfter(deadline: .now() + 2) { waiter.finish(.timeout) }
+        }
+    }
+
+    /// Documented UDP echo beacon (AWS GameLift / Azure PlayFab).
+    /// The hostname is resolved first and every A record must be
+    /// public; the datagram then goes to that IP so DNS rebinding
+    /// cannot redirect it. Only a reply matching the documented
+    /// wire format and this probe's nonce counts.
+    static func sampleBeacon(host: String, port: UInt16, beacon: BeaconKind,
+                             token: ProbeCancellation?) async -> EchoResult {
+        guard let resolved = await resolveTimed(host) else { return .unavailable }
+        guard let nwPort = NWEndpoint.Port(rawValue: port) else { return .unavailable }
+        let nonce = UInt64.random(in: UInt64.min...UInt64.max)
+        let payload = BeaconPacket.payload(kind: beacon, nonce: nonce)
+        return await withCheckedContinuation { continuation in
+            let params = NWParameters.udp
+            params.requiredInterfaceType = .wifi
+            let connection = NWConnection(host: NWEndpoint.Host(resolved.ip), port: nwPort, using: params)
+            let queue = DispatchQueue(label: "zte.probe.beacon")
+            let waiter = ProbeWaiter(connection: connection, continuation: continuation,
+                                     start: DispatchTime.now().uptimeNanoseconds)
+            connection.stateUpdateHandler = { state in
+                switch state {
+                case .ready:
+                    waiter.markSent()
+                    connection.send(content: Data(payload), completion: .contentProcessed { error in
+                        if error != nil { waiter.finish(.unavailable); return }
+                        connection.receiveMessage { data, _, _, error in
+                            if error != nil { waiter.finish(.unavailable); return }
+                            guard let data,
+                                  BeaconPacket.matches([UInt8](data), kind: beacon, nonce: nonce)
+                            else { waiter.finish(.unavailable); return }
+                            waiter.finish(.reply(waiter.elapsedMS))
+                        }
+                    })
+                case .failed, .cancelled: waiter.finish(.unavailable)
+                default: break
+                }
+            }
+            token?.onCancel { queue.async { waiter.finish(.cancelled) } }
+            connection.start(queue: queue)
+            queue.asyncAfter(deadline: .now() + 2) { waiter.finish(.timeout) }
+        }
+    }
+
+    /// Times system-resolver DNS resolution of a catalog hostname
+    /// (the resolver may answer from cache; the UI says so) and
+    /// returns one public IPv4. IP literals need no resolution and
+    /// report `ms == nil`.
+    static func resolveTimed(_ host: String) async -> (ip: String, ms: Double?)? {
+        if PublicIPv4.isPublic(host) { return (host, nil) }
+        return await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                let start = DispatchTime.now().uptimeNanoseconds
+                guard let ip = resolvePublicIPv4(host) else {
+                    continuation.resume(returning: nil); return
+                }
+                let ms = Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000
+                continuation.resume(returning: (ip, ms))
+            }
         }
     }
 }

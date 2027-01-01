@@ -29,3 +29,41 @@ assert 'توقيع أخرى' not in _models_text
 assert 'RouterFieldText' in _models_text and 'dnsBadge' in _models_text
 assert 'wan-evidence' in (root/'ZTEControl/AdvancedView.swift').read_text()
 print('PASS: advanced telemetry, commands, models and UI wiring')
+
+# Gaming destination database: documented JSON, mirrored in the
+# Swift fallback table, registered as an app resource. No guessed
+# hosts, no Ookla/Netflix servers, no Dota 2 in the ten-game list.
+import json as _json
+_db = _json.loads((root/'ZTEControl/GameServers.json').read_text())
+assert _db['schemaVersion'] == 1 and _db['verifiedAt'] == '2027-01-01'
+_entries = _db['entries']
+assert len(_entries) == 13, len(_entries)
+_games = ['valorant','cs2','pubg','fortnite','apex','callOfDuty',
+          'overwatch2','siege','leagueOfLegends','rocketLeague']
+assert sorted({e['game'] for e in _entries}) == sorted(_games)
+_required = {'id','game','region','city','host','port','protocol','source',
+             'sourceURL','verifiedAt','serverType','measurable','availability','note'}
+for _e in _entries:
+    assert set(_e) == _required, _e['id']
+    assert _e['verifiedAt'] == '2027-01-01' and _e['source'] and _e['note']
+    if _e['availability'] == 'static':
+        assert _e['measurable'] and _e['host'] and _e['protocol'] in ('ICMP','UDP')
+    elif _e['availability'] == 'live':
+        assert _e['measurable'] and _e['host'] is None and _e['game'] == 'cs2'
+    else:
+        assert _e['availability'] == 'none' and not _e['measurable'] and _e['host'] is None
+_hosts = {e['host'] for e in _entries if e['host']}
+assert _hosts == {'ping-bah.ds.on.epicgames.com','ping-mum.ds.on.epicgames.com',
+                  'ping-il.ds.on.epicgames.com','gamelift-ping.me-south-1.api.aws',
+                  'mpsqosprod.uaenorth.cloudapp.azure.com'}, _hosts
+_models_gaming = (root/'ZTEControl/GamingModels.swift').read_text()
+for _e in _entries:
+    assert f'"{_e["id"]}"' in _models_gaming, _e['id']
+    if _e['host']:
+        assert _e['host'] in _models_gaming, _e['host']
+assert 'dota2' not in _models_gaming and 'Dota' not in _models_gaming
+assert 'GameServers.json' in (root/'ZTEControl.xcodeproj/project.pbxproj').read_text()
+assert 'forResource: "GameServers"' in _models_gaming
+for _bad in ('speedtest.net', 'fast.com', 'netflix'):
+    assert _bad not in _json.dumps(_db).lower(), _bad
+print('PASS: documented game-server database, mirrored catalog, resource registration')

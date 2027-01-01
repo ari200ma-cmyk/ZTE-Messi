@@ -1269,18 +1269,60 @@ private actor IdentityWire {
     precondition(GamingCity.fromPoP("DXB") == .dubai && GamingCity.fromPoP("auh") == nil)
     precondition(GamingCatalog.sampleCount == 30)
 
+    // Ten games in the owner's order; Apex replaces Dota 2.
+    precondition(GamingGame.allCases.map(\.title) == [
+        "Valorant", "Counter-Strike 2", "PUBG", "Fortnite", "Apex Legends",
+        "Call of Duty", "Overwatch 2", "Rainbow Six Siege",
+        "League of Legends", "Rocket League"])
+    precondition(GamingGame(rawValue: "dota2") == nil)
+    precondition(GamingGame.cs2.steamAppID == 730 && GamingGame.apex.steamAppID == nil)
+
     // Only documented targets are presented as game infrastructure.
     let fortnite = GamingCatalog.targets(for: .fortnite)
-    precondition(fortnite.count == 1 && fortnite[0].host == "ping-bah.ds.on.epicgames.com")
-    precondition(fortnite[0].kind == .officialICMP && fortnite[0].city == .manama)
-    precondition(fortnite[0].methods == [.icmp])
-    for game in GamingGame.allCases where game != .fortnite {
+    precondition(fortnite.map(\.host) == ["ping-bah.ds.on.epicgames.com",
+                                          "ping-mum.ds.on.epicgames.com",
+                                          "ping-il.ds.on.epicgames.com"])
+    precondition(fortnite.allSatisfy { $0.kind == .officialICMP && $0.methods == [.icmp] })
+    precondition(fortnite[0].city == .manama && fortnite[0].verifiedAt == "2027-01-01")
+    let apex = GamingCatalog.targets(for: .apex)
+    precondition(apex.count == 1 && apex[0].host == "gamelift-ping.me-south-1.api.aws")
+    precondition(apex[0].port == 7770 && apex[0].kind == .udpBeacon)
+    precondition(apex[0].methods == [.udpBeacon] && apex[0].beacon == .gameLift)
+    let siege = GamingCatalog.targets(for: .siege)
+    precondition(siege.count == 1 && siege[0].host == "mpsqosprod.uaenorth.cloudapp.azure.com")
+    precondition(siege[0].port == 3075 && siege[0].kind == .udpBeacon)
+    precondition(siege[0].methods == [.udpBeacon] && siege[0].beacon == .playFab)
+    precondition(GamingGame.siege.evidenceNote.contains("PlayFab"))
+    // CS2 relays are live-only; the six games without a trustworthy
+    // destination expose only the labelled region estimate.
+    for game in [GamingGame.valorant, .cs2, .pubg, .callOfDuty,
+                 .overwatch2, .leagueOfLegends, .rocketLeague] {
         let targets = GamingCatalog.targets(for: game)
         precondition(targets.count == 1 && targets[0].kind == .regionEstimate, game.rawValue)
         precondition(targets[0].kind.label.contains("ليس سيرفر اللعبة"))
     }
-    precondition(GamingGame.cs2.steamAppID == 730 && GamingGame.dota2.steamAppID == 570)
-    precondition(GamingGame.siege.evidenceNote.contains("PlayFab"))
+    precondition(GamingCatalog.hasDocumentedDestination(.cs2))
+    precondition(!GamingCatalog.hasDocumentedDestination(.valorant))
+
+    // Documented database shape (fallback table mirrors the JSON).
+    let entries = GamingCatalog.fallbackEntries
+    precondition(entries.count == 13)
+    precondition(Set(entries.map(\.game)).count == 10)
+    precondition(entries.allSatisfy { $0.verifiedAt == "2027-01-01" && !$0.source.isEmpty })
+    precondition(entries.filter { $0.measurable }.count == 7)
+    precondition(entries.filter { !$0.measurable }.allSatisfy { $0.host == nil && $0.availability == "none" })
+    precondition(entries.filter { $0.availability == "live" }.allSatisfy { $0.host == nil && $0.game == "cs2" })
+
+    // Beacon wire formats: exact echo for GameLift, flipped header
+    // for PlayFab, nonce must match.
+    let lift = BeaconPacket.payload(kind: .gameLift, nonce: 42)
+    precondition(lift.count < 300 && BeaconPacket.matches(lift, kind: .gameLift, nonce: 42))
+    precondition(!BeaconPacket.matches(lift, kind: .gameLift, nonce: 43))
+    let fab = BeaconPacket.payload(kind: .playFab, nonce: 42)
+    precondition(fab[0] == 0xFF && fab[1] == 0xFF)
+    var fabReply = fab; fabReply[0] = 0; fabReply[1] = 0
+    precondition(BeaconPacket.matches(fabReply, kind: .playFab, nonce: 42))
+    precondition(!BeaconPacket.matches(fab, kind: .playFab, nonce: 42))
     precondition(GamingCatalog.dnsResolvers.allSatisfy { $0.methods == [.udpDNS] && PublicIPv4.isPublic($0.host) })
 
     // Public-IPv4 guard: LAN/loopback/link-local/CGNAT/reserved refused.
@@ -1305,7 +1347,8 @@ private actor IdentityWire {
     }}
     """.utf8)
     let relays = ValveSDRConfig.relays(from: sdr)
-    precondition(relays.count == 2)
+    precondition(relays.count == 3)
+    precondition(relays.filter { $0.pop == "dxb" }.count == 2)
     precondition(relays.first { $0.pop == "dxb" }?.ipv4 == "185.25.182.1")
     precondition(relays.first { $0.pop == "dxb" }?.portRange == 27015...27030)
     precondition(relays.first { $0.pop == "fuj" }?.ipv4 == "185.25.183.1")
@@ -1349,6 +1392,31 @@ private actor IdentityWire {
     precondition(empty.median == nil && empty.p95 == nil && empty.packetLossPercent == nil)
     let allLost = ProbeSummary(samples: [nil, nil])
     precondition(allLost.packetLossPercent == 100 && allLost.median == nil)
+    precondition(summary.timeoutCount == 3 && summary.stabilityPercent != nil)
+    let steady = ProbeSummary(samples: [20, 21, 19, 20, nil])
+    precondition(steady.stabilityPercent == 80 && steady.timeoutCount == 1)
+    precondition(allLost.stabilityPercent == 0)
+    precondition(empty.stabilityPercent == nil)
+    precondition(ProbeSummary.stabilityDefinition.contains("الاستقرار"))
+
+    // Discovery ranking: loss, then median, then jitter; measured
+    // no-reply before unavailable before no-destination.
+    func row(_ id: String, _ samples: [Double?], unavailable: Bool = false) -> DiscoveryResult {
+        DiscoveryResult(id: id, gameTitle: id, targetTitle: id, kindLabel: "k",
+                        methodLabel: "ICMP", samples: samples, note: "",
+                        unavailable: unavailable)
+    }
+    let ranked = GamingRanking.ranked([
+        row("none", []), row("unavailable", [], unavailable: true),
+        row("lost", [nil, nil]), row("slow", [90, 92]),
+        row("fast-lossy", [10, nil]), row("fast", [20, 22])])
+    precondition(ranked.map(\.id) == ["fast", "slow", "fast-lossy", "lost", "unavailable", "none"])
+
+    // Diagnosis relates signal without claiming causation.
+    let weak = GamingDiagnosis.lines(summary: ProbeSummary(samples: [120, nil, 200]),
+                                     cells: [])
+    precondition(weak.contains { $0.contains("ارتباطي لا سببي") })
+    precondition(GamingDiagnosis.snapshotLines(cells: []).count == 1)
 
     // Old gaming.v1 records (no metadata fields) still decode, and new
     // records round-trip their estimate/official labelling.
@@ -1366,5 +1434,13 @@ private actor IdentityWire {
     precondition(decoded.targetKind == .regionEstimate && decoded.gameTitle == "Valorant")
     precondition(decoded.kind == .udpDNS && decoded.target == "1.1.1.1:443")
     precondition(!estimate.comparable(old[0]))
+    let speed = SpeedRecord(source: "Cloudflare", colo: "DXB", downloadMbps: 100,
+                            uploadMbps: 20, latencyMS: 12, jitterMS: 2, context: nil,
+                            idleLatencyMS: 12, idleJitterMS: 2,
+                            loadedLatencyMS: 45, loadedJitterMS: 9, loadedSampleCount: 7)
+    let speedDecoded = try JSONDecoder().decode(
+        SpeedRecord.self, from: JSONEncoder().encode(speed))
+    precondition(speedDecoded.idleLatencyMS == 12 && speedDecoded.loadedLatencyMS == 45)
+    precondition(speedDecoded.loadedSampleCount == 7)
     print("Gaming model checks passed")
 }

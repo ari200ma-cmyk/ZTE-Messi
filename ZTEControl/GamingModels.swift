@@ -11,12 +11,23 @@ import Foundation
 //   cannot be targeted. PoPs exist in Dammam, Riyadh, Jeddah, Manama,
 //   Dubai, Doha and Kuwait City, but not Abu Dhabi. The actual PoP is
 //   read back from the trace response and displayed.
-// - Fortnite publishes an official ICMP point in Bahrain. CS2/Dota 2
-//   expose Valve SDR relay addresses live via GetSDRConfig; a relay is
-//   not a match server. Siege's PlayFab QoS endpoint is a grey area
-//   and is deliberately not probed. Every other game has no published
-//   hostname, so it is shown as a labelled region estimate measured to
-//   the nearest Cloudflare PoP, never as the game's server.
+// - Documented destinations live in GameServers.json (bundled
+//   resource, schemaVersion 1, verified 2027-01-01) with region/city,
+//   host, protocol/port, source + URL, server type and measurability
+//   per entry; the fallback table below mirrors it and a gate checks
+//   the two agree. Fortnite has three official ICMP ping hosts
+//   (Bahrain/Mumbai/Israel). CS2 exposes Valve SDR relay addresses
+//   live via GetSDRConfig (Dubai/Fujairah, up to two per PoP, never
+//   stored); a relay is not a match server. Apex (AWS GameLift,
+//   me-south-1) and Siege (Azure PlayFab QoS, UAE North) have real
+//   UDP echo beacons with documented wire formats; a beacon measures
+//   the hosting region, not a specific match server. Valorant, PUBG,
+//   Call of Duty, Overwatch 2, League of Legends and Rocket League
+//   have no trustworthy published destination, so they are shown as a
+//   labelled region estimate to the nearest Cloudflare PoP, never as
+//   the game's server. Methodology ideas only (no copied code, no
+//   third-party servers) were taken from Cloudflare's MIT speed test,
+//   LagLens (MIT statistics/diagnosis) and MIT UDP-echo designs.
 
 enum GamingCity: String, CaseIterable, Identifiable, Codable {
     case riyadh, jeddah, dammam, kuwait, manama, doha, dubai, abuDhabi
@@ -62,40 +73,41 @@ enum GamingCity: String, CaseIterable, Identifiable, Codable {
 }
 
 enum GamingGame: String, CaseIterable, Identifiable, Codable {
-    case fortnite, callOfDuty, valorant, cs2, pubg, rocketLeague, siege, dota2, leagueOfLegends, overwatch2
+    case valorant, cs2, pubg, fortnite, apex, callOfDuty, overwatch2, siege, leagueOfLegends, rocketLeague
     var id: String { rawValue }
     var title: String {
         switch self {
-        case .fortnite: return "Fortnite"
-        case .callOfDuty: return "Call of Duty"
         case .valorant: return "Valorant"
         case .cs2: return "Counter-Strike 2"
         case .pubg: return "PUBG"
-        case .rocketLeague: return "Rocket League"
-        case .siege: return "Rainbow Six Siege"
-        case .dota2: return "Dota 2"
-        case .leagueOfLegends: return "League of Legends"
+        case .fortnite: return "Fortnite"
+        case .apex: return "Apex Legends"
+        case .callOfDuty: return "Call of Duty"
         case .overwatch2: return "Overwatch 2"
+        case .siege: return "Rainbow Six Siege"
+        case .leagueOfLegends: return "League of Legends"
+        case .rocketLeague: return "Rocket League"
         }
     }
     /// Steam app id for the live Valve SDR config, where one exists.
     var steamAppID: Int? {
         switch self {
         case .cs2: return 730
-        case .dota2: return 570
         default: return nil
         }
     }
     var evidenceNote: String {
         switch self {
         case .fortnite:
-            return "نقطة ICMP رسمية من Epic في البحرين (المنامة)."
-        case .cs2, .dota2:
-            return "عناوين Valve Relay تُجلب حيًا من GetSDRConfig (دبي/الفجيرة). الـRelay وسيط اتصال وليس خادم مباراة."
+            return "ثلاث نقاط ICMP رسمية من Epic: البحرين ومومباي وإسرائيل. نقطة اختبار، ليست بالضرورة خادم مباراتك."
+        case .cs2:
+            return "عناوين Valve Relay تُجلب حيًا من GetSDRConfig (دبي/الفجيرة، حتى عنوانين لكل موقع). الـRelay وسيط اتصال وليس خادم مباراة."
+        case .apex:
+            return "Beacon صدى UDP رسمي من Amazon GameLift في البحرين (me-south-1:7770)؛ يقيس منطقة الاستضافة لا خادم مباراة بعينه."
         case .siege:
-            return "لا نقطة قياس منشورة رسميًا؛ نقطة PlayFab QoS (uaenorth) منطقة رمادية فلا تُستخدم. المعروض تقدير منطقة."
+            return "Beacon QoS رسمي من Microsoft PlayFab في Azure UAE North ‏(UDP 3075)؛ يقيس منطقة الاستضافة لا خادم مباراة بعينه."
         default:
-            return "لا اسم مضيف منشور لخادم اللعبة؛ المعروض تقدير منطقة إلى أقرب نقطة Cloudflare، وليس خادم اللعبة."
+            return "لا وجهة موثوقة منشورة لهذه اللعبة؛ المعروض تقدير منطقة إلى أقرب نقطة Cloudflare، وليس سيرفر اللعبة."
         }
     }
 }
@@ -104,17 +116,23 @@ enum GamingGame: String, CaseIterable, Identifiable, Codable {
 /// in the UI and saved with the record so an estimate can never be
 /// mistaken for a game server later.
 enum GamingTargetKind: String, Codable {
-    case officialICMP, valveRelay, regionEstimate, cloudflareNearest, dnsResolver
+    case officialICMP, valveRelay, udpBeacon, regionEstimate, cloudflareNearest, dnsResolver
     var label: String {
         switch self {
         case .officialICMP: return "نقطة ICMP رسمية للعبة"
         case .valveRelay: return "Valve Relay (ليس خادم مباراة)"
+        case .udpBeacon: return "UDP Beacon لمنطقة الاستضافة (ليس خادم مباراة)"
         case .regionEstimate: return "تقدير منطقة — ليس سيرفر اللعبة"
         case .cloudflareNearest: return "أقرب نقطة Cloudflare (Anycast)"
         case .dnsResolver: return "خادم DNS عام"
         }
     }
     var isEstimate: Bool { self == .regionEstimate }
+}
+
+/// Wire format of a documented UDP echo beacon.
+enum BeaconKind: String, Codable {
+    case gameLift, playFab
 }
 
 struct GamingTarget: Identifiable, Equatable {
@@ -127,51 +145,362 @@ struct GamingTarget: Identifiable, Equatable {
     let city: GamingCity?
     /// Methods that are meaningful for this target, in display order.
     let methods: [ProbeKind]
+    // Provenance from GameServers.json, shown in the UI so every
+    // destination states where it came from and what it really is.
+    let region: String?
+    let sourceName: String?
+    let sourceURL: String?
+    let verifiedAt: String?
+    let serverType: String?
+    let beacon: BeaconKind?
+
+    init(id: String, title: String, host: String, port: UInt16?,
+         kind: GamingTargetKind, game: GamingGame?, city: GamingCity?,
+         methods: [ProbeKind], region: String? = nil,
+         sourceName: String? = nil, sourceURL: String? = nil,
+         verifiedAt: String? = nil, serverType: String? = nil,
+         beacon: BeaconKind? = nil) {
+        self.id = id; self.title = title; self.host = host; self.port = port
+        self.kind = kind; self.game = game; self.city = city
+        self.methods = methods; self.region = region
+        self.sourceName = sourceName; self.sourceURL = sourceURL
+        self.verifiedAt = verifiedAt; self.serverType = serverType
+        self.beacon = beacon
+    }
     var targetDescription: String {
         if let port { return "\(host):\(port)" }
         return host
     }
 }
 
+/// One documented destination row of GameServers.json. `host == nil`
+/// means there is no trustworthy static destination: either none
+/// exists (`availability == "none"`, `measurable == false`) or the
+/// address is fetched live and never stored (`availability == "live"`,
+/// CS2 relays). Server types are never conflated: pingHost,
+/// udpBeacon and valveRelay are not match servers.
+struct GameServerEntry: Codable, Equatable, Identifiable {
+    let id: String
+    let game: String
+    let region: String
+    let city: String?
+    let host: String?
+    let port: Int?
+    let protocolName: String?
+    let source: String
+    let sourceURL: String?
+    let verifiedAt: String
+    let serverType: String
+    let measurable: Bool
+    let availability: String
+    let note: String
+    enum CodingKeys: String, CodingKey {
+        case id, game, region, city, host, port, source, sourceURL
+        case verifiedAt, serverType, measurable, availability, note
+        case protocolName = "protocol"
+    }
+    var gameValue: GamingGame? { GamingGame(rawValue: game) }
+}
+
+struct GameServerDatabase: Codable {
+    let schemaVersion: Int
+    let verifiedAt: String
+    let note: String
+    let entries: [GameServerEntry]
+}
+
 enum GamingCatalog {
     static let sampleCount = 30
     static let sampleIntervalMS = 250
+    /// Discovery probes every documented destination, so it uses
+    /// fewer samples per destination to stay bounded in time.
+    static let discoverySampleCount = 10
+    /// GameLift beacons allow 3 transactions/second per sender
+    /// IP+port; 400 ms spacing keeps a single flow under that.
+    static let beaconIntervalMS = 400
+    static let verifiedAt = "2027-01-01"
 
+    /// Bundled GameServers.json when present and valid; the mirrored
+    /// fallback table otherwise (Linux checks, damaged resource).
+    /// A Python gate asserts both carry the same ids and hosts.
+    static let entries: [GameServerEntry] = bundledEntries() ?? fallbackEntries
+
+    static func bundledEntries() -> [GameServerEntry]? {
+        guard let url = Bundle.main.url(forResource: "GameServers", withExtension: "json"),
+              let data = try? Data(contentsOf: url),
+              let db = try? JSONDecoder().decode(GameServerDatabase.self, from: data),
+              db.schemaVersion == 1, db.entries.count >= 10,
+              Set(db.entries.map(\.game)).count == GamingGame.allCases.count,
+              db.entries.allSatisfy({ $0.gameValue != nil && $0.verifiedAt == verifiedAt })
+        else { return nil }
+        return db.entries
+    }
+
+    static func entries(for game: GamingGame) -> [GameServerEntry] {
+        entries.filter { $0.game == game.rawValue }
+    }
+
+    /// Static, measurable destinations of a game (Fortnite ping
+    /// hosts, Apex/Siege UDP beacons). CS2 relays arrive live and
+    /// are added by the engine; games without a destination get
+    /// only the labelled region estimate here.
     static func targets(for game: GamingGame) -> [GamingTarget] {
-        switch game {
-        case .fortnite:
-            return [GamingTarget(id: "fortnite-bah", title: "Fortnite — البحرين",
-                                 host: "ping-bah.ds.on.epicgames.com", port: nil,
-                                 kind: .officialICMP, game: game, city: .manama,
-                                 methods: [.icmp])]
-        case .cs2, .dota2:
-            // Relay addresses are fetched live; until then only the
-            // labelled region estimate is offered.
-            return [regionEstimate(for: game)]
-        default:
-            return [regionEstimate(for: game)]
-        }
+        let real = entries(for: game).compactMap { target(from: $0) }
+        return real.isEmpty ? [regionEstimate(for: game)] : real
+    }
+
+    static func hasDocumentedDestination(_ game: GamingGame) -> Bool {
+        entries(for: game).contains { $0.measurable }
+    }
+
+    static func target(from entry: GameServerEntry) -> GamingTarget? {
+        guard entry.measurable, entry.availability == "static",
+              let host = entry.host, let game = entry.gameValue else { return nil }
+        let isBeacon = entry.serverType == "udpBeacon"
+        let beacon: BeaconKind? = game == .apex ? .gameLift : (game == .siege ? .playFab : nil)
+        if isBeacon && beacon == nil { return nil }
+        return GamingTarget(
+            id: entry.id, title: "\(game.title) — \(entry.city ?? entry.region)",
+            host: host, port: entry.port.flatMap { UInt16(exactly: $0) },
+            kind: isBeacon ? .udpBeacon : .officialICMP, game: game,
+            city: entry.city == "المنامة" ? .manama : (entry.city == "دبي" ? .dubai : nil),
+            methods: isBeacon ? [.udpBeacon] : [.icmp],
+            region: entry.region, sourceName: entry.source,
+            sourceURL: entry.sourceURL, verifiedAt: entry.verifiedAt,
+            serverType: entry.serverType, beacon: beacon)
     }
 
     static func regionEstimate(for game: GamingGame) -> GamingTarget {
         GamingTarget(id: "estimate-\(game.rawValue)", title: "\(game.title) — تقدير منطقة",
                      host: "1.1.1.1", port: 443, kind: .regionEstimate,
-                     game: game, city: nil, methods: [.icmp, .tcp, .udpDNS])
+                     game: game, city: nil, methods: [.icmp, .tcp, .udpDNS],
+                     region: "أقرب نقطة Cloudflare (Anycast)",
+                     sourceName: "Cloudflare — لا وجهة موثوقة منشورة لهذه اللعبة",
+                     sourceURL: "https://speed.cloudflare.com/",
+                     verifiedAt: verifiedAt, serverType: "regionEstimate")
     }
 
     static var cloudflareNearest: GamingTarget {
         GamingTarget(id: "cloudflare-nearest", title: "Cloudflare — أقرب نقطة",
                      host: "1.1.1.1", port: 443, kind: .cloudflareNearest,
-                     game: nil, city: nil, methods: [.icmp, .tcp, .udpDNS])
+                     game: nil, city: nil, methods: [.icmp, .tcp, .udpDNS],
+                     region: "أقرب نقطة Cloudflare (Anycast)",
+                     sourceName: "Cloudflare", sourceURL: "https://speed.cloudflare.com/",
+                     verifiedAt: verifiedAt, serverType: "anycastPoP")
     }
 
     static var dnsResolvers: [GamingTarget] {
         [GamingTarget(id: "dns-cloudflare", title: "Cloudflare DNS", host: "1.1.1.1",
-                      port: 53, kind: .dnsResolver, game: nil, city: nil, methods: [.udpDNS]),
+                      port: 53, kind: .dnsResolver, game: nil, city: nil, methods: [.udpDNS],
+                      sourceName: "Cloudflare", verifiedAt: verifiedAt, serverType: "dnsResolver"),
          GamingTarget(id: "dns-google", title: "Google DNS", host: "8.8.8.8",
-                      port: 53, kind: .dnsResolver, game: nil, city: nil, methods: [.udpDNS]),
+                      port: 53, kind: .dnsResolver, game: nil, city: nil, methods: [.udpDNS],
+                      sourceName: "Google", verifiedAt: verifiedAt, serverType: "dnsResolver"),
          GamingTarget(id: "dns-quad9", title: "Quad9 DNS", host: "9.9.9.9",
-                      port: 53, kind: .dnsResolver, game: nil, city: nil, methods: [.udpDNS])]
+                      port: 53, kind: .dnsResolver, game: nil, city: nil, methods: [.udpDNS],
+                      sourceName: "Quad9", verifiedAt: verifiedAt, serverType: "dnsResolver")]
+    }
+
+    // Mirrored fallback of GameServers.json (same ids/hosts; the
+    // JSON file carries the full notes). Kept so the catalog still
+    // works if the bundled resource is missing, and so Linux checks
+    // exercise the real table.
+    static let fallbackEntries: [GameServerEntry] = [
+        entry("valorant-none", .valorant, "الشرق الأوسط (تقدير منطقة فقط)", nil, nil, nil, nil,
+              "بحث موثق 2027-01-01: لا hostname منشور لخادم Valorant", nil, "none", false, "none"),
+        entry("cs2-dxb-relay", .cs2, "الخليج — dxb", "دبي", nil, nil, "ICMP",
+              "Valve GetSDRConfig (appid 730) — العنوان يُجلب حيًا ولا يُخزَّن",
+              "https://api.steampowered.com/ISteamApps/GetSDRConfig/v1/?appid=730",
+              "valveRelay", true, "live"),
+        entry("cs2-fuj-relay", .cs2, "الخليج — fuj", "الفجيرة", nil, nil, "ICMP",
+              "Valve GetSDRConfig (appid 730) — العنوان يُجلب حيًا ولا يُخزَّن",
+              "https://api.steampowered.com/ISteamApps/GetSDRConfig/v1/?appid=730",
+              "valveRelay", true, "live"),
+        entry("pubg-none", .pubg, "الشرق الأوسط (تقدير منطقة فقط)", nil, nil, nil, nil,
+              "بحث موثق 2027-01-01: لا hostname منشور لخادم PUBG", nil, "none", false, "none"),
+        entry("fortnite-bah", .fortnite, "الشرق الأوسط — البحرين", "المنامة",
+              "ping-bah.ds.on.epicgames.com", nil, "ICMP",
+              "Epic Games — نقطة ping منشورة للمنطقة الفرعية (موثقة بحثيًا)",
+              "https://www.exitlag.com/blog/fortnite-middle-east-servers-2026/",
+              "pingHost", true, "static"),
+        entry("fortnite-mum", .fortnite, "الشرق الأوسط — مومباي", "مومباي",
+              "ping-mum.ds.on.epicgames.com", nil, "ICMP",
+              "Epic Games — نقطة ping منشورة للمنطقة الفرعية (موثقة بحثيًا)",
+              "https://www.exitlag.com/blog/fortnite-middle-east-servers-2026/",
+              "pingHost", true, "static"),
+        entry("fortnite-il", .fortnite, "الشرق الأوسط — إسرائيل", "إسرائيل",
+              "ping-il.ds.on.epicgames.com", nil, "ICMP",
+              "Epic Games — نقطة ping منشورة للمنطقة الفرعية (موثقة بحثيًا)",
+              "https://www.exitlag.com/blog/fortnite-middle-east-servers-2026/",
+              "pingHost", true, "static"),
+        entry("apex-me-south-1-beacon", .apex, "AWS me-south-1 — البحرين", "المنامة",
+              "gamelift-ping.me-south-1.api.aws", 7770, "UDP",
+              "Amazon GameLift Servers UDP ping beacons (وثائق AWS)",
+              "https://docs.aws.amazon.com/gameliftservers/latest/developerguide/reference-udp-ping-beacons.html",
+              "udpBeacon", true, "static"),
+        entry("callofduty-none", .callOfDuty, "الشرق الأوسط (تقدير منطقة فقط)", nil, nil, nil, nil,
+              "بحث موثق 2027-01-01: لا hostname منشور لخادم Call of Duty", nil, "none", false, "none"),
+        entry("overwatch2-none", .overwatch2, "الشرق الأوسط (تقدير منطقة فقط)", nil, nil, nil, nil,
+              "بحث موثق 2027-01-01: لا hostname منشور لخادم Overwatch 2", nil, "none", false, "none"),
+        entry("siege-uaenorth-beacon", .siege, "Azure UAE North — الإمارات", "دبي",
+              "mpsqosprod.uaenorth.cloudapp.azure.com", 3075, "UDP",
+              "Microsoft PlayFab QoS beacons (وثائق Microsoft Learn)",
+              "https://learn.microsoft.com/en-us/xbox/playfab/multiplayer/servers/using-qos-beacons-to-measure-player-latency-to-azure",
+              "udpBeacon", true, "static"),
+        entry("league-none", .leagueOfLegends, "الشرق الأوسط (تقدير منطقة فقط)", nil, nil, nil, nil,
+              "بحث موثق 2027-01-01: لا hostname منشور لخادم League of Legends", nil, "none", false, "none"),
+        entry("rocket-none", .rocketLeague, "الشرق الأوسط (تقدير منطقة فقط)", nil, nil, nil, nil,
+              "بحث موثق 2027-01-01: لا hostname منشور لخادم Rocket League", nil, "none", false, "none"),
+    ]
+
+    private static func entry(_ id: String, _ game: GamingGame, _ region: String,
+                              _ city: String?, _ host: String?, _ port: Int?,
+                              _ proto: String?, _ source: String, _ url: String?,
+                              _ type: String, _ measurable: Bool,
+                              _ availability: String) -> GameServerEntry {
+        GameServerEntry(id: id, game: game.rawValue, region: region, city: city,
+                        host: host, port: port, protocolName: proto, source: source,
+                        sourceURL: url, verifiedAt: verifiedAt, serverType: type,
+                        measurable: measurable, availability: availability, note: "")
+    }
+}
+
+/// Documented UDP beacon wire formats. GameLift echoes the exact
+/// payload back (non-empty, under 300 bytes). PlayFab requires the
+/// message to start with 0xFFFF and replies with the first two bytes
+/// flipped to 0x0000, the rest copied. A random nonce tail makes a
+/// reply count only when it answers this probe.
+enum BeaconPacket {
+    static func payload(kind: BeaconKind, nonce: UInt64) -> [UInt8] {
+        var tail = [UInt8]()
+        for shift in stride(from: 56, through: 0, by: -8) {
+            tail.append(UInt8(truncatingIfNeeded: nonce >> shift))
+        }
+        switch kind {
+        case .gameLift: return Array("zte-messi-ping".utf8) + tail
+        case .playFab: return [0xFF, 0xFF] + tail
+        }
+    }
+    static func matches(_ reply: [UInt8], kind: BeaconKind, nonce: UInt64) -> Bool {
+        let sent = payload(kind: kind, nonce: nonce)
+        switch kind {
+        case .gameLift: return reply == sent
+        case .playFab:
+            return reply.count == sent.count && reply.first == 0 && reply.dropFirst().first == 0
+                && Array(reply.dropFirst(2)) == Array(sent.dropFirst(2))
+        }
+    }
+}
+
+/// One row of the unified discovery scan. Games without a documented
+/// destination carry an explicit note and no samples, so they can
+/// never be ranked as if measured.
+struct DiscoveryResult: Identifiable, Equatable {
+    let id: String
+    let gameTitle: String
+    let targetTitle: String
+    let kindLabel: String
+    let methodLabel: String
+    let samples: [Double?]
+    let note: String
+    var unavailable: Bool = false
+    var summary: ProbeSummary { ProbeSummary(samples: samples) }
+    var measured: Bool { !samples.isEmpty }
+}
+
+enum GamingRanking {
+    /// Best first: measured destinations with replies, ordered by
+    /// packet loss, then median ping, then jitter; then measured
+    /// destinations with no replies; then games with no documented
+    /// destination. Estimates are never mixed into this ranking.
+    static func ranked(_ results: [DiscoveryResult]) -> [DiscoveryResult] {
+        func group(_ r: DiscoveryResult) -> Int {
+            if r.measured { return r.summary.received > 0 ? 0 : 1 }
+            return r.unavailable ? 2 : 3
+        }
+        return results.sorted {
+            let (ga, gb) = (group($0), group($1))
+            if ga != gb { return ga < gb }
+            let (a, b) = ($0.summary, $1.summary)
+            if a.packetLossPercent != b.packetLossPercent {
+                return (a.packetLossPercent ?? 100) < (b.packetLossPercent ?? 100)
+            }
+            if a.median != b.median { return (a.median ?? .infinity) < (b.median ?? .infinity) }
+            if a.jitter != b.jitter { return (a.jitter ?? .infinity) < (b.jitter ?? .infinity) }
+            return $0.targetTitle < $1.targetTitle
+        }
+    }
+}
+
+extension ProbeSummary {
+    /// Samples that timed out (sent minus received).
+    var timeoutCount: Int { sent - received }
+    /// Stability, defined in the UI verbatim: the share of sent
+    /// samples that replied within max(10 ms, 15% of the median) of
+    /// the median. Loss therefore lowers stability, and a single
+    /// spike cannot hide behind a good average.
+    var stabilityPercent: Double? {
+        guard sent > 0 else { return nil }
+        guard let median else { return 0 }
+        let tolerance = max(10, median * 0.15)
+        let stable = samples.prefix(50).compactMap { $0 }
+            .filter { $0.isFinite && abs($0 - median) <= tolerance }.count
+        return 100 * Double(stable) / Double(sent)
+    }
+    static let stabilityDefinition =
+        "الاستقرار Stability: نسبة العينات المرسلة التي ردّت ضمن ±10ms أو ±15% من الوسيط (الأكبر)؛ فقد الحزم يخفضه."
+}
+
+/// Arabic diagnosis that relates a measurement to the router radio
+/// snapshot without claiming causation: weak signal can accompany
+/// bad ping, but routing, congestion and the destination itself are
+/// equally possible causes and are named as such.
+enum GamingDiagnosis {
+    static func snapshotLines(cells: [MeasuredCell]) -> [String] {
+        let active = cells.filter(\.active)
+        guard !active.isEmpty else { return ["لا قراءة إشارة نشطة متاحة الآن."] }
+        return active.map { cell in
+            var parts = [cell.title]
+            if let v = cell.metrics[.rsrp] { parts.append("RSRP \(Int(v.rounded())) dBm") }
+            if let v = cell.metrics[.rsrq] { parts.append("RSRQ \(Int(v.rounded())) dB") }
+            if let v = cell.metrics[.sinr] { parts.append("SINR \(Int(v.rounded())) dB") }
+            if let v = cell.metrics[.rssi] { parts.append("RSSI \(Int(v.rounded())) dBm") }
+            if let id = cell.cellID { parts.append("Cell ID \(id)") }
+            return parts.joined(separator: " · ")
+        }
+    }
+
+    static func lines(summary: ProbeSummary, cells: [MeasuredCell]) -> [String] {
+        var out = [String]()
+        let primary = cells.first { $0.active && !$0.secondary } ?? cells.first { $0.active }
+        let rsrp = primary?.metrics[.rsrp]
+        let sinr = primary?.metrics[.sinr]
+        let rsrq = primary?.metrics[.rsrq]
+        let weakSignal = (rsrp ?? 0) < -110 || (sinr ?? 99) < 0 || (rsrq ?? 0) < -15
+        let loss = summary.packetLossPercent ?? 0
+        let jitter = summary.jitter ?? 0
+        let median = summary.median
+        if summary.received == 0 && summary.sent > 0 {
+            out.append("لم تصل أي ردود: قد يحجب المشغّل أو الوجهة هذا النوع من القياس، أو لا يوجد مسار إليها الآن. هذا وحده لا يثبت عطلًا في الراوتر.")
+        } else if loss >= 5 {
+            out.append("فقد الحزم مرتفع (\(Int(loss.rounded()))%): يظهر عادة تقطيعًا في اللعب حتى لو كان الوسيط جيدًا.")
+        }
+        if jitter >= 15 {
+            out.append("التذبذب Jitter مرتفع (\(Int(jitter.rounded()))ms): زمن الرد غير ثابت بين العينات.")
+        }
+        if let median, median >= 80 {
+            out.append("الوسيط مرتفع (\(Int(median.rounded()))ms) لهذه الوجهة تحديدًا؛ قارنه بوجهة أقرب قبل الحكم على الاتصال كله.")
+        }
+        if weakSignal {
+            out.append("مؤشرات الإشارة الحالية ضعيفة نسبيًا (انظر لقطة RSRP/RSRQ/SINR أعلاه) وقد ترافق تذبذبًا أو فقدًا، لكنها لا تثبت وحدها أنها السبب؛ الازدحام ومسار المشغّل والوجهة أسباب محتملة أيضًا.")
+        } else if primary != nil && (loss >= 5 || jitter >= 15 || (median ?? 0) >= 80) {
+            out.append("مؤشرات الإشارة الحالية لا تبدو ضعيفة، فلا تفسّر وحدها هذه النتيجة؛ قد يكون السبب مسار المشغّل أو ازدحام الخلية أو الوجهة نفسها.")
+        }
+        if out.isEmpty {
+            out.append("النتيجة مستقرة ضمن هذه العينات، ومؤشرات الإشارة المرافقة لا تشير إلى مشكلة واضحة. تذكّر أن القياس لوجهة واحدة ولحظة واحدة.")
+        }
+        out.append("التشخيص ارتباطي لا سببي قاطع: جرّب وجهة أخرى ووقتًا آخر ومكانًا مختلفًا للراوتر قبل أي تغيير.")
+        return out
     }
 }
 
@@ -215,10 +544,13 @@ struct ValveRelay: Identifiable, Equatable {
     var id: String { pop + "-" + ipv4 }
     func target(game: GamingGame?) -> GamingTarget {
         GamingTarget(id: "valve-\(pop)-\(ipv4)",
-                     title: "Valve Relay — \(cityTitle)",
+                     title: "Valve Relay — \(cityTitle) (\(ipv4))",
                      host: ipv4, port: nil, kind: .valveRelay,
                      game: game, city: pop == "dxb" ? .dubai : nil,
-                     methods: [.icmp])
+                     methods: [.icmp], region: "الخليج — \(pop)",
+                     sourceName: "Valve GetSDRConfig — عنوان حي لا يُخزَّن",
+                     sourceURL: "https://api.steampowered.com/ISteamApps/GetSDRConfig/v1/?appid=730",
+                     verifiedAt: GamingCatalog.verifiedAt, serverType: "valveRelay")
     }
     var target: GamingTarget { target(game: nil) }
 }
@@ -250,11 +582,15 @@ enum ValveSDRConfig {
                 result.append(ValveRelay(pop: pop, cityTitle: city, ipv4: ipv4, portRange: range))
             }
         }
-        // One representative relay per pop is enough for a ping target;
-        // probing every relay would be a scan, not a measurement.
-        var seen = Set<String>()
-        return result.filter { seen.insert($0.pop).inserted }
-            .sorted { $0.pop < $1.pop }
+        // At most two relays per Gulf pop (the four documented
+        // Dubai/Fujairah addresses); probing every relay in the
+        // config would be a scan, not a measurement.
+        var counts = [String: Int]()
+        return result.filter { relay in
+            let n = counts[relay.pop, default: 0]
+            counts[relay.pop] = n + 1
+            return n < 2
+        }.sorted { ($0.pop, $0.ipv4) < ($1.pop, $1.ipv4) }
     }
 }
 
@@ -328,9 +664,20 @@ struct SpeedRecord: Identifiable, Codable {
     let uploadMbps: Double?
     let latencyMS: Double?
     let jitterMS: Double?
+    // Idle = HTTP latency before any load; Loaded = HTTP latency
+    // probed while the download payload was in flight (bufferbloat
+    // signal). Optional so older speedtest.v1 records still decode.
+    let idleLatencyMS: Double?
+    let idleJitterMS: Double?
+    let loadedLatencyMS: Double?
+    let loadedJitterMS: Double?
+    let loadedSampleCount: Int?
     let context: GameContext?
     init(source: String, colo: String?, downloadMbps: Double?, uploadMbps: Double?,
-         latencyMS: Double?, jitterMS: Double?, context: GameContext?) {
+         latencyMS: Double?, jitterMS: Double?, context: GameContext?,
+         idleLatencyMS: Double? = nil, idleJitterMS: Double? = nil,
+         loadedLatencyMS: Double? = nil, loadedJitterMS: Double? = nil,
+         loadedSampleCount: Int? = nil) {
         id = UUID()
         date = Date()
         self.source = source
@@ -340,6 +687,11 @@ struct SpeedRecord: Identifiable, Codable {
         self.uploadMbps = uploadMbps
         self.latencyMS = latencyMS
         self.jitterMS = jitterMS
+        self.idleLatencyMS = idleLatencyMS
+        self.idleJitterMS = idleJitterMS
+        self.loadedLatencyMS = loadedLatencyMS
+        self.loadedJitterMS = loadedJitterMS
+        self.loadedSampleCount = loadedSampleCount
         self.context = context
     }
 }
