@@ -7,12 +7,16 @@ private func reading(_ value:Double?) -> String {
 
 struct DiagnosticReportView: View {
     @ObservedObject var store: RouterStore
+    private var connectionLabel: String {
+        if store.connected == nil { return "غير متصل بالراوتر" }
+        if store.lastUpdate == nil { return "بانتظار قراءة موثوقة" }
+        return "متصل"
+    }
 
     var body: some View {
         VStack(alignment:.leading,spacing:8) {
             MessiSectionHeader(title:"حالة الاتصال والقراءة",icon:"stethoscope",tint:MessiDesign.accent)
-            Label(store.connected == nil ? "غير متصل بالراوتر" :
-                  (store.lastUpdate == nil ? "بانتظار قراءة موثوقة" : "متصل"),systemImage:"wifi")
+            Label(connectionLabel,systemImage:"wifi")
                 .font(.subheadline)
                 .accessibilityIdentifier("diagnostic-connection")
             if let date = store.lastReliableRead {
@@ -100,10 +104,10 @@ private struct CarrierHeader: View {
 
 struct CarrierList: View {
     @ObservedObject var store:RouterStore
+    private var cells: [MeasuredCell] { MeasuredCell.current(store.fields) }
     var body: some View {
         ScrollView {
             VStack(alignment:.leading,spacing:12) {
-                let cells = MeasuredCell.current(store.fields)
                 if !cells.isEmpty && !store.readingFresh {
                     Text("قراءة سابقة · القيم أدناه ليست لحظية").font(.caption).foregroundStyle(.orange)
                 }
@@ -151,15 +155,24 @@ struct AimingView: View {
         if cell.channel == nil { fields.append("القناة") }
         return fields.joined(separator:"، ")
     }
+    private var aimFields: [String:String] {
+        DashboardFixture.enabled ? DashboardFixture.fields : store.fields
+    }
+    private var aimCells: [MeasuredCell] {
+        MeasuredCell.current(aimFields)
+            .filter { $0.active || ($0.secondary && secondaries) }
+            .filter { secondaries || !$0.secondary }
+    }
+    private var aimPrimary: MeasuredCell? {
+        aimCells.first { !$0.secondary && $0.active } ?? aimCells.first { $0.active }
+    }
     var body: some View {
-        ScrollView {
+        let history = DashboardFixture.enabled ? DashboardFixture.log : store.cellLog
+        let cells: [MeasuredCell] = aimCells
+        let primary: MeasuredCell? = aimPrimary
+        return ScrollView {
             VStack(alignment:.leading,spacing:14) {
                 MessiScreenHeader(title:"توجيه الأنتينا")
-                let fields = DashboardFixture.enabled ? DashboardFixture.fields : store.fields
-                let history = DashboardFixture.enabled ? DashboardFixture.log : store.cellLog
-                let cells = MeasuredCell.current(fields).filter { $0.active || ($0.secondary && secondaries) }
-                    .filter { secondaries || !$0.secondary }
-                let primary = cells.first { !$0.secondary && $0.active } ?? cells.first { $0.active }
                 hero(primary)
                 guidance
                 Text("نافذة القياس").font(.subheadline.weight(.semibold))
@@ -210,18 +223,21 @@ struct AimingView: View {
     private func hero(_ cell:MeasuredCell?) -> some View {
         let rsrp = cell?.metrics[.rsrp]
         let sinr = cell?.metrics[.sinr]
-        let tint = (cell?.nr ?? false) ? MessiDesign.nr : MessiDesign.lte
+        let tint: Color = (cell?.nr ?? false) ? MessiDesign.nr : MessiDesign.lte
+        let quality: String? = heroQuality(rsrp)
+        let fresh: Bool = store.readingFresh || DashboardFixture.enabled
+        let startDisabled: Bool = (cell == nil || !fresh) && !aiming
+        let hint: String = heroHint(fresh:fresh)
         return VStack(alignment:.leading,spacing:14) {
             HStack(alignment:.center,spacing:14) {
                 VStack(alignment:.leading,spacing:6) {
                     HStack(spacing:8) {
-                        Text(store.readingFresh || DashboardFixture.enabled ? "قوة الإشارة الآن" : "قوة الإشارة في آخر قراءة").font(.subheadline.weight(.semibold))
-                        if store.readingFresh || DashboardFixture.enabled {
+                        Text(fresh ? "قوة الإشارة الآن" : "قوة الإشارة في آخر قراءة").font(.subheadline.weight(.semibold))
+                        if fresh {
                             MessiStatusPill(text:"مباشر",tint:tint)
                         }
-                        if let rsrp {
-                            MessiStatusPill(text:rsrp >= -80 ? "ممتازة" : rsrp >= -95 ? "جيدة" :
-                                            rsrp >= -110 ? "متوسطة" : "ضعيفة",tint:tint)
+                        if let quality {
+                            MessiStatusPill(text:quality,tint:tint)
                         }
                     }
                     Text(rsrp.map(technicalNumber) ?? "—")
@@ -268,14 +284,23 @@ struct AimingView: View {
                       systemImage:aiming ? "stop.fill" : "play.fill")
                     .font(.headline).frame(maxWidth:.infinity,minHeight:54)
             }.buttonStyle(ApplyBandStyle(tint:MessiDesign.accent))
-                .disabled((cell == nil || (!store.readingFresh && !DashboardFixture.enabled)) && !aiming)
+                .disabled(startDisabled)
                 .accessibilityIdentifier("aim-start-stop")
-            Text(!store.readingFresh && !DashboardFixture.enabled
-                 ? "بانتظار قراءة حديثة قبل بدء التوجيه."
-                 : aiming ? "جارٍ البحث المباشر عن أفضل إشارة؛ حرّك الأنتينا ببطء."
-                        : "سيبدأ البحث المباشر عن أفضل اتجاه من قراءات الراوتر.")
+            Text(hint)
                 .font(.caption).foregroundStyle(.secondary)
         }.glowCard(tint:tint)
+    }
+    private func heroQuality(_ rsrp:Double?) -> String? {
+        guard let rsrp else { return nil }
+        if rsrp >= -80 { return "ممتازة" }
+        if rsrp >= -95 { return "جيدة" }
+        if rsrp >= -110 { return "متوسطة" }
+        return "ضعيفة"
+    }
+    private func heroHint(fresh:Bool) -> String {
+        if !fresh { return "بانتظار قراءة حديثة قبل بدء التوجيه." }
+        if aiming { return "جارٍ البحث المباشر عن أفضل إشارة؛ حرّك الأنتينا ببطء." }
+        return "سيبدأ البحث المباشر عن أفضل اتجاه من قراءات الراوتر."
     }
     private func gaugeFraction(_ value:Double?) -> Double {
         guard let value else { return 0.02 }
@@ -429,8 +454,14 @@ struct CellsView: View {
         guard recentFirst && section > 0 else { return ordered }
         return ordered.sorted { ($0.time ?? .distantPast) > ($1.time ?? .distantPast) }
     }
+    private var listSelection: Binding<Int> {
+        Binding(get:{ min(section,2) },set:{ section = $0 })
+    }
+    private var metricOptions: [SignalMetric] {
+        (section == 1 || section == 3) ? [.rsrp,.rsrq] : SignalMetric.allCases
+    }
     var body: some View {
-        let visibleRows = rows
+        let visibleRows: [CellRow] = rows
         return ScrollView {
             VStack(alignment:.leading,spacing:14) {
                 MessiScreenHeader(title:"الخلايا المجاورة")
@@ -438,7 +469,7 @@ struct CellsView: View {
                 filterChips
                 Text("القائمة").font(.subheadline.weight(.semibold))
                     .accessibilityAddTraits(.isHeader)
-                Picker("القائمة",selection:Binding(get:{ min(section,2) },set:{ section = $0 })) {
+                Picker("القائمة",selection:listSelection) {
                     Text("الحالية").tag(0)
                     Text("المجاورة").tag(1)
                     Text("السجل").tag(2)
@@ -456,7 +487,7 @@ struct CellsView: View {
                 }
                 HStack {
                     Picker("الإشارة",selection:$metric) {
-                        ForEach((section == 1 || section == 3) ? [SignalMetric.rsrp,.rsrq] : SignalMetric.allCases,id:\.self) {
+                        ForEach(metricOptions,id:\.self) {
                             Text($0.rawValue).tag($0)
                         }
                     }.pickerStyle(.menu).frame(minHeight:44).accessibilityLabel("الإشارة")
@@ -620,8 +651,9 @@ struct CellsView: View {
                         .monospacedDigit().environment(\.layoutDirection,.leftToRight)
                 }.font(.caption)
             } else if let time = row.time { Text(time,style:.time).font(.caption).foregroundStyle(.secondary) }
-            let metrics = section == 1 || section == 3 ? [SignalMetric.rsrp,.rsrq] : SignalMetric.allCases
-            LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:8),count:metrics.count),spacing:8) {
+            let metrics: [SignalMetric] = metricOptions
+            let columns: [GridItem] = Array(repeating:GridItem(.flexible(),spacing:8),count:metrics.count)
+            LazyVGrid(columns:columns,spacing:8) {
                 ForEach(metrics,id:\.self) { key in
                     metricTile(key,row.metrics[key],tint)
                 }
@@ -653,23 +685,30 @@ struct CellsView: View {
     }
 
     private func metricTile(_ metric:SignalMetric,_ value:Double?,_ tint:Color) -> some View {
-        VStack(alignment:.leading,spacing:3) {
+        let fraction: Double = metricFraction(metric,value)
+        let verdict: String = tileVerdict(value:value,fraction:fraction)
+        let verdictColor: Color = value == nil ? Color.secondary : tint
+        return VStack(alignment:.leading,spacing:3) {
             Text(metric.rawValue).font(.caption2.bold()).foregroundStyle(.secondary)
             HStack(alignment:.firstTextBaseline,spacing:3) {
                 Text(value.map(technicalNumber) ?? "—").font(.headline.monospacedDigit())
                 Text(metric.unit).font(.caption2).foregroundStyle(.secondary)
             }.environment(\.layoutDirection,.leftToRight)
-            ProgressView(value:metricFraction(metric,value)).tint(tint)
+            ProgressView(value:fraction).tint(tint)
                 .environment(\.layoutDirection,.leftToRight)
-            Text(value == nil ? "غير متاح" :
-                 metricFraction(metric,value) > 0.66 ? "ممتاز" :
-                 metricFraction(metric,value) > 0.4 ? "جيد" :
-                 metricFraction(metric,value) > 0.2 ? "متوسط" : "ضعيف")
-                .font(.caption2.weight(.semibold)).foregroundStyle(value == nil ? .secondary : tint)
+            Text(verdict)
+                .font(.caption2.weight(.semibold)).foregroundStyle(verdictColor)
         }.frame(maxWidth:.infinity,alignment:.leading).padding(10)
             .background(MessiDesign.tile,in:RoundedRectangle(cornerRadius:13))
             .overlay(RoundedRectangle(cornerRadius:13).stroke(tint.opacity(0.55),lineWidth:1.2))
             .accessibilityElement(children:.combine)
+    }
+    private func tileVerdict(value:Double?,fraction:Double) -> String {
+        guard value != nil else { return "غير متاح" }
+        if fraction > 0.66 { return "ممتاز" }
+        if fraction > 0.4 { return "جيد" }
+        if fraction > 0.2 { return "متوسط" }
+        return "ضعيف"
     }
     private func metricFraction(_ metric:SignalMetric,_ value:Double?) -> Double {
         guard let value else { return 0 }

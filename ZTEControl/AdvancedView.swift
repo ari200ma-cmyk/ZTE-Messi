@@ -97,19 +97,32 @@ private struct SignalHistoryCard: View {
             Text("آخر 120 قراءة متاحة. تساعدك المقارنة أثناء تحريك الراوتر. زر «مسح» يمسح تاريخ الإشارة وسجل الخلايا معًا.").font(.caption).foregroundStyle(.secondary)
         }.surface(tint:MessiDesign.accent)
     }
+    private struct HistoryPoint: Identifiable {
+        let time: Date
+        let value: Double
+        var id: Date { time }
+    }
+    private func ltePoints(name:String,key:KeyPath<SignalSample,Double?>) -> [HistoryPoint] {
+        history.compactMap { sample in
+            sample[keyPath:key].map { HistoryPoint(time:sample.time,value:$0) }
+        }
+    }
+    private func nrPoints(name:String,key:KeyPath<SignalSample,Double?>) -> [HistoryPoint] {
+        history.compactMap { sample in
+            sample[keyPath:key].map { HistoryPoint(time:sample.time,value:$0) }
+        }
+    }
     private func graph(_ name:String,lte:KeyPath<SignalSample,Double?>,nr:KeyPath<SignalSample,Double?>) -> some View {
         VStack(alignment:.leading) {
             Text(name).font(.caption.weight(.semibold))
             Chart {
-                ForEach(history) { sample in
-                    if let value = sample[keyPath:lte] {
-                        PointMark(x:.value("الوقت",sample.time),y:.value(name,value))
-                            .foregroundStyle(MessiDesign.accent).symbolSize(12)
-                    }
-                    if let value = sample[keyPath:nr] {
-                        PointMark(x:.value("الوقت",sample.time),y:.value(name,value))
-                            .foregroundStyle(MessiDesign.nr).symbolSize(12)
-                    }
+                ForEach(ltePoints(name:name,key:lte)) { point in
+                    PointMark(x:.value("الوقت",point.time),y:.value(name,point.value))
+                        .foregroundStyle(MessiDesign.accent).symbolSize(12)
+                }
+                ForEach(nrPoints(name:name,key:nr)) { point in
+                    PointMark(x:.value("الوقت",point.time),y:.value(name,point.value))
+                        .foregroundStyle(MessiDesign.nr).symbolSize(12)
                 }
             }.chartXAxis {
                 AxisMarks(values:.automatic(desiredCount:3)) { AxisGridLine(); AxisTick(); AxisValueLabel(format:.dateTime.hour().minute().second()) }
@@ -372,10 +385,10 @@ struct AdvancedView: View {
             DetailRow(label:"eNodeB",value:tower.map{String($0.eNodeB)})
             DetailRow(label:"القطاع",value:tower.map{String($0.sector)})
             DetailRow(label:"PCI 4G",value:RouterProtocol.pci(field["lte_pci"],nr:false))
-            DetailRow(label:"EARFCN",value:snapshot.liveLTE ? snapshot.channel(nr:false).map { String($0) } : nil)
+            DetailRow(label:"EARFCN",value:lteChannelText)
             DetailRow(label:"Cell ID 5G",value:[field["nr5g_cell_id"],field["Z5g_CELL_ID"]].compactMap{$0}.first(where:{!$0.isEmpty}))
             DetailRow(label:"PCI 5G",value:RouterProtocol.pci(field["nr5g_pci"],nr:true))
-            DetailRow(label:"NR-ARFCN",value:snapshot.liveNR ? snapshot.channel(nr:true).map { String($0) } : nil)
+            DetailRow(label:"NR-ARFCN",value:nrChannelText)
             ForEach(snapshot.secondary) { cell in
                 Divider()
                 DetailRow(label:"ثانوي B" + String(cell.band),value:cell.channel + " · PCI " + (cell.pci ?? "—"))
@@ -383,6 +396,14 @@ struct AdvancedView: View {
             }
             Text("هوية eNodeB مشتقة من Cell ID المبلّغ بصيغة Hex؛ معرّفات خلايا 5G قد لا تتوفر في NSA.").font(.caption).foregroundStyle(.secondary)
         }.surface(tint:MessiDesign.lte)
+    }
+    private var lteChannelText: String? {
+        guard snapshot.liveLTE else { return nil }
+        return snapshot.channel(nr:false).map { String($0) }
+    }
+    private var nrChannelText: String? {
+        guard snapshot.liveNR else { return nil }
+        return snapshot.channel(nr:true).map { String($0) }
     }
     private var scanCard: some View {
         VStack(alignment:.leading,spacing:10) {
@@ -480,14 +501,17 @@ struct AdvancedView: View {
                     .frame(minHeight:44)
             }.font(.caption)
             Button("تطبيق DNS") {
-                if let dns = DNSChoice(primary:dns1,secondary:dns2,automatic:false) { stage(.dns(dns)) }
-            }.buttonStyle(.bordered).controlSize(.large).disabled(!store.canApply || !cap.dns || DNSChoice(primary:dns1,secondary:dns2,automatic:false) == nil)
+                if let dns = manualDNS { stage(.dns(dns)) }
+            }.buttonStyle(.bordered).controlSize(.large).disabled(!store.canApply || !cap.dns || manualDNS == nil)
             Button("DNS تلقائي") {
                 if let dns = DNSChoice(primary:"",secondary:"",automatic:true) { stage(.dns(dns)) }
             }.buttonStyle(.bordered).controlSize(.large).disabled(!store.canApply || !cap.dns)
             if !cap.dns { Text("لم يتأكد أمر DNS المباشر في واجهة هذا الفيرموير.").font(.caption).foregroundStyle(.secondary) }
             Text("يُرسل بأمر DNS المباشر المثبت في واجهة الراوتر دون تعديل ملف APN، مع الحفاظ على إعداد IPv6 المبلّغ كما هو.").font(.caption).foregroundStyle(.secondary)
         }
+    }
+    private var manualDNS: DNSChoice? {
+        DNSChoice(primary:dns1,secondary:dns2,automatic:false)
     }
     private var lockControls: some View {
         VStack(alignment:.leading,spacing:8) {

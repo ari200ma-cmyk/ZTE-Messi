@@ -229,7 +229,17 @@ struct MessiGauge: View {
     }
     private var verdict: String {
         guard value != nil else { return "غير متاح" }
-        return fraction > 0.66 ? "ممتاز" : fraction > 0.4 ? "جيد" : fraction > 0.2 ? "متوسط" : "ضعيف"
+        if fraction > 0.66 { return "ممتاز" }
+        if fraction > 0.4 { return "جيد" }
+        if fraction > 0.2 { return "متوسط" }
+        return "ضعيف"
+    }
+    private var verdictColor: Color {
+        value == nil ? Color.secondary : fixedTint
+    }
+    private var spokenValue: String {
+        guard let value else { return "غير متاح" }
+        return technicalNumber(value) + " " + metric.unit + "، " + verdict
     }
     var body: some View {
         // One group of four gauges inside the quality card: no tile
@@ -253,7 +263,7 @@ struct MessiGauge: View {
                 }.environment(\.layoutDirection, .leftToRight)
             }.frame(width: gaugeSize, height: gaugeSize)
             Text(verdict).font(.caption2.weight(.semibold))
-                .foregroundStyle(value == nil ? Color.secondary : fixedTint)
+                .foregroundStyle(verdictColor)
                 .padding(.horizontal, 10).padding(.vertical, 3)
                 .background(MessiDesign.panel, in: Capsule())
                 .overlay(Capsule().stroke(fixedTint.opacity(0.65), lineWidth: 1))
@@ -262,7 +272,7 @@ struct MessiGauge: View {
             .padding(.top, 6).padding(.bottom, 14)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(metric.rawValue)
-            .accessibilityValue(value.map { technicalNumber($0) + " " + metric.unit + "، " + verdict } ?? "غير متاح")
+            .accessibilityValue(spokenValue)
     }
 }
 
@@ -275,6 +285,18 @@ struct MessiBandChip: View {
     var configured = false
     var unverified = false
     let tap: () -> Void
+    private var strokeColor: Color {
+        if chosen { return Color.white.opacity(0.75) }
+        return tint.opacity(active ? 0.9 : 0.55)
+    }
+    private var strokeWidth: CGFloat { active ? 1.6 : 1.2 }
+    private var spokenLabel: String {
+        var label: String = name
+        if configured { label += "، مطبّق" }
+        if active { label += "، نشط" }
+        if unverified { label += "، دعم الفيرموير غير مؤكد" }
+        return label
+    }
     var body: some View {
         Button(action: tap) {
             HStack(spacing: 3) {
@@ -294,8 +316,7 @@ struct MessiBandChip: View {
                 }
             }
             .overlay(RoundedRectangle(cornerRadius: 13)
-                .stroke(chosen ? Color.white.opacity(0.75) : tint.opacity(active ? 0.9 : 0.55),
-                        lineWidth: active ? 1.6 : 1.2))
+                .stroke(strokeColor, lineWidth: strokeWidth))
             // Active marker: a dot in the chip's top corner, as in
             // the mockups, instead of widening the label. The
             // configured mask gets a bottom bar instead, so the
@@ -320,7 +341,7 @@ struct MessiBandChip: View {
             .contentShape(RoundedRectangle(cornerRadius: 13))
         }.buttonStyle(.plain)
             .environment(\.layoutDirection, .leftToRight)
-            .accessibilityLabel(name + (configured ? "، مطبّق" : "") + (active ? "، نشط" : "") + (unverified ? "، دعم الفيرموير غير مؤكد" : ""))
+            .accessibilityLabel(spokenLabel)
             .accessibilityAddTraits(chosen ? .isSelected : [])
     }
 }
@@ -403,6 +424,11 @@ struct BandConfirmSheet: View {
         .presentationDragIndicator(.visible)
         .clearPresentationBackground()
     }
+    private func chipLabel(_ band:Int,nr:Bool) -> String {
+        let prefix: String = nr ? "n" : "B"
+        let mark: String = nr && RouterProtocol.unverifiedNRBands.contains(band) ? " ؟" : ""
+        return prefix + String(band) + mark
+    }
     private func bandRow(nr: Bool) -> some View {
         let choice = nr ? draft.nr : draft.lte
         let tint = nr ? MessiDesign.nr : MessiDesign.lte
@@ -425,8 +451,7 @@ struct BandConfirmSheet: View {
             } else {
                 LazyVGrid(columns: columns, alignment: .leading, spacing: 8) {
                     ForEach(choice.values.sorted(), id: \.self) { band in
-                        Text((nr ? "n" : "B") + String(band)
-                             + (nr && RouterProtocol.unverifiedNRBands.contains(band) ? " ؟" : ""))
+                        Text(chipLabel(band,nr:nr))
                             .font(.headline.monospacedDigit()).foregroundStyle(.black)
                             .frame(width: 78, height: 44)
                             .background(LinearGradient(colors: [tint, tint.opacity(0.72)],

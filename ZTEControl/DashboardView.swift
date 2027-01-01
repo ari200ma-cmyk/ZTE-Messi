@@ -128,10 +128,9 @@ struct DashboardView: View {
         else if connected { state = "بانتظار استعادة القراءة" }
         else if !wifiAvailable { state = "بانتظار شبكة لاسلكية" }
         else { state = "غير متصل بالراوتر" }
-        let generation = fresh ? (snapshot.liveNR ? "5G" : snapshot.liveLTE ? "4G" : "—") : "—"
-        let provider = fresh ? [fields["network_provider_fullname"],fields["network_provider"]]
-            .compactMap { $0?.trimmingCharacters(in:.whitespacesAndNewlines) }
-            .first { !$0.isEmpty } : nil
+        let generation: String = statusGeneration(fresh:fresh)
+        let provider: String? = fresh ? statusProvider : nil
+        let stateColor: Color = fresh ? MessiDesign.accent : Color.white
         return VStack(alignment:.leading,spacing:12) {
             HStack(alignment:.top,spacing:10) {
                 VStack(alignment:.leading,spacing:6) {
@@ -142,7 +141,7 @@ struct DashboardView: View {
                         .accessibilityIdentifier("home-provider")
                     Label(state,systemImage:fresh ? "checkmark.circle.fill" : "info.circle")
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(fresh ? MessiDesign.accent : .white)
+                        .foregroundStyle(stateColor)
                         .accessibilityIdentifier("home-status")
                     if mock {
                         Text("معاينة محلية · بيانات تجريبية").font(.caption).foregroundStyle(.secondary)
@@ -239,6 +238,19 @@ struct DashboardView: View {
         }.glowCard(tint:fresh ? MessiDesign.accent : MessiDesign.warning)
     }
 
+    private func statusGeneration(fresh:Bool) -> String {
+        guard fresh else { return "—" }
+        if snapshot.liveNR { return "5G" }
+        if snapshot.liveLTE { return "4G" }
+        return "—"
+    }
+    private var statusProvider: String? {
+        let candidates: [String?] = [fields["network_provider_fullname"],fields["network_provider"]]
+        let cleaned: [String] = candidates.compactMap {
+            $0?.trimmingCharacters(in:.whitespacesAndNewlines)
+        }
+        return cleaned.first { !$0.isEmpty }
+    }
     private var sessionText: String? { RouterFieldText.duration(meter.sessionSeconds) }
     private var temperatureText: String? {
         // Only a plausible numeric reading is shown; a raw field
@@ -271,8 +283,13 @@ struct DashboardView: View {
     // MARK: Network mode
 
     private var modeCard: some View {
-        let confirmed = store.readingFresh ? NetworkMode.confirmed(fields) : nil
+        let confirmed: NetworkMode? = store.readingFresh ? NetworkMode.confirmed(fields) : nil
         let modes = store.capabilities.modes
+        let autoModes: [NetworkMode] = [.auto,.autoAlt,.networkAuto]
+        let autoMode: NetworkMode? = autoModes.first { modes.contains($0) }
+        let autoSelected: Bool = confirmed.map { autoModes.contains($0) } ?? false
+        let nsaMode: NetworkMode? = modes.contains(.nsa) ? .nsa : nil
+        let lteMode: NetworkMode? = modes.first { $0 == .lte }
         return VStack(alignment:.leading,spacing:12) {
             HStack {
                 MessiSectionHeader(title:"وضع الشبكة",icon:"globe",tint:MessiDesign.nr)
@@ -281,15 +298,13 @@ struct DashboardView: View {
             // One segmented bar holding all three modes, as in the
             // mockup, instead of three separate buttons.
             HStack(spacing:0) {
-                modeButton("تلقائي",[.auto,.autoAlt,.networkAuto].first { modes.contains($0) },
-                           selected:confirmed.map { [.auto,.autoAlt,.networkAuto].contains($0) } ?? false)
+                modeButton("تلقائي",autoMode,selected:autoSelected)
                 Divider().frame(height:26).overlay(MessiDesign.cardBorder)
                 // The NSA button sends NSA only; SA is a different
                 // mode and must never hide behind this label.
-                modeButton("5G NSA",modes.contains(.nsa) ? .nsa : nil,
-                           selected:confirmed == .nsa)
+                modeButton("5G NSA",nsaMode,selected:confirmed == .nsa)
                 Divider().frame(height:26).overlay(MessiDesign.cardBorder)
-                modeButton("4G فقط",modes.first { $0 == .lte },selected:confirmed == .lte)
+                modeButton("4G فقط",lteMode,selected:confirmed == .lte)
             }.padding(4)
                 .background(MessiDesign.tile,in:RoundedRectangle(cornerRadius:15))
                 .overlay(RoundedRectangle(cornerRadius:15)
@@ -371,24 +386,21 @@ struct DashboardView: View {
                     .font(.caption.weight(.semibold)).foregroundStyle(MessiDesign.warning)
                     .accessibilityIdentifier("home-n40-warning")
             }
-            ForEach([false,true],id:\.self) { nr in
-                let outside = unsupportedConfigured(nr:nr)
-                if store.readingFresh && !outside.isEmpty {
-                    Label("القناع المضبوط " + (nr ? "5G" : "4G") + " فيه " +
-                          outside.map { (nr ? "n" : "B") + String($0) }.joined(separator:" + ") +
-                          " خارج قائمة التطبيق؛ لا يظهر في الشبكة ولا يُحرّر هنا.",
-                          systemImage:"exclamationmark.triangle")
-                        .font(.caption).foregroundStyle(MessiDesign.warning)
-                }
+            if let warning = maskWarning(nr:false) {
+                Label(warning,systemImage:"exclamationmark.triangle")
+                    .font(.caption).foregroundStyle(MessiDesign.warning)
+            }
+            if let warning = maskWarning(nr:true) {
+                Label(warning,systemImage:"exclamationmark.triangle")
+                    .font(.caption).foregroundStyle(MessiDesign.warning)
             }
             Text("الشريط أسفل الشريحة يعني القناع المضبوط، والنقطة تعني حاملًا نشطًا، والتعبئة تعني اختيارك.")
                 .font(.caption2).foregroundStyle(.secondary)
             if !resultText.isEmpty {
                 Text(resultText).font(.footnote).foregroundStyle(MessiDesign.accent)
             }
-            if !store.ready && (draft.lte.valid || draft.nr.valid) {
-                Text(store.readOnlyReason ?? (store.connected == nil ? "اتصل بالراوتر أولًا" : "بانتظار قراءة حديثة من الراوتر"))
-                    .font(.caption).foregroundStyle(.orange)
+            if let readiness = bandReadiness {
+                Text(readiness).font(.caption).foregroundStyle(Color.orange)
             }
             Button { stageApply() } label: {
                 Label("تطبيق",systemImage:store.ready ? "checkmark" : "lock.fill")
@@ -404,6 +416,21 @@ struct DashboardView: View {
         }.surface(tint:MessiDesign.accent)
     }
 
+    private func maskWarning(nr:Bool) -> String? {
+        guard store.readingFresh else { return nil }
+        let outside: [Int] = unsupportedConfigured(nr:nr)
+        guard !outside.isEmpty else { return nil }
+        let prefix: String = nr ? "n" : "B"
+        let list: String = outside.map { prefix + String($0) }.joined(separator:" + ")
+        let generation: String = nr ? "5G" : "4G"
+        return "القناع المضبوط " + generation + " فيه " + list +
+            " خارج قائمة التطبيق؛ لا يظهر في الشبكة ولا يُحرّر هنا."
+    }
+    private var bandReadiness: String? {
+        guard !store.ready && (draft.lte.valid || draft.nr.valid) else { return nil }
+        if let reason = store.readOnlyReason { return reason }
+        return store.connected == nil ? "اتصل بالراوتر أولًا" : "بانتظار قراءة حديثة من الراوتر"
+    }
     private var resultText: String {
         [notice,store.combinedResult.isEmpty ? store.bandResult : store.combinedResult]
             .filter { !$0.isEmpty }.joined(separator:"\n")

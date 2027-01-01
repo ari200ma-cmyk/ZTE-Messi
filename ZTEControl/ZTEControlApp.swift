@@ -268,8 +268,8 @@ struct ContentView: View {
             HStack(spacing:10) {
                 Image(systemName:"person.circle").font(.title2).foregroundStyle(.secondary)
                 VStack(alignment:.leading,spacing:2) {
-                    Text(connected ? (store.readOnlyReason == nil ? (store.readingFresh ? "جلسة إدارة مؤكدة" : "بانتظار استعادة القراءة") : "جلسة غير مؤكدة") : "لا جلسة").font(.headline)
-                    Text(connected ? (store.readOnlyReason ?? (store.readingFresh ? "قراءة حديثة من الراوتر" : "آخر قراءة ليست حديثة")) : "اتصل بالراوتر لبدء جلسة الإدارة")
+                    Text(sessionTitle).font(.headline)
+                    Text(sessionSubtitle)
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
@@ -278,9 +278,24 @@ struct ContentView: View {
                 settingStat("مدة الاتصال",sessionDuration)
                 settingStat("آخر قراءة",store.lastUpdate.map { $0.formatted(date:.omitted,time:.standard) })
                 settingStat("عنوان IP",store.connected?.address)
-                settingStat("الحالة",connected ? (store.readOnlyReason ?? (store.readingFresh ? "قراءة حديثة" : "قراءة سابقة")) : "غير متصل")
+                settingStat("الحالة",sessionState)
             }
         }.surface(tint:MessiDesign.accent)
+    }
+    private var sessionTitle: String {
+        guard store.connected != nil else { return "لا جلسة" }
+        guard store.readOnlyReason == nil else { return "جلسة غير مؤكدة" }
+        return store.readingFresh ? "جلسة إدارة مؤكدة" : "بانتظار استعادة القراءة"
+    }
+    private var sessionSubtitle: String {
+        guard store.connected != nil else { return "اتصل بالراوتر لبدء جلسة الإدارة" }
+        if let reason = store.readOnlyReason { return reason }
+        return store.readingFresh ? "قراءة حديثة من الراوتر" : "آخر قراءة ليست حديثة"
+    }
+    private var sessionState: String {
+        guard store.connected != nil else { return "غير متصل" }
+        if let reason = store.readOnlyReason { return reason }
+        return store.readingFresh ? "قراءة حديثة" : "قراءة سابقة"
     }
     private var sessionDuration: String? { RouterFieldText.duration(store.traffic.sessionSeconds) }
     private func settingStat(_ title:String,_ value:String?) -> some View {
@@ -471,8 +486,8 @@ struct ServicesView: View {
     private var statusBanner: some View {
         HStack(spacing:10) {
             VStack(alignment:.leading,spacing:3) {
-                Text(store.connected == nil ? "الراوتر غير متصل" : (!store.readingFresh ? "الراوتر متصل وبانتظار قراءة حديثة" : (store.readOnlyReason == nil ? "الراوتر متصل وجاهز" : "الراوتر متصل والجلسة غير مؤكدة"))).font(.headline)
-                Text((store.connected == nil ? "اتصل بالراوتر لتفعيل الخدمات" : (store.readOnlyReason ?? "الخدمات المؤكدة في فيرمويرك متاحة")) + " · 12 خدمة مدرجة")
+                Text(bannerTitle).font(.headline)
+                Text(bannerSubtitle)
                     .font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
@@ -480,6 +495,17 @@ struct ServicesView: View {
         }.glowCard(tint:store.connected == nil ? MessiDesign.warning : MessiDesign.accent)
     }
 
+    private var bannerTitle: String {
+        guard store.connected != nil else { return "الراوتر غير متصل" }
+        guard store.readingFresh else { return "الراوتر متصل وبانتظار قراءة حديثة" }
+        return store.readOnlyReason == nil ? "الراوتر متصل وجاهز" : "الراوتر متصل والجلسة غير مؤكدة"
+    }
+    private var bannerSubtitle: String {
+        let base: String
+        if store.connected == nil { base = "اتصل بالراوتر لتفعيل الخدمات" }
+        else { base = store.readOnlyReason ?? "الخدمات المؤكدة في فيرمويرك متاحة" }
+        return base + " · 12 خدمة مدرجة"
+    }
     private var pingBadge: String? {
         guard let record = store.gameRecords.first else { return nil }
         let time: String = record.date.formatted(date:.abbreviated,time:.shortened)
@@ -508,7 +534,10 @@ struct ServicesView: View {
     private func serviceRow<Destination:View>(_ title:String,_ subtitle:String,_ icon:String,
                                               _ tint:Color,badge:String?,blocked:String?,
                                               @ViewBuilder destination:() -> Destination) -> some View {
-        NavigationLink { destination() } label: {
+        let badgePart: String = badge.map { "، " + $0 } ?? ""
+        let blockedPart: String = blocked.map { "، " + $0 } ?? ""
+        let spokenLabel: String = title + "، " + subtitle + badgePart + blockedPart
+        return NavigationLink { destination() } label: {
             HStack(spacing:12) {
                 Image(systemName:icon).font(.title3.weight(.semibold)).foregroundStyle(tint)
                     .frame(width:54,height:54)
@@ -535,7 +564,7 @@ struct ServicesView: View {
                             in:RoundedRectangle(cornerRadius:20))
                 .overlay(RoundedRectangle(cornerRadius:20).stroke(tint.opacity(0.65),lineWidth:1.2))
         }.buttonStyle(.plain)
-            .accessibilityLabel(title + "، " + subtitle + (badge.map { "، " + $0 } ?? "") + (blocked.map { "، " + $0 } ?? ""))
+            .accessibilityLabel(spokenLabel)
     }
 
     private var restartCard: some View {
@@ -617,7 +646,8 @@ struct SignalCard: View {
         let value = cell.metrics[metric]
         let range = targetRange(metric)
         let level = value.map { min(1,max(0,($0-range.lowerBound)/(range.upperBound-range.lowerBound))) } ?? 0
-        let tint: Color = value == nil ? .gray : level > 0.65 ? MessiDesign.accent : level > 0.35 ? .yellow : .orange
+        let tint: Color = metricTint(value:value,level:level)
+        let quality: String = metricQuality(value:value,level:level)
         return VStack(alignment:.leading,spacing:5) {
             Text(label(metric)).font(.caption.weight(.medium)).foregroundStyle(.secondary)
             HStack(alignment:.firstTextBaseline,spacing:3) {
@@ -629,11 +659,23 @@ struct SignalCard: View {
                 Text(metric.unit).font(.caption2).foregroundStyle(.secondary)
             }.environment(\.layoutDirection,.leftToRight)
             if value != nil { ProgressView(value:level).tint(tint).environment(\.layoutDirection,.leftToRight) }
-            Text(value == nil ? metric.rawValue :
-                 metric.rawValue + " · " + (level > 0.65 ? "ممتاز" : level > 0.4 ? "جيد" : level > 0.2 ? "متوسط" : "ضعيف"))
-                .font(.caption2).foregroundStyle(.secondary)
+            Text(value == nil ? metric.rawValue : metric.rawValue + " · " + quality)
+                .font(.caption2).foregroundStyle(Color.secondary)
                 .fixedSize(horizontal:false,vertical:true)
         }.padding(10).frame(maxWidth:.infinity,alignment:.leading).background(MessiDesign.canvas.opacity(0.65),in:RoundedRectangle(cornerRadius:13))
+    }
+    private func metricTint(value:Double?,level:Double) -> Color {
+        guard value != nil else { return Color.gray }
+        if level > 0.65 { return MessiDesign.accent }
+        if level > 0.35 { return Color.yellow }
+        return Color.orange
+    }
+    private func metricQuality(value:Double?,level:Double) -> String {
+        guard value != nil else { return "" }
+        if level > 0.65 { return "ممتاز" }
+        if level > 0.4 { return "جيد" }
+        if level > 0.2 { return "متوسط" }
+        return "ضعيف"
     }
     var body: some View {
         VStack(alignment:.leading,spacing:14) {
@@ -758,12 +800,7 @@ struct BandView: View {
         .sheet(isPresented:$addRouter) { ProfileEditor(store:store,profile:nil) }
         .sheet(item:$request) { item in
             BandConfirmSheet(draft:item.draft,both:item.both,
-                             note:bandTransition(item) + "\n" +
-                                 (item.both ? "يُطبّق 4G ثم 5G بأمرين منفصلين. الدمج يعتمد على البرج."
-                                            : "سيتغير اختيار " + item.draft.generation + " فقط.") +
-                                 " قد ينقطع الإنترنت مؤقتًا." +
-                                 ((item.both || item.draft.isNR) && item.draft.nr.values.contains(40)
-                                  ? " تنبيه: دعم الفيرموير لقفل n40 غير مؤكد." : ""),
+                             note:confirmNote(item),
                              confirm:{ Task { await store.apply(item) } },
                              cancel:{})
         }
@@ -945,12 +982,22 @@ struct BandView: View {
         }.surface()
     }
 
+    private struct LegendItem: Identifiable {
+        let icon: String
+        let title: String
+        var id: String { icon + title }
+    }
     private var bandLegend: some View {
-        let legend = [("checkmark.circle.fill","اختيارك"),("slider.horizontal.3","مطبّق"),
-                      (MessiDesign.Symbol.antenna,"نشط"),("circle.dotted","خامل")]
-        return LazyVGrid(columns:[GridItem(.adaptive(minimum:typeSize.isAccessibilitySize ? 110 : 77))],alignment:.leading) {
-            ForEach(legend.indices,id:\.self) { index in
-                Label(legend[index].1,systemImage:legend[index].0).font(.caption).foregroundStyle(.secondary)
+        let legend: [LegendItem] = [
+            LegendItem(icon:"checkmark.circle.fill",title:"اختيارك"),
+            LegendItem(icon:"slider.horizontal.3",title:"مطبّق"),
+            LegendItem(icon:MessiDesign.Symbol.antenna,title:"نشط"),
+            LegendItem(icon:"circle.dotted",title:"خامل")
+        ]
+        let minimum: CGFloat = typeSize.isAccessibilitySize ? 110 : 77
+        return LazyVGrid(columns:[GridItem(.adaptive(minimum:minimum))],alignment:.leading) {
+            ForEach(legend) { item in
+                Label(item.title,systemImage:item.icon).font(.caption).foregroundStyle(Color.secondary)
             }
         }.accessibilityElement(children:.contain)
     }
@@ -964,8 +1011,7 @@ struct BandView: View {
             ForEach(bands,id:\.self) { band in
                 let key = (draft.isNR ? "n" : "B") + String(band)
                 let activity = BandAudit.activity(snapshot,nr:draft.isNR,band:band)
-                let carrierRole: String? = activity == .active && key != activeMain ? "ثانوي" :
-                    (activity == .active ? "أساسي" : nil)
+                let carrierRole: String? = carrierRole(activity:activity,key:key,activeMain:activeMain)
                 BandTile(keyName:key,frequency:frequency(band),color:tint,
                          chosen:draft.current.values.contains(band),activity:activity,
                          applied:configured?.contains(band) == true,carrierRole:carrierRole,
@@ -975,10 +1021,22 @@ struct BandView: View {
             }
         }
     }
+    private func carrierRole(activity:CarrierActivity,key:String,activeMain:String?) -> String? {
+        guard activity == .active else { return nil }
+        return key != activeMain ? "ثانوي" : "أساسي"
+    }
     private func frequency(_ band:Int) -> String? {
         if draft.isNR { return RouterProtocol.nrFrequencyLabels[band] }
         let mhz = [1:2100,2:1900,3:1800,4:1700,5:850,7:2600,8:900,12:700,17:700,20:800,25:1900,26:850,28:700,30:2300,32:1500,34:2000,38:2600,39:1900,40:2300,41:2500,42:3500,46:5200,48:3500]
         return mhz[band].map { String($0) + " MHz" }
+    }
+    private func confirmNote(_ item:BandRequest) -> String {
+        let scope: String = item.both
+            ? "يُطبّق 4G ثم 5G بأمرين منفصلين. الدمج يعتمد على البرج."
+            : "سيتغير اختيار " + item.draft.generation + " فقط."
+        let n40: Bool = (item.both || item.draft.isNR) && item.draft.nr.values.contains(40)
+        let warning: String = n40 ? " تنبيه: دعم الفيرموير لقفل n40 غير مؤكد." : ""
+        return bandTransition(item) + "\n" + scope + " قد ينقطع الإنترنت مؤقتًا." + warning
     }
     private func bandTransition(_ item:BandRequest) -> String {
         let generations = item.both ? [false,true] : [item.draft.isNR]
@@ -997,6 +1055,17 @@ struct BandView: View {
         guard let id = store.connected?.id else { return }
         notice = ""
         request = BandRequest(router:id,draft:draft,both:both,epoch:store.epoch)
+    }
+    private func outsideWarning(nr:Bool) -> String? {
+        let configured: Set<Int> = BandAudit.configured(snapshot,nr:nr) ?? []
+        let known: Set<Int> = nr ? RouterProtocol.nrBands : RouterProtocol.lteBands
+        let outside: [Int] = configured.subtracting(known).sorted()
+        guard !outside.isEmpty else { return nil }
+        let prefix: String = nr ? "n" : "B"
+        let list: String = outside.map { prefix + String($0) }.joined(separator:" + ")
+        let generation: String = nr ? "5G" : "4G"
+        return "القناع المضبوط " + generation + " فيه " + list +
+            " خارج قائمة التطبيق؛ التطبيق المشترك يستبدل قناعه كله."
     }
     private var jointOptions: some View {
         VStack(alignment:.leading,spacing:12) {
@@ -1025,15 +1094,11 @@ struct BandView: View {
             if snapshot.modeBlocksDual {
                 Text("وضع الشبكة الحالي يمنع الدمج.").foregroundStyle(.orange)
             }
-            ForEach([false,true],id:\.self) { nr in
-                let outside = (BandAudit.configured(snapshot,nr:nr) ?? [])
-                    .subtracting(nr ? RouterProtocol.nrBands : RouterProtocol.lteBands).sorted()
-                if !outside.isEmpty {
-                    Text("القناع المضبوط " + (nr ? "5G" : "4G") + " فيه " +
-                         outside.map { (nr ? "n" : "B") + String($0) }.joined(separator:" + ") +
-                         " خارج قائمة التطبيق؛ التطبيق المشترك يستبدل قناعه كله.")
-                        .font(.caption).foregroundStyle(MessiDesign.warning)
-                }
+            if let warning = outsideWarning(nr:false) {
+                Text(warning).font(.caption).foregroundStyle(MessiDesign.warning)
+            }
+            if let warning = outsideWarning(nr:true) {
+                Text(warning).font(.caption).foregroundStyle(MessiDesign.warning)
             }
             Button { stage(true) } label: {
                 Label("تطبيق الجيلين معًا",systemImage:"link").frame(maxWidth:.infinity,minHeight:44)
@@ -1053,43 +1118,61 @@ struct BandView: View {
         case .unknown: return "مسوّدة · القناع غير معروف"
         }
     }
+    private var readinessMessage: String? {
+        guard draft.current.valid && !store.ready else { return nil }
+        if let reason = store.readOnlyReason { return reason }
+        if !store.targetVerified { return "للقراءة فقط • تعذّر تأكيد الطراز" }
+        if store.connected == nil { return "اتصل بالراوتر أولًا" }
+        return "بانتظار قراءة حديثة من الراوتر"
+    }
+    private var applyTitle: String {
+        draft.current.automatic ? "استعادة التلقائي لـ " + draft.generation
+            : "تطبيق ترددات " + draft.generation
+    }
+    private var applyIcon: String {
+        store.ready && draft.current.valid ? "checkmark" : "lock.fill"
+    }
+    private var actionResultRow: some View {
+        HStack {
+            Text(result).font(.footnote).frame(maxWidth:.infinity,alignment:.leading)
+            if !store.busy {
+                Button { clearResult() } label: { Image(systemName:"xmark.circle.fill").frame(width:44,height:44) }
+                    .accessibilityLabel("إغلاق")
+            }
+        }
+    }
+    private var draftSummary: some View {
+        Group {
+            Text(draftStatus).font(.caption).foregroundStyle(Color.secondary)
+                .fixedSize(horizontal:false,vertical:true).accessibilityIdentifier("draft-comparison")
+            ScrollView(.horizontal,showsIndicators:false) {
+                Text(draft.current.title(draft.isNR)).font(.subheadline.weight(.semibold)).foregroundStyle(tint)
+                    .accessibilityIdentifier("draft-bands")
+            }.environment(\.layoutDirection,.leftToRight)
+        }
+    }
     private var actionBar: some View {
         VStack(spacing:10) {
-            if !result.isEmpty {
-                HStack {
-                    Text(result).font(.footnote).frame(maxWidth:.infinity,alignment:.leading)
-                    if !store.busy {
-                        Button { clearResult() } label: { Image(systemName:"xmark.circle.fill").frame(width:44,height:44) }
-                            .accessibilityLabel("إغلاق")
-                    }
-                }
-            }
+            if !result.isEmpty { actionResultRow }
             if draft.current.valid {
-                let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment:.leading,spacing:5)) : AnyLayout(HStackLayout(spacing:12))
-                layout {
-                    Text(draftStatus).font(.caption).foregroundStyle(.secondary)
-                        .fixedSize(horizontal:false,vertical:true).accessibilityIdentifier("draft-comparison")
-                    ScrollView(.horizontal,showsIndicators:false) {
-                        Text(draft.current.title(draft.isNR)).font(.subheadline.weight(.semibold)).foregroundStyle(tint)
-                            .accessibilityIdentifier("draft-bands")
-                    }.environment(\.layoutDirection,.leftToRight)
+                if typeSize.isAccessibilitySize {
+                    VStack(alignment:.leading,spacing:5) { draftSummary }
+                } else {
+                    HStack(spacing:12) { draftSummary }
                 }
             } else {
-                Text("اختر ترددًا أو أكثر، أو اضغط تلقائي").font(.footnote).foregroundStyle(.secondary)
+                Text("اختر ترددًا أو أكثر، أو اضغط تلقائي").font(.footnote).foregroundStyle(Color.secondary)
             }
             if draft.nr.values.contains(40) {
                 Label("اخترت n40 ودعم الفيرموير لقفلها غير مؤكد.",systemImage:"exclamationmark.triangle")
                     .font(.footnote.weight(.semibold)).foregroundStyle(MessiDesign.warning)
                     .accessibilityIdentifier("band-n40-warning")
             }
-            if draft.current.valid && !store.ready {
-                Text(store.readOnlyReason ?? (!store.targetVerified ? "للقراءة فقط • تعذّر تأكيد الطراز" :
-                     store.connected == nil ? "اتصل بالراوتر أولًا" : "بانتظار قراءة حديثة من الراوتر"))
-                    .font(.footnote).foregroundStyle(.orange)
+            if let readinessMessage {
+                Text(readinessMessage).font(.footnote).foregroundStyle(Color.orange)
             }
             Button { stage(false) } label: {
-                Label(draft.current.automatic ? "استعادة التلقائي لـ " + draft.generation : "تطبيق ترددات " + draft.generation,
-                      systemImage:store.ready && draft.current.valid ? "checkmark" : "lock.fill")
+                Label(applyTitle,systemImage:applyIcon)
                     .fixedSize(horizontal:false,vertical:true)
                     .font(.headline)
                     .frame(maxWidth:.infinity,minHeight:44)
