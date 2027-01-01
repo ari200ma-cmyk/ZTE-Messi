@@ -50,6 +50,11 @@ final class GamingStore: ObservableObject {
     @Published private(set) var discoveryResults: [DiscoveryResult] = []
     @Published private(set) var discoveryProgress = ""
     @Published private(set) var discoveryCompleted = false
+    /// True when the last scan stopped at its time budget or lost
+    /// its context: results are partial and carry no best badge.
+    @Published private(set) var discoveryPartial = false
+    @Published private(set) var discoveryDoneCount = 0
+    @Published private(set) var discoveryTotalCount = 0
     @Published private(set) var discoveryLiveSamples: [Double?] = []
     @Published private(set) var discoveryLiveTitle = ""
     /// System-resolver DNS resolution time of the current target;
@@ -66,6 +71,9 @@ final class GamingStore: ObservableObject {
     private var capturedContext: GameContext?
     private var speedSession: URLSession?
     private var boundRouterID: UUID?
+    private var capturedEpoch: Int?
+    private var capturedRouterID: UUID?
+    private var contextWatch: Task<Void, Never>?
 
     var busy: Bool { activity != .idle }
     var summary: ProbeSummary { ProbeSummary(samples: samples) }
@@ -79,27 +87,77 @@ final class GamingStore: ObservableObject {
     }
 
     func bind(_ router: RouterStore) {
-        if self.router === router {
-            // Router profile switched under a running measurement:
-            // its context no longer matches, so stop rather than
-            // save into the wrong profile's history.
-            if busy, let boundRouterID, boundRouterID != router.connected?.id {
-                stop(reason: "تغيّر الراوتر أثناء القياس. لم تُحفظ النتيجة.")
-            }
-            loadSpeedRecords(router)
-            return
+        let newID = router.connected?.id
+        if let boundRouterID, boundRouterID != newID {
+            // Router identity changed: a running measurement stops,
+            // and transient results from the old router (relays,
+            // discovery, samples, diagnosis) must not present as
+            // the new router's.
+            if busy { stop(reason: "تغيّر الراوتر أثناء القياس. لم تُحفظ النتيجة.") }
+            clearTransient()
         }
-        if busy { stop(reason: "تغيّر الراوتر أثناء القياس. لم تُحفظ النتيجة.") }
-        self.router = router
-        router.gamingStop = { [weak self] in self?.stop(reason: "توقف القياس.") }
-        router.gamingContextCheck = { [weak self] in self?.checkContext() }
+        if self.router !== router {
+            if busy { stop(reason: "تغيّر الراوتر أثناء القياس. لم تُحفظ النتيجة.") }
+            self.router = router
+            router.gamingStop = { [weak self] in self?.stop(reason: "توقف القياس.") }
+            router.gamingContextCheck = { [weak self] in self?.checkContext() }
+        }
         loadSpeedRecords(router)
     }
 
+    private func clearTransient() {
+        relays = [:]
+        relayMessage = ""
+        samples = []
+        currentTarget = nil
+        resultTarget = nil
+        discoveryResults = []
+        discoveryCompleted = false
+        discoveryPartial = false
+        discoveryProgress = ""
+        discoveryLiveSamples = []
+        discoveryLiveTitle = ""
+        diagnosisLines = []
+        radioLines = []
+        dnsResolutionMS = nil
+        dnsNote = ""
+        message = ""
+    }
+
+    /// Context guard, checked on every telemetry publish AND on a
+    /// two-second watch while measuring, so a stalled telemetry
+    /// pulse (polling failure, disconnect) cannot let a long
+    /// measurement run to completion against a dead context.
     private func checkContext() {
         guard busy, activity == .ping || activity == .speedtest || activity == .discovery,
-              let router, capturedContext != router.currentGameContext else { return }
-        stop(reason: "تغيّر الوضع أو الحامل أثناء القياس. لم تُحفظ النتيجة.")
+              let router else { return }
+        if capturedRouterID != router.connected?.id
+            || capturedEpoch != router.epoch
+            || !router.ready
+            || capturedContext != router.currentGameContext {
+            stop(reason: "تغيّر الوضع أو الحامل أو انقطعت قراءة الراوتر أثناء القياس. لم تُحفظ النتيجة.")
+        }
+    }
+
+    private func captureContext(_ router: RouterStore) {
+        capturedContext = router.currentGameContext
+        capturedEpoch = router.epoch
+        capturedRouterID = router.connected?.id
+        contextWatch?.cancel()
+        contextWatch = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(2))
+                guard let self, self.busy else { return }
+                self.checkContext()
+            }
+        }
+    }
+
+    private func endContextWatch() {
+        contextWatch?.cancel()
+        contextWatch = nil
+        capturedEpoch = nil
+        capturedRouterID = nil
     }
 
     func stop(reason: String = "أُوقف القياس.") {
@@ -107,6 +165,7 @@ final class GamingStore: ObservableObject {
         let origin: Origin = activity == .speedtest ? .speed
             : activity == .discovery ? .discovery : resultOrigin
         let wasFetchingRelays = activity == .fetchingRelays
+        let wasDiscovery = activity == .discovery
         generation += 1
         token?.cancel()
         token = nil
@@ -118,6 +177,10 @@ final class GamingStore: ObservableObject {
         speedPhase = ""
         speedProgress = 0
         router?.gamingBusy = false
+        endContextWatch()
+        if wasDiscovery {
+            discoveryPartial = true
+        }
         discoveryCompleted = false
         if wasFetchingRelays {
             relayMessage = "أُوقف جلب عناوين الوسيط."
@@ -130,9 +193,11 @@ final class GamingStore: ObservableObject {
 
     func fetchRelays(for game: GamingGame) {
         guard let appID = game.steamAppID, let url = ValveSDRConfig.url(appID: appID),
-              activity == .idle, router?.probing != true else {
+              let router, router.ready, !router.probing, activity == .idle else {
             if activity == .idle {
-                relayMessage = "انتظر انتهاء القياس الجاري قبل جلب عناوين الوسيط."
+                relayMessage = router?.ready == true
+                    ? "انتظر انتهاء القياس الجاري قبل جلب عناوين الوسيط."
+                    : "يلزم اتصال مؤكد بالراوتر وقراءة حديثة قبل جلب عناوين الوسيط."
                 relayMessageKind = .warning
             }
             return
@@ -175,7 +240,8 @@ final class GamingStore: ObservableObject {
         let session = URLSession(configuration: config)
         defer { session.finishTasksAndInvalidate() }
         let (data, response) = try await session.data(from: url)
-        guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
+        guard let http = response as? HTTPURLResponse, http.statusCode == 200,
+              data.count <= 2_000_000 else {
             throw URLError(.badServerResponse)
         }
         return data
@@ -197,7 +263,7 @@ final class GamingStore: ObservableObject {
         setMessage("القياس الحي على iPhone فقط.", .warning, origin)
         return
         #else
-        capturedContext = router.currentGameContext
+        captureContext(router)
         samples = []
         currentTarget = target
         currentMethod = method
@@ -224,11 +290,16 @@ final class GamingStore: ObservableObject {
                 self.finishPing(gen, message: "لم تتوفر واجهة Wi-Fi لإرسال ICMP.")
                 return
             }
-            await self.measureDNS(target: target, gen: gen)
+            let resolvedIP = await self.measureDNS(target: target, gen: gen, token: token)
             guard self.generation == gen, !token.isCancelled else { return }
+            guard let resolvedIP else {
+                self.finishPing(gen, message: "تعذّر حل اسم المضيف إلى عنوان IPv4 عام. لم تُحفظ النتيجة.")
+                return
+            }
             let outcome = await self.measure(target: target, method: method,
                                              count: GamingCatalog.sampleCount,
-                                             interface: interface, token: token, gen: gen)
+                                             interface: interface, token: token, gen: gen,
+                                             resolvedIP: resolvedIP)
             guard self.generation == gen else { return }
             switch outcome {
             case .cancelled: return
@@ -249,10 +320,12 @@ final class GamingStore: ObservableObject {
             self.radioLines = GamingDiagnosis.snapshotLines(cells: MeasuredCell.current(router.fields))
             self.diagnosisLines = GamingDiagnosis.lines(
                 summary: self.summary, cells: MeasuredCell.current(router.fields))
-            router.saveGame(GameRecord(target: target, kind: method,
+            let saved = router.saveGame(GameRecord(target: target, kind: method,
                                        context: self.capturedContext,
                                        label: label, samples: self.samples))
-            if self.samples.compactMap({ $0 }).isEmpty {
+            if !saved {
+                self.finishPing(gen, message: "اكتمل القياس لكن تعذّر حفظه في سجل هذا الراوتر.")
+            } else if self.samples.compactMap({ $0 }).isEmpty {
                 self.finishPing(gen, message: "لم تصل أي ردود؛ قد يحجب المشغل أو الوجهة هذا النوع من القياس.",
                                 kind: .warning)
             } else {
@@ -268,6 +341,7 @@ final class GamingStore: ObservableObject {
         activity = .idle
         task = nil
         token = nil
+        endContextWatch()
         router?.gamingBusy = false
         setMessage(message, kind, resultOrigin)
     }
@@ -279,25 +353,30 @@ final class GamingStore: ObservableObject {
     /// Shared sample loop for single-target ping and discovery.
     /// `unavailable` aborts without counting as loss; timeouts are
     /// nil samples. Beacon spacing respects the GameLift rate limit.
+    /// The hostname is resolved once by the caller and every
+    /// sample goes to that public IPv4; re-resolving per sample
+    /// would add DNS time to some samples and could rebind.
     private func measure(target: GamingTarget, method: ProbeKind, count: Int,
                          interface: UInt32?, token: ProbeCancellation,
-                         gen: Int) async -> MeasureOutcome {
+                         gen: Int, resolvedIP: String,
+                         deadline: Date? = nil) async -> MeasureOutcome {
         var collected: [Double?] = []
         for sequence in 0..<count {
             guard generation == gen, !token.isCancelled else { return .cancelled }
+            if let deadline, Date() >= deadline { return .cancelled }
             let result: EchoResult
             switch method {
             case .icmp:
-                result = await NetworkProbe.echo(host: target.host, interface: interface ?? 0,
+                result = await NetworkProbe.echo(host: resolvedIP, interface: interface ?? 0,
                                                  sequence: UInt16(sequence), token: token)
             case .tcp:
-                result = await NetworkProbe.sampleTCP(host: target.host,
+                result = await NetworkProbe.sampleTCP(host: resolvedIP,
                                                       port: target.port ?? 443, token: token)
             case .udpDNS:
-                result = await NetworkProbe.sampleDNS(host: target.host, token: token)
+                result = await NetworkProbe.sampleDNS(host: resolvedIP, token: token)
             case .udpBeacon:
                 guard let beacon = target.beacon, let port = target.port else { return .unavailable }
-                result = await NetworkProbe.sampleBeacon(host: target.host, port: port,
+                result = await NetworkProbe.sampleBeacon(host: resolvedIP, port: port,
                                                          beacon: beacon, token: token)
             }
             guard generation == gen else { return .cancelled }
@@ -318,18 +397,20 @@ final class GamingStore: ObservableObject {
         return .samples(collected)
     }
 
-    private func measureDNS(target: GamingTarget, gen: Int) async {
+    private func measureDNS(target: GamingTarget, gen: Int,
+                            token: ProbeCancellation) async -> String? {
         if PublicIPv4.isPublic(target.host) {
             dnsResolutionMS = nil
             dnsNote = "الوجهة عنوان IP مباشر؛ لا حل DNS."
-            return
+            return target.host
         }
-        let resolved = await NetworkProbe.resolveTimed(target.host)
-        guard generation == gen else { return }
+        let resolved = await NetworkProbe.resolveTimed(target.host, token: token)
+        guard generation == gen else { return nil }
         dnsResolutionMS = resolved?.ms
         dnsNote = resolved == nil
             ? "تعذّر حل اسم المضيف إلى عنوان IPv4 عام."
             : "زمن حل DNS عبر محلّل النظام (قد يجيب من الذاكرة المؤقتة)."
+        return resolved?.ip
     }
 
     // MARK: - Unified game-server discovery
@@ -351,9 +432,12 @@ final class GamingStore: ObservableObject {
         setMessage("القياس الحي على iPhone فقط.", .warning, .discovery)
         return
         #else
-        capturedContext = router.currentGameContext
+        captureContext(router)
         discoveryResults = []
         discoveryCompleted = false
+        discoveryPartial = false
+        discoveryDoneCount = 0
+        discoveryTotalCount = 0
         discoveryLiveSamples = []
         discoveryLiveTitle = ""
         diagnosisOrigin = .discovery
@@ -368,17 +452,28 @@ final class GamingStore: ObservableObject {
         let epoch = router.epoch
         let token = ProbeCancellation()
         self.token = token
+        let startedAt = Date()
+        let deadline = startedAt.addingTimeInterval(GamingDiscoveryPlan.budgetSeconds)
         task = Task { [weak self] in
             guard let self else { return }
+            // Never measure stale relay addresses: clear first, and
+            // a failed fetch leaves CS2 explicitly unavailable.
+            self.relays[.cs2] = nil
             if let url = ValveSDRConfig.url(appID: 730),
                let data = try? await Self.publicGET(url) {
                 let found = ValveSDRConfig.relays(from: data)
-                if !found.isEmpty { self.relays[.cs2] = found }
+                self.relays[.cs2] = found.isEmpty ? nil : found
             }
             guard self.generation == gen, !token.isCancelled else { return }
             let interface = await NetworkProbe.wifiInterface()
             guard self.generation == gen else { return }
             var results: [DiscoveryResult] = []
+            var partial = false
+            self.discoveryTotalCount = GamingGame.allCases.reduce(0) { sum, game in
+                if game == .cs2 { return sum + (self.relays[.cs2]?.count ?? 0) }
+                return sum + (GamingCatalog.hasDocumentedDestination(game)
+                    ? GamingCatalog.targets(for: game).count : 0)
+            }
             for game in GamingGame.allCases {
                 guard self.generation == gen, !token.isCancelled else { return }
                 let targets: [GamingTarget]
@@ -403,47 +498,77 @@ final class GamingStore: ObservableObject {
                 for target in targets {
                     guard self.generation == gen, !token.isCancelled else { return }
                     let method = target.methods[0]
+                    let remaining = Int(GamingDiscoveryPlan.remainingSeconds(
+                        startedAt: startedAt, now: Date()).rounded())
                     self.discoveryProgress =
-                        "قياس \(target.title) — \(GamingCatalog.discoverySampleCount) عينات…"
+                        "قياس \(target.title) — وجهة \(self.discoveryDoneCount + 1) من \(self.discoveryTotalCount)، \(GamingCatalog.discoverySampleCount) عينات، تبقّى من ميزانية الاكتشاف نحو \(remaining) ثانية…"
                     self.discoveryLiveTitle = target.title
                     self.discoveryLiveSamples = []
                     self.currentTarget = target
                     self.currentMethod = method
-                    if method == .icmp && interface == nil {
+                    func appendRow(samples: [Double?], note: String,
+                                   unavailable: Bool = false, isPartial: Bool = false) {
                         results.append(DiscoveryResult(
-                            id: target.id, game: game, gameTitle: game.title, targetTitle: target.title,
-                            kindLabel: target.kind.label, methodLabel: method.label,
-                            samples: [], note: "لم تتوفر واجهة Wi-Fi لإرسال ICMP.",
-                            unavailable: true))
+                            id: target.id, game: game, gameTitle: game.title,
+                            targetTitle: target.title, kindLabel: target.kind.label,
+                            methodLabel: method.label, samples: samples, note: note,
+                            unavailable: unavailable, method: method, partial: isPartial))
+                        self.discoveryDoneCount += 1
+                        self.discoveryResults = GamingRanking.ranked(results)
+                    }
+                    if GamingDiscoveryPlan.isExpired(startedAt: startedAt, now: Date()) {
+                        partial = true
+                        appendRow(samples: [],
+                                  note: "لم تُقَس: انتهت ميزانية زمن الاكتشاف (\(Int(GamingDiscoveryPlan.budgetSeconds)) ثانية). النتائج جزئية.",
+                                  unavailable: true, isPartial: true)
+                        continue
+                    }
+                    if method == .icmp && interface == nil {
+                        appendRow(samples: [], note: "لم تتوفر واجهة Wi-Fi لإرسال ICMP.",
+                                  unavailable: true)
+                        continue
+                    }
+                    guard let resolved = await NetworkProbe.resolveTimed(
+                        target.host, token: token) else {
+                        guard self.generation == gen, !token.isCancelled else { return }
+                        appendRow(samples: [],
+                                  note: "تعذّر حل اسم المضيف إلى عنوان IPv4 عام؛ لم تُحسب كفقد.",
+                                  unavailable: true)
                         continue
                     }
                     let outcome = await self.measure(
                         target: target, method: method,
                         count: GamingCatalog.discoverySampleCount,
-                        interface: interface, token: token, gen: gen)
+                        interface: interface, token: token, gen: gen,
+                        resolvedIP: resolved.ip, deadline: deadline)
                     guard self.generation == gen else { return }
                     switch outcome {
-                    case .cancelled: return
+                    case .cancelled:
+                        if token.isCancelled { return }
+                        partial = true
+                        appendRow(samples: [],
+                                  note: "توقف القياس عند انتهاء ميزانية زمن الاكتشاف؛ النتائج جزئية.",
+                                  unavailable: true, isPartial: true)
                     case .unavailable:
-                        results.append(DiscoveryResult(
-                            id: target.id, game: game, gameTitle: game.title, targetTitle: target.title,
-                            kindLabel: target.kind.label, methodLabel: method.label,
-                            samples: [],
-                            note: "الوجهة غير متاحة بهذه الطريقة الآن؛ لم تُحسب كفقد.",
-                            unavailable: true))
+                        appendRow(samples: [],
+                                  note: "الوجهة غير متاحة بهذه الطريقة الآن؛ لم تُحسب كفقد.",
+                                  unavailable: true)
                     case .samples(let collected):
-                        results.append(DiscoveryResult(
-                            id: target.id, game: game, gameTitle: game.title, targetTitle: target.title,
-                            kindLabel: target.kind.label, methodLabel: method.label,
-                            samples: collected, note: target.sourceName ?? ""))
+                        appendRow(samples: collected, note: target.sourceName ?? "")
                     }
-                    self.discoveryResults = GamingRanking.ranked(results)
                 }
             }
             guard self.generation == gen, let router = self.router else { return }
             guard router.epoch == epoch, router.ready,
                   self.capturedContext == router.currentGameContext else {
-                self.finishDiscovery(gen, message: "تغيّر سياق الراديو أثناء الاكتشاف؛ النتائج المعروضة غير مؤكدة السياق.")
+                self.discoveryPartial = true
+                self.finishDiscovery(gen, message: "تغيّر سياق الراديو أثناء الاكتشاف؛ النتائج المعروضة جزئية وغير مؤكدة السياق.")
+                return
+            }
+            if partial {
+                self.discoveryPartial = true
+                self.discoveryCompleted = false
+                self.finishDiscovery(gen, message: "انتهت ميزانية زمن الاكتشاف؛ النتائج المعروضة جزئية ولا تحمل شارة الأفضل.")
                 return
             }
             self.radioLines = GamingDiagnosis.snapshotLines(cells: MeasuredCell.current(router.fields))
@@ -464,6 +589,7 @@ final class GamingStore: ObservableObject {
         activity = .idle
         task = nil
         token = nil
+        endContextWatch()
         discoveryProgress = ""
         discoveryLiveTitle = ""
         router?.gamingBusy = false
@@ -489,7 +615,7 @@ final class GamingStore: ObservableObject {
     }
 
     func clearSpeedRecords() {
-        guard !busy else { return }
+        guard !busy, router?.probing != true else { return }
         speedRecords = []
         lastSpeed = nil
         if let speedKey { UserDefaults.standard.removeObject(forKey: speedKey) }
@@ -506,8 +632,12 @@ final class GamingStore: ObservableObject {
             }
             return
         }
+        #if os(macOS)
+        setMessage("القياس الحي على iPhone فقط.", .warning, .speed)
+        return
+        #else
         loadSpeedRecords(router)
-        capturedContext = router.currentGameContext
+        captureContext(router)
         diagnosisOrigin = .speed
         diagnosisLines = []
         radioLines = GamingDiagnosis.snapshotLines(cells: MeasuredCell.current(router.fields))
@@ -531,7 +661,9 @@ final class GamingStore: ObservableObject {
                 self.speedProgress = 0.05
                 var colo: String?
                 if let traceURL = CloudflareSpeed.traceURL,
-                   let (data, _) = try? await session.data(from: traceURL) {
+                   let (data, response) = try? await session.data(from: traceURL),
+                   (response as? HTTPURLResponse)?.statusCode == 200,
+                   CloudflareSpeed.isValidSmallResponse(bytes: data.count) {
                     colo = CloudflareSpeed.colo(fromTrace: String(decoding: data, as: UTF8.self))
                 }
                 try self.checkSpeed(gen)
@@ -542,15 +674,20 @@ final class GamingStore: ObservableObject {
                     try self.checkSpeed(gen)
                     guard let url = CloudflareSpeed.downloadURL(bytes: 0) else { break }
                     let start = DispatchTime.now().uptimeNanoseconds
-                    _ = try await session.data(from: url)
+                    let (probeData, probeResponse) = try await session.data(from: url)
+                    guard (probeResponse as? HTTPURLResponse)?.statusCode == 200,
+                          CloudflareSpeed.isValidSmallResponse(bytes: probeData.count) else {
+                        throw URLError(.badServerResponse)
+                    }
                     latencies.append(Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000)
                 }
                 let latency = ProbeSummary(samples: latencies)
                 self.speedProgress = 0.2
 
                 self.speedPhase = "قياس التحميل وزمن الاستجابة تحت الحمل…"
-                var download: Double?
-                var loadedLatencies: [Double?] = []
+                var downloadRuns: [(bytes: Int, seconds: Double)] = []
+                var loadedProbes: [(started: UInt64, finished: UInt64, value: Double?)] = []
+                var downloadFinished: UInt64 = 0
                 for (index, size) in CloudflareSpeed.downloadSizes.enumerated() {
                     try self.checkSpeed(gen)
                     guard let url = CloudflareSpeed.downloadURL(bytes: size) else { continue }
@@ -569,33 +706,36 @@ final class GamingStore: ObservableObject {
                             defer { done.set() }
                             return try await session.data(from: url)
                         }
-                        while !done.isSet && loadedLatencies.count < 10 {
+                        while !done.isSet && loadedProbes.count < 10 {
                             try self.checkSpeed(gen)
                             guard let probeURL = CloudflareSpeed.downloadURL(bytes: 0) else { break }
                             let probeStart = DispatchTime.now().uptimeNanoseconds
-                            if (try? await session.data(from: probeURL)) != nil {
-                                loadedLatencies.append(
-                                    Double(DispatchTime.now().uptimeNanoseconds - probeStart) / 1_000_000)
-                            } else {
-                                loadedLatencies.append(nil)
+                            var value: Double?
+                            if let (probeData, probeResponse) = try? await session.data(from: probeURL),
+                               (probeResponse as? HTTPURLResponse)?.statusCode == 200,
+                               CloudflareSpeed.isValidSmallResponse(bytes: probeData.count) {
+                                value = Double(DispatchTime.now().uptimeNanoseconds - probeStart) / 1_000_000
                             }
+                            loadedProbes.append((started: probeStart,
+                                                 finished: DispatchTime.now().uptimeNanoseconds,
+                                                 value: value))
                         }
                         (data, response) = try await downloadTask.value
+                        downloadFinished = done.finishedAt
                     } else {
                         (data, response) = try await session.data(from: url)
                     }
                     let seconds = Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000_000
-                    guard (response as? HTTPURLResponse)?.statusCode == 200, !data.isEmpty else {
+                    guard (response as? HTTPURLResponse)?.statusCode == 200,
+                          CloudflareSpeed.isValidDownload(bytes: data.count, expected: size) else {
                         throw URLError(.badServerResponse)
                     }
-                    if let rate = CloudflareSpeed.mbps(bytes: data.count, seconds: seconds) {
-                        download = max(download ?? 0, rate)
-                    }
+                    downloadRuns.append((bytes: data.count, seconds: seconds))
                     self.speedProgress = 0.2 + 0.4 * Double(index + 1) / Double(CloudflareSpeed.downloadSizes.count)
                 }
 
                 self.speedPhase = "قياس الرفع…"
-                var upload: Double?
+                var uploadRuns: [(bytes: Int, seconds: Double)] = []
                 for (index, size) in CloudflareSpeed.uploadSizes.enumerated() {
                     try self.checkSpeed(gen)
                     guard let url = CloudflareSpeed.uploadURL else { continue }
@@ -603,14 +743,13 @@ final class GamingStore: ObservableObject {
                     request.httpMethod = "POST"
                     request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
                     let start = DispatchTime.now().uptimeNanoseconds
-                    let (_, response) = try await session.upload(for: request, from: Data(count: size))
+                    let (uploadData, response) = try await session.upload(for: request, from: Data(count: size))
                     let seconds = Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000_000
-                    guard (response as? HTTPURLResponse)?.statusCode == 200 else {
+                    guard (response as? HTTPURLResponse)?.statusCode == 200,
+                          CloudflareSpeed.isValidSmallResponse(bytes: uploadData.count) else {
                         throw URLError(.badServerResponse)
                     }
-                    if let rate = CloudflareSpeed.mbps(bytes: size, seconds: seconds) {
-                        upload = max(upload ?? 0, rate)
-                    }
+                    uploadRuns.append((bytes: size, seconds: seconds))
                     self.speedProgress = 0.6 + 0.4 * Double(index + 1) / Double(CloudflareSpeed.uploadSizes.count)
                 }
 
@@ -620,7 +759,10 @@ final class GamingStore: ObservableObject {
                     self.finishSpeed(gen, message: "تعذّر تأكيد الحالة النهائية. لم تُحفظ النتيجة.")
                     return
                 }
-                let loaded = ProbeSummary(samples: loadedLatencies)
+                let download = CloudflareSpeed.reportedMbps(downloadRuns)
+                let upload = CloudflareSpeed.reportedMbps(uploadRuns)
+                let loaded = ProbeSummary(samples: CloudflareSpeed.loadedSamples(
+                    loadedProbes, downloadFinished: downloadFinished))
                 self.radioLines = GamingDiagnosis.snapshotLines(cells: MeasuredCell.current(router.fields))
                 self.diagnosisLines = GamingDiagnosis.lines(
                     summary: loaded.received > 0 ? loaded : latency,
@@ -652,6 +794,7 @@ final class GamingStore: ObservableObject {
                 self.finishSpeed(gen, message: "تعذّر إكمال قياس السرعة عبر Cloudflare. تحقق من الإنترنت عبر الراوتر ثم أعد المحاولة.")
             }
         }
+        #endif
     }
 
     private func checkSpeed(_ gen: Int) throws {
@@ -663,6 +806,7 @@ final class GamingStore: ObservableObject {
         guard generation == gen else { return }
         activity = .idle
         task = nil
+        endContextWatch()
         speedPhase = ""
         speedProgress = 0
         speedSession?.finishTasksAndInvalidate()
@@ -677,6 +821,13 @@ final class GamingStore: ObservableObject {
 private final class CompletionFlag: @unchecked Sendable {
     private let lock = NSLock()
     private var value = false
+    private var finished: UInt64 = 0
     var isSet: Bool { lock.lock(); defer { lock.unlock() }; return value }
-    func set() { lock.lock(); value = true; lock.unlock() }
+    var finishedAt: UInt64 { lock.lock(); defer { lock.unlock() }; return finished }
+    func set() {
+        lock.lock()
+        finished = DispatchTime.now().uptimeNanoseconds
+        value = true
+        lock.unlock()
+    }
 }

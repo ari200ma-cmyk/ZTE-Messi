@@ -92,3 +92,53 @@ for _raw in ('"Gaming Ping"', '"Servers"', '"Speedtest"', 'الوسيط Median',
              'Timeout (مهلة', 'Idle خامل', 'Loaded تحت الحمل'):
     assert _raw not in _views, _raw
 print('PASS: gaming shared store, section routing, scoped results, honest badges')
+
+# Gaming review fixes (build #48): semantic database validation,
+# honest source naming, no stored relay addresses, method-correct
+# endpoints, discovery budget/partial, speed methodology, guards.
+import re as _re
+_ids = [e['id'] for e in _entries]
+assert len(set(_ids)) == len(_ids), 'duplicate GameServers ids'
+for _e in _entries:
+    assert _e['region'] and _e['source']
+    assert _e['sourceURL'] is None or _e['sourceURL'].startswith('https://'), _e['id']
+    if _e['serverType'] == 'pingHost':
+        assert _e['protocol'] == 'ICMP' and _e['port'] is None, _e['id']
+    if _e['serverType'] == 'udpBeacon':
+        assert _e['protocol'] == 'UDP' and isinstance(_e['port'], int), _e['id']
+        assert 'لا يثبت' in _e['note'], _e['id']
+    if _e['host']:
+        assert _re.fullmatch(r'[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+', _e['host']), _e['id']
+        assert not _re.fullmatch(r'\d+\.\d+\.\d+\.\d+', _e['host']), _e['id']
+assert 'رسمية من Epic' not in _json.dumps(_db, ensure_ascii=False)
+assert 'رسمية من Epic' not in _models_gaming
+assert 'مصدر ثالث' in _models_gaming
+# Fallback table mirrors JSON ids, games, hosts and source URLs.
+_fallback = _re.findall(r'entry\("([^"]+)",\s*\.(\w+)', _models_gaming)
+assert sorted(_fallback) == sorted((e['id'], e['game']) for e in _entries), _fallback
+for _e in _entries:
+    if _e['sourceURL']:
+        assert _e['sourceURL'] in _models_gaming, _e['id']
+    assert f'"{_e["serverType"]}"' in _models_gaming, _e['id']
+assert 'isValidDatabase' in _models_gaming and 'isValidEntry' in _models_gaming
+assert 'endpointDescription' in _models_gaming
+assert 'responseCode' in _models_gaming
+assert 'GamingDiscoveryPlan' in _models_gaming
+assert 'reportedMbps' in _models_gaming and 'loadedSamples' in _models_gaming
+_measurements = (root/'ZTEControl/Measurements.swift').read_text()
+assert 'العنوان لا يُخزَّن' in _measurements and 'scrubbed' in _measurements
+_probe = (root/'ZTEControl/NetworkProbe.swift').read_text()
+assert 'resolveTimed(host, token: token)' in _probe
+assert 'isUnreachable' in _probe
+assert 'discoveryPartial' in _engine and 'relays[.cs2] = nil' in _engine
+assert 'router.ready' in _engine.split('func fetchRelays', 1)[1].split('func ', 1)[0]
+assert 'captureContext' in _engine and 'contextWatch' in _engine
+assert 'saveGame' in store and '-> Bool' in store
+assert 'gaming.lastGame' in store
+assert 'discoveryPartial' in _views
+assert 'fetchRelaysIfNeeded' in _views and 'fetchCS2IfNeeded' in _views
+_checks_gaming = (root/'Tests/AdvancedChecks.swift').read_text()
+assert 'ليس خدمة Speedtest.net' in _checks_gaming
+assert 'GamingStore()' in _checks_gaming
+assert 'sampleTCP(host: "192.168.0.1"' in _checks_gaming
+print('PASS: gaming review fixes, semantic database gate, honest sources')

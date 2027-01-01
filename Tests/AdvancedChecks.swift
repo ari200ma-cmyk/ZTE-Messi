@@ -1261,7 +1261,7 @@ private actor IdentityWire {
     print("Partial identity: missing field re-read, session preserved")
 }
 
-@MainActor func verifyGamingModels() throws {
+@MainActor func verifyGamingModels() async throws {
     // Catalog shape: ten games, eight cities, seven Cloudflare PoPs.
     precondition(GamingGame.allCases.count == 10 && GamingCity.allCases.count == 8)
     precondition(GamingCity.allCases.filter { $0.cloudflarePoP != nil }.count == 7)
@@ -1378,7 +1378,7 @@ private actor IdentityWire {
     precondition(CloudflareSpeed.mbps(bytes: 1_000_000, seconds: 1) == 8)
     precondition(CloudflareSpeed.mbps(bytes: 0, seconds: 1) == nil)
     precondition(CloudflareSpeed.maximumBytes < 75_000_000)
-    precondition(CloudflareSpeed.disclaimer.contains("ليس Speedtest.net"))
+    precondition(CloudflareSpeed.disclaimer.contains("ليس خدمة Speedtest.net"))
     precondition(CloudflareSpeed.disclaimer.contains("Fast.com"))
 
     // Full statistics over 30 samples with timeouts as loss.
@@ -1449,7 +1449,7 @@ private actor IdentityWire {
     let decoded = try JSONDecoder().decode(
         GameRecord.self, from: JSONEncoder().encode(estimate))
     precondition(decoded.targetKind == .regionEstimate && decoded.gameTitle == "Valorant")
-    precondition(decoded.kind == .udpDNS && decoded.target == "1.1.1.1:443")
+    precondition(decoded.kind == .udpDNS && decoded.target == "1.1.1.1:53")
     precondition(!estimate.comparable(old[0]))
     // Same address, different meaning: an estimate never ranks
     // against the nearest-Cloudflare measurement.
@@ -1466,5 +1466,135 @@ private actor IdentityWire {
         SpeedRecord.self, from: JSONEncoder().encode(speed))
     precondition(speedDecoded.idleLatencyMS == 12 && speedDecoded.loadedLatencyMS == 45)
     precondition(speedDecoded.loadedSampleCount == 7)
+    // --- Build #48 review fixes ---
+    // Valve relay addresses are never stored in a record.
+    let relayTarget = relays[0].target(game: .cs2)
+    let relayRecord = GameRecord(target: relayTarget, kind: .icmp,
+                                 context: nil, label: "cs2", samples: [20, 21])
+    precondition(!relayRecord.target.contains(relays[0].ipv4))
+    precondition(!(relayRecord.serverID ?? "").contains(relays[0].ipv4))
+    precondition(!(relayRecord.serverTitle ?? "").contains(relays[0].ipv4))
+    precondition(relayRecord.serverID == "valve-dxb")
+    let relayDecoded = try JSONDecoder().decode(
+        GameRecord.self, from: JSONEncoder().encode(relayRecord))
+    precondition(relayDecoded.target == relayRecord.target)
+    // A legacy record that did store the address is scrubbed.
+    let legacyRelayJSON = Data("""
+    {"id":"\(UUID().uuidString)","date":0,"target":"185.25.182.1","kind":"ICMP",
+     "context":null,"label":"old","samples":[20],
+     "serverID":"valve-dxb-185.25.182.1",
+     "serverTitle":"وسيط Valve — دبي (185.25.182.1)",
+     "gameTitle":"Counter-Strike 2","cityTitle":"دبي","targetKind":"valveRelay"}
+    """.utf8)
+    let legacyRelay = try JSONDecoder().decode(GameRecord.self, from: legacyRelayJSON)
+    precondition(legacyRelay.needsScrub)
+    precondition(!legacyRelay.scrubbed.target.contains("185.25.182.1"))
+    precondition(legacyRelay.scrubbed.serverID == "valve-dxb")
+    // Endpoint port follows the method, never a catalog port.
+    let estimateTarget = GamingCatalog.regionEstimate(for: .valorant)
+    precondition(estimateTarget.endpointDescription(method: .icmp) == "1.1.1.1")
+    precondition(estimateTarget.endpointDescription(method: .tcp) == "1.1.1.1:443")
+    precondition(estimateTarget.endpointDescription(method: .udpDNS) == "1.1.1.1:53")
+    precondition(GameRecord(kind: .udpDNS, context: nil, label: "", samples: [1]).target == "1.1.1.1:53")
+    precondition(GameRecord(kind: .icmp, context: nil, label: "", samples: [1]).target == "1.1.1.1")
+    // DNS error answers are not replies.
+    var servfail = query; servfail[2] = 0x81; servfail[3] = 0x02
+    precondition(DNSProbePacket.responseCode(servfail, id: 0x1234) == 2)
+    precondition(!DNSProbePacket.matches(servfail, id: 0x1234))
+    var refused = query; refused[2] = 0x81; refused[3] = 0x05
+    precondition(!DNSProbePacket.matches(refused, id: 0x1234))
+    // ICMP destination-unreachable classification.
+    precondition(ICMPEchoPacket.isUnreachable([3, 1, 0, 0]))
+    precondition(!ICMPEchoPacket.isUnreachable([0, 0, 0, 0]))
+    // Strict GameServers validation rejects stored live hosts,
+    // wrong port/protocol pairs and duplicate ids.
+    let goodDB = GameServerDatabase(schemaVersion: 1, verifiedAt: "2027-01-01",
+                                    note: "n", entries: GamingCatalog.fallbackEntries)
+    // Fallback notes are empty by design, so fill them for the DB check.
+    let filled = GamingCatalog.fallbackEntries.map { entry in
+        GameServerEntry(id: entry.id, game: entry.game, region: entry.region,
+                        city: entry.city, host: entry.host, port: entry.port,
+                        protocolName: entry.protocolName, source: entry.source,
+                        sourceURL: entry.sourceURL, verifiedAt: entry.verifiedAt,
+                        serverType: entry.serverType, measurable: entry.measurable,
+                        availability: entry.availability, note: "note")
+    }
+    precondition(GamingCatalog.isValidDatabase(
+        GameServerDatabase(schemaVersion: 1, verifiedAt: "2027-01-01",
+                           note: "n", entries: filled)))
+    precondition(!GamingCatalog.isValidDatabase(goodDB))
+    var storedLive = filled
+    let cs2Index = storedLive.firstIndex { $0.id == "cs2-dxb-relay" }!
+    let cs2 = storedLive[cs2Index]
+    storedLive[cs2Index] = GameServerEntry(
+        id: cs2.id, game: cs2.game, region: cs2.region, city: cs2.city,
+        host: "185.25.182.1", port: nil, protocolName: "ICMP",
+        source: cs2.source, sourceURL: cs2.sourceURL,
+        verifiedAt: cs2.verifiedAt, serverType: cs2.serverType,
+        measurable: true, availability: "live", note: "note")
+    precondition(!GamingCatalog.isValidDatabase(
+        GameServerDatabase(schemaVersion: 1, verifiedAt: "2027-01-01",
+                           note: "n", entries: storedLive)))
+    precondition(GamingCatalog.isHostname("ping-bah.ds.on.epicgames.com"))
+    precondition(!GamingCatalog.isHostname("185.25.182.1"))
+    precondition(!GamingCatalog.isHostname("-bad.example.com"))
+    // Speed methodology: largest payload only, exact body, caps,
+    // loaded tail excluded, data warning not understated.
+    precondition(CloudflareSpeed.reportedMbps(
+        [(bytes: 100_000, seconds: 0.001), (bytes: 25_000_000, seconds: 1)]) == 200)
+    precondition(CloudflareSpeed.reportedMbps([]) == nil)
+    precondition(CloudflareSpeed.isValidDownload(bytes: 25_000_000, expected: 25_000_000))
+    precondition(!CloudflareSpeed.isValidDownload(bytes: 20_000_000, expected: 25_000_000))
+    precondition(!CloudflareSpeed.isValidDownload(bytes: 25_000_001, expected: 25_000_000))
+    precondition(CloudflareSpeed.isValidSmallResponse(bytes: 65_536))
+    precondition(!CloudflareSpeed.isValidSmallResponse(bytes: 65_537))
+    precondition(CloudflareSpeed.maximumBytes > 47_200_000)
+    precondition(CloudflareSpeed.maximumBytes / 1_000_000 == 48)
+    let loadedKept = CloudflareSpeed.loadedSamples(
+        [(started: 10, finished: 20, value: 40),
+         (started: 90, finished: 110, value: 12),
+         (started: 30, finished: 100, value: nil)],
+        downloadFinished: 100)
+    precondition(loadedKept.count == 2 && loadedKept[0] == 40 && loadedKept[1] == nil)
+    // Discovery budget plan.
+    let planStart = Date(timeIntervalSince1970: 1_000)
+    precondition(!GamingDiscoveryPlan.isExpired(
+        startedAt: planStart, now: planStart.addingTimeInterval(10)))
+    precondition(GamingDiscoveryPlan.isExpired(
+        startedAt: planStart,
+        now: planStart.addingTimeInterval(GamingDiscoveryPlan.budgetSeconds + 1)))
+    precondition(GamingDiscoveryPlan.remainingSeconds(
+        startedAt: planStart, now: planStart) == GamingDiscoveryPlan.budgetSeconds)
+    // Stability ignores invalid samples the same way summaries do.
+    let invalidStability = ProbeSummary(samples: [20, -5, 20, 999_999])
+    precondition(invalidStability.sent == 4 && invalidStability.received == 2)
+    precondition(invalidStability.stabilityPercent == 50)
+    precondition(ProbeSummary.stabilityDefinition.contains("حتى 50"))
+    // Honest source naming: no official-Epic claim, beacon link
+    // to a specific game is stated as unproven.
+    precondition(!GamingGame.fortnite.evidenceNote.contains("رسمية من Epic"))
+    precondition(GamingGame.fortnite.evidenceNote.contains("مصدر ثالث"))
+    precondition(GamingGame.apex.evidenceNote.contains("لا يثبت"))
+    precondition(GamingGame.siege.evidenceNote.contains("لا يثبت"))
+    // NetworkProbe guards refuse private destinations without
+    // touching the network (TCP included).
+    precondition(await NetworkProbe.sampleTCP(host: "192.168.0.1", port: 443, token: nil) == .unavailable)
+    precondition(await NetworkProbe.sampleDNS(host: "192.168.0.1", token: nil) == .unavailable)
+    precondition(await NetworkProbe.resolveTimed("192.168.0.1") == nil)
+    let cancelledToken = ProbeCancellation()
+    cancelledToken.cancel()
+    precondition(await NetworkProbe.resolveTimed("example.com", token: cancelledToken) == nil)
+    // GamingStore guard paths without a router: nothing starts,
+    // nothing is claimed saved, relay fetch is gated on readiness.
+    let gamingStore = GamingStore()
+    precondition(!gamingStore.busy && gamingStore.discoveryBestID == nil)
+    gamingStore.fetchRelays(for: .cs2)
+    precondition(!gamingStore.busy && !gamingStore.relayMessage.isEmpty)
+    gamingStore.runSpeedtest()
+    precondition(!gamingStore.busy && !gamingStore.message.isEmpty)
+    gamingStore.runDiscovery()
+    precondition(!gamingStore.busy)
+    gamingStore.stop()
+    precondition(!gamingStore.busy)
     print("Gaming model checks passed")
 }

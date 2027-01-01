@@ -80,7 +80,7 @@ struct GamingCenterView: View {
     var body: some View {
         ScrollView {
             VStack(spacing:14) {
-                TrafficCard(meter:store.traffic,fresh:store.readingFresh,reset:store.resetPeaks)
+                TrafficCard(meter:store.traffic,fresh:store.readingFresh,measuring:store.gamingBusy || store.probing,reset:store.resetPeaks)
                 GamingHubView(store:store,initialSection:initialSection)
             }.padding(.horizontal,16).padding(.top,8).padding(.bottom,32)
         }.navigationTitle("السرعة والألعاب").background(MessiDesign.canvas)

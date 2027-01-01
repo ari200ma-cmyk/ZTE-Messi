@@ -34,6 +34,9 @@ private struct DetailRow: View {
 struct TrafficCard: View {
     let meter: TrafficMeter
     var fresh: Bool = true
+    /// A gaming/speed measurement is running: opening Fast.com
+    /// would background the app and pollute/stop the measurement.
+    var measuring: Bool = false
     let reset: () -> Void
     var body: some View {
         VStack(alignment:.leading,spacing:12) {
@@ -51,9 +54,15 @@ struct TrafficCard: View {
             HStack {
                 Button("تصفير القمم",action:reset).buttonStyle(.bordered).controlSize(.large)
                 Spacer()
-                Link(destination:URL(string:"https://fast.com")!) { Label("Fast.com (خارجي)",systemImage:"speedometer").frame(minHeight:44) }
+                if measuring {
+                    Label("Fast.com مقفل أثناء القياس",systemImage:"lock").frame(minHeight:44)
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("traffic-fast-locked")
+                } else {
+                    Link(destination:URL(string:"https://fast.com")!) { Label("Fast.com (خارجي)",systemImage:"speedometer").frame(minHeight:44) }
+                }
             }.tint(MessiDesign.accent)
-            Text("معدل نقل جميع الأجهزة من فرق عدادات البايت بالراوتر. لا يمثل أقصى سرعة الخط؛ القمم محسوبة منذ الاتصال أو آخر تصفير. رابط Fast.com خارجي يفتح في المتصفح بطلبك، وليس قياس التطبيق الداخلي.").font(.caption).foregroundStyle(.secondary)
+            Text("معدل نقل جميع الأجهزة من فرق عدادات البايت بالراوتر. لا يمثل أقصى سرعة الخط؛ القمم محسوبة منذ الاتصال أو آخر تصفير وخارج أوقات قياسات الألعاب والسرعة حتى لا تتلوث بها. رابط Fast.com خارجي يفتح في المتصفح بطلبك، وليس قياس التطبيق الداخلي، ويُقفل أثناء أي قياس.").font(.caption).foregroundStyle(.secondary)
         }.surface(tint:MessiDesign.accent)
     }
     private func rate(_ name:String,_ current:Double?,_ peak:Double?,_ color:Color,_ icon:String) -> some View {
@@ -346,7 +355,7 @@ struct AdvancedView: View {
                     if store.lastUpdate == nil { Label("بانتظار استعادة قراءة الراوتر",systemImage:"hourglass").surface() }
                     RouterAdministrationPanel(store:store,expandAPN:section == .apn)
                     if controlsFirst { controls }
-                    TrafficCard(meter:store.traffic,fresh:store.readingFresh,reset:store.resetPeaks)
+                    TrafficCard(meter:store.traffic,fresh:store.readingFresh,measuring:store.gamingBusy || store.probing,reset:store.resetPeaks)
                     SignalHistoryCard(history:store.signalHistory,reset:store.resetHistory).id(AdvancedSection.history.rawValue)
                     towerCard
                     scanCard

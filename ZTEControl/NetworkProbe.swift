@@ -60,7 +60,13 @@ enum ProbeKind: String, Codable, CaseIterable {
         }
     }
 }
-enum EchoResult { case reply(Double), timeout, unavailable, cancelled }
+/// Failure taxonomy, identical for every method: a matching reply
+/// is `reply`; silence until the deadline is `timeout` (counted as
+/// loss); an explicit refusal/error answer (DNS SERVFAIL, ICMP
+/// destination-unreachable, TCP/UDP refusal) or a local setup
+/// failure (resolution, non-public address, no Wi-Fi interface) is
+/// `unavailable` and aborts without counting as loss.
+enum EchoResult: Equatable { case reply(Double), timeout, unavailable, cancelled }
 
 enum NetworkProbe {
     /// Legacy fixed destination, kept so old records stay comparable.
@@ -69,11 +75,15 @@ enum NetworkProbe {
     }
 
     static func sampleTCP(host: String, port: UInt16, token: ProbeCancellation?) async -> EchoResult {
+        // Same public-IPv4 guard as every other method: resolve
+        // first and connect to that address, so a hostname can
+        // never rebind the probe onto the LAN.
+        guard let resolved = await resolveTimed(host, token: token) else { return .unavailable }
         guard let nwPort = NWEndpoint.Port(rawValue: port) else { return .unavailable }
         return await withCheckedContinuation { continuation in
             let params = NWParameters.tcp
             params.requiredInterfaceType = .wifi
-            let connection = NWConnection(host: NWEndpoint.Host(host), port: nwPort, using: params)
+            let connection = NWConnection(host: NWEndpoint.Host(resolved.ip), port: nwPort, using: params)
             let queue = DispatchQueue(label: "zte.probe.tcp")
             let waiter = ProbeWaiter(connection: connection, continuation: continuation,
                                      start: DispatchTime.now().uptimeNanoseconds)
@@ -109,13 +119,7 @@ enum NetworkProbe {
                     waiter.markSent()
                     connection.send(content: Data(query), completion: .contentProcessed { error in
                         if error != nil { waiter.finish(.unavailable); return }
-                        connection.receiveMessage { data, _, _, error in
-                            if error != nil { waiter.finish(.unavailable); return }
-                            guard let data, DNSProbePacket.matches([UInt8](data), id: id) else {
-                                waiter.finish(.unavailable); return
-                            }
-                            waiter.finish(.reply(waiter.elapsedMS))
-                        }
+                        Self.receiveDNS(connection: connection, waiter: waiter, id: id)
                     })
                 case .failed, .cancelled: waiter.finish(.unavailable)
                 default: break
@@ -134,7 +138,7 @@ enum NetworkProbe {
     /// wire format and this probe's nonce counts.
     static func sampleBeacon(host: String, port: UInt16, beacon: BeaconKind,
                              token: ProbeCancellation?) async -> EchoResult {
-        guard let resolved = await resolveTimed(host) else { return .unavailable }
+        guard let resolved = await resolveTimed(host, token: token) else { return .unavailable }
         guard let nwPort = NWEndpoint.Port(rawValue: port) else { return .unavailable }
         let nonce = UInt64.random(in: UInt64.min...UInt64.max)
         let payload = BeaconPacket.payload(kind: beacon, nonce: nonce)
@@ -151,13 +155,8 @@ enum NetworkProbe {
                     waiter.markSent()
                     connection.send(content: Data(payload), completion: .contentProcessed { error in
                         if error != nil { waiter.finish(.unavailable); return }
-                        connection.receiveMessage { data, _, _, error in
-                            if error != nil { waiter.finish(.unavailable); return }
-                            guard let data,
-                                  BeaconPacket.matches([UInt8](data), kind: beacon, nonce: nonce)
-                            else { waiter.finish(.unavailable); return }
-                            waiter.finish(.reply(waiter.elapsedMS))
-                        }
+                        Self.receiveBeacon(connection: connection, waiter: waiter,
+                                           beacon: beacon, nonce: nonce)
                     })
                 case .failed, .cancelled: waiter.finish(.unavailable)
                 default: break
@@ -173,16 +172,61 @@ enum NetworkProbe {
     /// (the resolver may answer from cache; the UI says so) and
     /// returns one public IPv4. IP literals need no resolution and
     /// report `ms == nil`.
-    static func resolveTimed(_ host: String) async -> (ip: String, ms: Double?)? {
+    /// A stray or mismatched datagram is not a verdict: keep
+    /// receiving until the waiter's deadline. A matching DNS error
+    /// answer (SERVFAIL/REFUSED) is `unavailable`, never a reply.
+    private static func receiveDNS(connection: NWConnection,
+                                   waiter: ProbeWaiter, id: UInt16) {
+        connection.receiveMessage { data, _, _, error in
+            if error != nil { waiter.finish(.unavailable); return }
+            guard let data else {
+                receiveDNS(connection: connection, waiter: waiter, id: id); return
+            }
+            switch DNSProbePacket.responseCode([UInt8](data), id: id) {
+            case .some(0): waiter.finish(.reply(waiter.elapsedMS))
+            case .some: waiter.finish(.unavailable)
+            case .none:
+                receiveDNS(connection: connection, waiter: waiter, id: id)
+            }
+        }
+    }
+
+    private static func receiveBeacon(connection: NWConnection,
+                                      waiter: ProbeWaiter,
+                                      beacon: BeaconKind, nonce: UInt64) {
+        connection.receiveMessage { data, _, _, error in
+            if error != nil { waiter.finish(.unavailable); return }
+            if let data, BeaconPacket.matches([UInt8](data), kind: beacon, nonce: nonce) {
+                waiter.finish(.reply(waiter.elapsedMS))
+            } else {
+                receiveBeacon(connection: connection, waiter: waiter,
+                              beacon: beacon, nonce: nonce)
+            }
+        }
+    }
+
+    /// `getaddrinfo` itself cannot be interrupted, so it runs on a
+    /// background queue and the caller stops waiting after
+    /// `timeoutSeconds` or on cancellation; a late answer is
+    /// discarded. Callers resolve once per measurement, not per
+    /// sample, so at most one abandoned lookup exists at a time.
+    static func resolveTimed(_ host: String,
+                             token: ProbeCancellation? = nil,
+                             timeoutSeconds: Double = 2) async -> (ip: String, ms: Double?)? {
         if PublicIPv4.isPublic(host) { return (host, nil) }
+        if token?.isCancelled == true { return nil }
         return await withCheckedContinuation { continuation in
+            let waiter = ResolveWaiter(continuation: continuation)
+            token?.onCancel { waiter.finish(nil) }
+            DispatchQueue.global(qos: .utility).asyncAfter(
+                deadline: .now() + timeoutSeconds) { waiter.finish(nil) }
             DispatchQueue.global(qos: .utility).async {
                 let start = DispatchTime.now().uptimeNanoseconds
                 guard let ip = resolvePublicIPv4(host) else {
-                    continuation.resume(returning: nil); return
+                    waiter.finish(nil); return
                 }
                 let ms = Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000
-                continuation.resume(returning: (ip, ms))
+                waiter.finish((ip, ms))
             }
         }
     }
@@ -206,6 +250,21 @@ private final class ProbeWaiter: @unchecked Sendable {
         connection.stateUpdateHandler = nil
         connection.cancel()
         continuation.resume(returning: result)
+    }
+}
+
+private final class ResolveWaiter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<(ip: String, ms: Double?)?, Never>?
+    init(continuation: CheckedContinuation<(ip: String, ms: Double?)?, Never>) {
+        self.continuation = continuation
+    }
+    func finish(_ value: (ip: String, ms: Double?)?) {
+        lock.lock()
+        let pending = continuation
+        continuation = nil
+        lock.unlock()
+        pending?.resume(returning: value)
     }
 }
 
@@ -243,6 +302,18 @@ enum ICMPEchoPacket {
         // Datagram ICMP implementations can rewrite the identifier, so compare the complete random payload and sequence.
         return reply[0] == 0 && reply[1] == 0 && checksum(reply) == 0 &&
             Array(reply[6...]) == Array(request[6...])
+    }
+    /// ICMP destination-unreachable (type 3): an explicit refusal,
+    /// classified `unavailable` like a TCP/UDP refusal instead of
+    /// silently counting as packet loss.
+    static func isUnreachable(_ datagram:[UInt8]) -> Bool {
+        guard let first = datagram.first else { return false }
+        var offset = 0
+        if first >> 4 == 4 {
+            offset = Int(first & 0x0f) * 4
+            guard offset >= 20, datagram.count > offset, datagram[9] == 1 else { return false }
+        }
+        return datagram.count > offset && datagram[offset] == 3
     }
 }
 
@@ -364,6 +435,9 @@ extension NetworkProbe {
             guard count > 0, source.sin_family == sa_family_t(AF_INET), source.sin_addr.s_addr == addr.sin_addr.s_addr else { continue }
             if ICMPEchoPacket.matches(Array(buffer.prefix(count)),request:packet) {
                 return .reply(Double(DispatchTime.now().uptimeNanoseconds-start)/1_000_000)
+            }
+            if ICMPEchoPacket.isUnreachable(Array(buffer.prefix(count))) {
+                return .unavailable
             }
         }
         return token?.isCancelled == true ? .cancelled : .timeout

@@ -175,7 +175,9 @@ struct GameRecord: Identifiable, Codable {
     init(kind:ProbeKind,context:GameContext?,label:String,samples:[Double?]) {
         id = UUID()
         date = Date()
-        target = kind == .icmp ? "1.1.1.1" : "1.1.1.1:443"
+        // Endpoint as probed: ICMP has no port, UDP DNS is 53.
+        target = kind == .icmp ? "1.1.1.1"
+            : kind == .udpDNS ? "1.1.1.1:53" : "1.1.1.1:443"
         self.kind = kind
         self.context = context
         self.label = String(label.trimmingCharacters(in:.whitespacesAndNewlines).prefix(40))
@@ -186,16 +188,60 @@ struct GameRecord: Identifiable, Codable {
     init(target:GamingTarget,kind:ProbeKind,context:GameContext?,label:String,samples:[Double?]) {
         id = UUID()
         date = Date()
-        self.target = target.targetDescription
         self.kind = kind
         self.context = context
         self.label = String(label.trimmingCharacters(in:.whitespacesAndNewlines).prefix(40))
         self.samples = samples
-        serverID = target.id
-        serverTitle = target.title
         gameTitle = target.game?.title
         cityTitle = target.city?.title
         targetKind = target.kind
+        if target.kind == .valveRelay {
+            // Valve relay addresses are fetched live and promised
+            // never stored: keep only the pop (dxb/fuj) so records
+            // stay comparable without persisting the address.
+            let pop = Self.valvePop(fromID: target.id)
+            self.target = "وسيط Valve (\(pop)) — العنوان لا يُخزَّن"
+            serverID = "valve-\(pop)"
+            serverTitle = "وسيط Valve — \(target.city?.title ?? pop)"
+        } else {
+            self.target = target.endpointDescription(method: kind)
+            serverID = target.id
+            serverTitle = target.title
+        }
+    }
+    private init(id:UUID,date:Date,target:String,kind:ProbeKind,context:GameContext?,
+                 label:String,samples:[Double?],serverID:String?,serverTitle:String?,
+                 gameTitle:String?,cityTitle:String?,targetKind:GamingTargetKind?) {
+        self.id = id; self.date = date; self.target = target; self.kind = kind
+        self.context = context; self.label = label; self.samples = samples
+        self.serverID = serverID; self.serverTitle = serverTitle
+        self.gameTitle = gameTitle; self.cityTitle = cityTitle
+        self.targetKind = targetKind
+    }
+    static func valvePop(fromID id:String) -> String {
+        let parts = id.split(separator:"-")
+        return parts.count >= 2 ? String(parts[1]) : "relay"
+    }
+    /// Records written before the no-store rule may carry a relay
+    /// address in target/serverID/serverTitle; scrubbing removes it
+    /// while keeping the pop identity for comparison.
+    var scrubbed: GameRecord {
+        guard targetKind == .valveRelay else { return self }
+        let pop = serverID.map(Self.valvePop(fromID:)) ?? "relay"
+        let cleanTarget = "وسيط Valve (\(pop)) — العنوان لا يُخزَّن"
+        let cleanID = "valve-\(pop)"
+        let cleanTitle = "وسيط Valve — \(cityTitle ?? pop)"
+        guard target != cleanTarget || serverID != cleanID
+                || serverTitle != cleanTitle else { return self }
+        return GameRecord(id:id,date:date,target:cleanTarget,kind:kind,
+                          context:context,label:label,samples:samples,
+                          serverID:cleanID,serverTitle:cleanTitle,
+                          gameTitle:gameTitle,cityTitle:cityTitle,
+                          targetKind:targetKind)
+    }
+    var needsScrub: Bool {
+        scrubbed.target != target || scrubbed.serverID != serverID
+            || scrubbed.serverTitle != serverTitle
     }
     var summary: ProbeSummary { ProbeSummary(samples:samples) }
     func comparable(_ other:Self) -> Bool {

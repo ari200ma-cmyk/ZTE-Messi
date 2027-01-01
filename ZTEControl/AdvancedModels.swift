@@ -58,7 +58,7 @@ struct TrafficMeter {
     private(set) var monthlyRX: UInt64?
     private(set) var monthlyTX: UInt64?
     private(set) var sessionSeconds: UInt64?
-    mutating func record(_ f: [String:String], at date: Date) {
+    mutating func record(_ f: [String:String], at date: Date, updatePeaks: Bool = true) {
         let rx = RadioNumber.uint(f["realtime_rx_bytes"])
         let tx = RadioNumber.uint(f["realtime_tx_bytes"])
         sessionRX = rx; sessionTX = tx
@@ -76,8 +76,11 @@ struct TrafficMeter {
             }
         }
         previous = (date,rx,tx)
-        if let down { peakDown = max(peakDown ?? down,down) }
-        if let up { peakUp = max(peakUp ?? up,up) }
+        // Peaks describe ordinary use; a gaming/speed measurement
+        // saturates the link on purpose and must not become the
+        // stored peak (the caller passes updatePeaks: false then).
+        if updatePeaks, let down { peakDown = max(peakDown ?? down,down) }
+        if updatePeaks, let up { peakUp = max(peakUp ?? up,up) }
     }
     private static func rate(before: UInt64?, after: UInt64?, elapsed: Double) -> Double? {
         guard let before, let after, after >= before else { return nil }
@@ -1223,7 +1226,7 @@ struct ProbeSummary {
     // Records decoded from storage are not trusted: impossible
     // samples (negative, non-finite, huge) become gaps so they
     // cannot produce inf or negative averages.
-    private var cleaned: [Double?] {
+    var cleaned: [Double?] {
         samples.prefix(50).map { value in
             guard let value, value.isFinite, (0...10_000).contains(value) else { return nil }
             return value

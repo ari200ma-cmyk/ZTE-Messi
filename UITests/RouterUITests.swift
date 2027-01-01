@@ -10,7 +10,7 @@ final class RouterUITests: XCTestCase {
         // A launch-argument value for the AppStorage key itself would
         // pin professional mode off for the whole run (argument domain
         // outranks writes), so reset through a separate fixture flag.
-        app.launchArguments = ["-AppleLanguages","(ar)","-AppleLocale","ar_SA","-reset-dashboard-professional","-reset-saved-routers"] + arguments
+        app.launchArguments = ["-AppleLanguages","(ar)","-AppleLocale","ar_SA","-reset-dashboard-professional","-reset-saved-routers","-reset-gaming-last-game"] + arguments
         app.launch()
         return app
     }

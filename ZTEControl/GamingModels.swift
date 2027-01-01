@@ -99,13 +99,13 @@ enum GamingGame: String, CaseIterable, Identifiable, Codable {
     var evidenceNote: String {
         switch self {
         case .fortnite:
-            return "ثلاث نقاط ICMP رسمية من Epic: البحرين ومومباي وإسرائيل. نقطة اختبار، ليست بالضرورة خادم مباراتك."
+            return "ثلاث نقاط ping منسوبة إلى Epic (البحرين ومومباي وإسرائيل) وموثقة بحثيًا من مصدر ثالث، لا من وثائق Epic الرسمية. نقطة اختبار، ليست بالضرورة خادم مباراتك."
         case .cs2:
             return "عناوين وسيط Valve تُجلب حيًا من خدمة GetSDRConfig (دبي والفجيرة، حتى عنوانين لكل موقع). الوسيط ليس خادم مباراة، ولا يُعرض تقدير منطقة بدلًا منه."
         case .apex:
-            return "منارة صدى UDP رسمية من Amazon GameLift في البحرين (me-south-1:7770)؛ تقيس منطقة الاستضافة لا خادم مباراة بعينه."
+            return "منارة صدى UDP من Amazon GameLift في البحرين (me-south-1:7770)؛ المصدر يثبت المنارة والمنطقة، ولا يثبت أن Apex تستخدم هذا المضيف بعينه. تقيس منطقة الاستضافة لا خادم مباراة."
         case .siege:
-            return "منارة جودة اتصال رسمية من Microsoft PlayFab في منطقة Azure بالإمارات (UDP 3075)؛ تقيس منطقة الاستضافة لا خادم مباراة بعينه."
+            return "منارة جودة اتصال من Microsoft PlayFab في منطقة Azure بالإمارات (UDP 3075)؛ المصدر يثبت منارة المنطقة، ولا يثبت أن Siege تستخدم هذا المضيف بعينه. تقيس منطقة الاستضافة لا خادم مباراة."
         default:
             return "لا وجهة موثوقة منشورة لهذه اللعبة؛ المعروض تقدير منطقة إلى أقرب نقطة Cloudflare، وليس سيرفر اللعبة."
         }
@@ -119,7 +119,7 @@ enum GamingTargetKind: String, Codable {
     case officialICMP, valveRelay, udpBeacon, regionEstimate, cloudflareNearest, dnsResolver
     var label: String {
         switch self {
-        case .officialICMP: return "نقطة اختبار رسمية للعبة (ICMP)"
+        case .officialICMP: return "نقطة اختبار منسوبة للعبة (ICMP) — توثيق بحثي من مصدر ثالث"
         case .valveRelay: return "وسيط Valve (ليس خادم مباراة)"
         case .udpBeacon: return "منارة صدى لمنطقة الاستضافة (ليست خادم مباراة)"
         case .regionEstimate: return "تقدير منطقة — ليس سيرفر اللعبة"
@@ -171,6 +171,18 @@ struct GamingTarget: Identifiable, Equatable {
         if let port { return "\(host):\(port)" }
         return host
     }
+    /// Endpoint as actually probed by `method`: ICMP has no port,
+    /// UDP DNS is always 53 and TCP uses the target port (443 for
+    /// the Cloudflare estimate). Showing the catalog port for every
+    /// method would label an ICMP/DNS record as :443.
+    func endpointDescription(method: ProbeKind) -> String {
+        switch method {
+        case .icmp: return host
+        case .tcp: return "\(host):\(port ?? 443)"
+        case .udpDNS: return "\(host):53"
+        case .udpBeacon: return port.map { "\(host):\($0)" } ?? host
+        }
+    }
     /// Arabic display name for the stored server-type code; the raw
     /// code (pingHost, udpBeacon…) never reaches the screen.
     var serverTypeLabel: String? { serverType.map(GamingServerType.label) }
@@ -180,7 +192,7 @@ struct GamingTarget: Identifiable, Equatable {
 enum GamingServerType {
     static func label(_ code: String) -> String {
         switch code {
-        case "pingHost": return "نقطة اختبار رسمية"
+        case "pingHost": return "نقطة اختبار موثقة بحثيًا (مصدر ثالث)"
         case "udpBeacon": return "منارة صدى لمنطقة الاستضافة"
         case "valveRelay": return "وسيط اتصال يُجلب حيًا"
         case "regionEstimate": return "تقدير منطقة"
@@ -249,11 +261,75 @@ enum GamingCatalog {
         guard let url = Bundle.main.url(forResource: "GameServers", withExtension: "json"),
               let data = try? Data(contentsOf: url),
               let db = try? JSONDecoder().decode(GameServerDatabase.self, from: data),
-              db.schemaVersion == 1, db.entries.count >= 10,
-              Set(db.entries.map(\.game)).count == GamingGame.allCases.count,
-              db.entries.allSatisfy({ $0.gameValue != nil && $0.verifiedAt == verifiedAt })
+              isValidDatabase(db)
         else { return nil }
         return db.entries
+    }
+
+    /// Strict shape check for the bundled database: a damaged or
+    /// edited resource must fall back to the mirrored table instead
+    /// of surfacing a guessed host, a wrong port/protocol pair or a
+    /// stored live-relay address. Pure, so checks can exercise it.
+    static func isValidDatabase(_ db: GameServerDatabase) -> Bool {
+        guard db.schemaVersion == 1, db.verifiedAt == verifiedAt,
+              !db.note.isEmpty, db.entries.count == 13,
+              Set(db.entries.map(\.id)).count == db.entries.count,
+              Set(db.entries.map(\.game)) == Set(GamingGame.allCases.map(\.rawValue)),
+              db.entries.filter(\.measurable).count == 7
+        else { return false }
+        return db.entries.allSatisfy(isValidEntry)
+    }
+
+    static func isValidEntry(_ entry: GameServerEntry) -> Bool {
+        guard entry.gameValue != nil, entry.verifiedAt == verifiedAt,
+              !entry.id.isEmpty, !entry.region.isEmpty,
+              !entry.source.isEmpty, !entry.note.isEmpty,
+              entry.sourceURL.map({ $0.hasPrefix("https://") }) ?? true
+        else { return false }
+        switch entry.availability {
+        case "static":
+            guard entry.measurable, let host = entry.host,
+                  isHostname(host) else { return false }
+            switch entry.serverType {
+            case "pingHost":
+                return entry.protocolName == "ICMP" && entry.port == nil
+            case "udpBeacon":
+                return entry.protocolName == "UDP"
+                    && entry.port.map({ (1...65535).contains($0) }) == true
+            default:
+                return false
+            }
+        case "live":
+            // Live relays are fetched, never stored in the database.
+            return entry.measurable && entry.host == nil && entry.port == nil
+                && entry.game == GamingGame.cs2.rawValue
+                && entry.serverType == "valveRelay"
+                && entry.protocolName == "ICMP"
+                && entry.sourceURL != nil
+        case "none":
+            return !entry.measurable && entry.host == nil
+                && entry.port == nil && entry.protocolName == nil
+                && entry.serverType == "none"
+        default:
+            return false
+        }
+    }
+
+    /// A dotted hostname of DNS labels, never an IP literal: static
+    /// destinations are documented names, and a bare address in the
+    /// database would be an undocumented stored target.
+    static func isHostname(_ host: String) -> Bool {
+        guard host.count <= 253, host.contains("."),
+              !PublicIPv4.isPublic(host) else { return false }
+        return host.split(separator: ".", omittingEmptySubsequences: false)
+            .allSatisfy { label in
+                !label.isEmpty && label.count <= 63
+                    && !label.hasPrefix("-") && !label.hasSuffix("-")
+                    && label.utf8.allSatisfy {
+                        (48...57).contains($0) || (65...90).contains($0)
+                            || (97...122).contains($0) || $0 == 45
+                    }
+            }
     }
 
     static func entries(for game: GamingGame) -> [GameServerEntry] {
@@ -346,17 +422,17 @@ enum GamingCatalog {
               "بحث موثق 2027-01-01: لا اسم مضيف منشور لخادم PUBG", nil, "none", false, "none"),
         entry("fortnite-bah", .fortnite, "الشرق الأوسط — البحرين", "المنامة",
               "ping-bah.ds.on.epicgames.com", nil, "ICMP",
-              "Epic Games — نقطة ping منشورة للمنطقة الفرعية (موثقة بحثيًا)",
+              "نقطة ping منسوبة إلى Epic وموثقة بحثيًا من مصدر ثالث (ExitLag)، لا وثائق Epic رسمية",
               "https://www.exitlag.com/blog/fortnite-middle-east-servers-2026/",
               "pingHost", true, "static"),
         entry("fortnite-mum", .fortnite, "الشرق الأوسط — مومباي", "مومباي",
               "ping-mum.ds.on.epicgames.com", nil, "ICMP",
-              "Epic Games — نقطة ping منشورة للمنطقة الفرعية (موثقة بحثيًا)",
+              "نقطة ping منسوبة إلى Epic وموثقة بحثيًا من مصدر ثالث (ExitLag)، لا وثائق Epic رسمية",
               "https://www.exitlag.com/blog/fortnite-middle-east-servers-2026/",
               "pingHost", true, "static"),
         entry("fortnite-il", .fortnite, "الشرق الأوسط — إسرائيل", "إسرائيل",
               "ping-il.ds.on.epicgames.com", nil, "ICMP",
-              "Epic Games — نقطة ping منشورة للمنطقة الفرعية (موثقة بحثيًا)",
+              "نقطة ping منسوبة إلى Epic وموثقة بحثيًا من مصدر ثالث (ExitLag)، لا وثائق Epic رسمية",
               "https://www.exitlag.com/blog/fortnite-middle-east-servers-2026/",
               "pingHost", true, "static"),
         entry("apex-me-south-1-beacon", .apex, "AWS me-south-1 — البحرين", "المنامة",
@@ -431,8 +507,32 @@ struct DiscoveryResult: Identifiable, Equatable {
     let samples: [Double?]
     let note: String
     var unavailable: Bool = false
+    /// Method actually used, so selecting the row restores it
+    /// instead of keeping a method the target cannot use.
+    var method: ProbeKind? = nil
+    /// True when the discovery time budget ran out before this
+    /// destination was measured: a partial scan, never ranked as
+    /// if complete.
+    var partial: Bool = false
     var summary: ProbeSummary { ProbeSummary(samples: samples) }
     var measured: Bool { !samples.isEmpty }
+}
+
+/// Time budget for one discovery scan. Worst case per destination
+/// is samples x (timeout + interval); without a cap a scan of nine
+/// destinations can run for minutes. Destinations past the budget
+/// are reported partial instead of silently extending the scan.
+enum GamingDiscoveryPlan {
+    static let budgetSeconds: Double = 150
+    static func worstCaseSeconds(targetCount: Int) -> Double {
+        Double(targetCount * GamingCatalog.discoverySampleCount) * 2.4
+    }
+    static func remainingSeconds(startedAt: Date, now: Date) -> Double {
+        max(0, budgetSeconds - now.timeIntervalSince(startedAt))
+    }
+    static func isExpired(startedAt: Date, now: Date) -> Bool {
+        remainingSeconds(startedAt: startedAt, now: now) <= 0
+    }
 }
 
 enum GamingRanking {
@@ -505,12 +605,12 @@ extension ProbeSummary {
         guard sent > 0 else { return nil }
         guard let median else { return 0 }
         let tolerance = max(10, median * 0.15)
-        let stable = samples.prefix(50).compactMap { $0 }
-            .filter { $0.isFinite && abs($0 - median) <= tolerance }.count
+        let stable = cleaned.compactMap { $0 }
+            .filter { abs($0 - median) <= tolerance }.count
         return 100 * Double(stable) / Double(sent)
     }
     static let stabilityDefinition =
-        "الاستقرار: نسبة العينات المرسلة التي ردّت ضمن ±10ms أو ±15% من الوسيط (الأكبر)؛ فقد الحزم يخفضه."
+        "الاستقرار: من العينات المرسلة (حتى 50)، نسبة الردود الصالحة الواقعة ضمن ±الأكبر من 10ms أو 15% من وسيط الردود؛ المهلة والقيم غير الصالحة تخفضه، وبلا أي رد يكون 0%."
 }
 
 /// Arabic diagnosis that relates a measurement to the router radio
@@ -673,10 +773,19 @@ enum DNSProbePacket {
         bytes.append(contentsOf: [0, 0x00, 0x01, 0x00, 0x01]) // root, A, IN
         return bytes
     }
-    static func matches(_ reply: [UInt8], id: UInt16) -> Bool {
-        guard reply.count >= 12 else { return false }
+    /// Response code of a reply with a matching id, nil when the
+    /// datagram is not an answer to this query at all. SERVFAIL /
+    /// REFUSED (rcode != 0) is an explicit error answer, not a
+    /// successful reply and not packet loss.
+    static func responseCode(_ reply: [UInt8], id: UInt16) -> Int? {
+        guard reply.count >= 12 else { return nil }
         let replyID = UInt16(reply[0]) << 8 | UInt16(reply[1])
-        return replyID == id && reply[2] & 0x80 != 0
+        guard replyID == id, reply[2] & 0x80 != 0,
+              reply[2] & 0x78 == 0 else { return nil }
+        return Int(reply[3] & 0x0F)
+    }
+    static func matches(_ reply: [UInt8], id: UInt16) -> Bool {
+        responseCode(reply, id: id) == 0
     }
 }
 
@@ -689,7 +798,44 @@ enum CloudflareSpeed {
     /// Sequential payload sizes; the whole test stays under ~75 MB.
     static let downloadSizes = [100_000, 1_000_000, 10_000_000, 25_000_000]
     static let uploadSizes = [100_000, 1_000_000, 10_000_000]
-    static var maximumBytes: Int { downloadSizes.reduce(0, +) + uploadSizes.reduce(0, +) }
+    /// Payload bytes plus a fixed allowance for the trace, idle
+    /// and loaded latency probes and HTTP overhead, so the data
+    /// warning shown before the test never understates it.
+    static var maximumBytes: Int {
+        downloadSizes.reduce(0, +) + uploadSizes.reduce(0, +) + 1_000_000
+    }
+    /// Hard cap for a small HTTP response (trace / latency probe).
+    static let smallResponseCap = 65_536
+
+    /// Reported rate comes from the largest payload only; smaller
+    /// payloads are ramp-up and taking the maximum across sizes
+    /// would report a short burst as the line rate.
+    static func reportedMbps(_ runs: [(bytes: Int, seconds: Double)]) -> Double? {
+        guard let largest = runs.max(by: { $0.bytes < $1.bytes }) else { return nil }
+        return mbps(bytes: largest.bytes, seconds: largest.seconds)
+    }
+
+    /// A download body is capped at the payload asked for and must
+    /// deliver at least 90% of it: a padded/oversized body is
+    /// refused outright and a badly truncated one is not a
+    /// measurement of that size.
+    static func isValidDownload(bytes: Int, expected: Int) -> Bool {
+        expected > 0 && bytes <= expected && bytes * 10 >= expected * 9
+    }
+    static func isValidSmallResponse(bytes: Int) -> Bool {
+        (0...smallResponseCap).contains(bytes)
+    }
+
+    /// Loaded-latency samples count only when the probe both
+    /// started and finished while the large download was still in
+    /// flight; a probe finishing after it (the tail) measured an
+    /// idle link and must not dilute the loaded figure.
+    static func loadedSamples(
+        _ probes: [(started: UInt64, finished: UInt64, value: Double?)],
+        downloadFinished: UInt64
+    ) -> [Double?] {
+        probes.filter { $0.finished <= downloadFinished }.map(\.value)
+    }
 
     static func downloadURL(bytes: Int) -> URL? {
         URL(string: "https://speed.cloudflare.com/__down?bytes=\(bytes)")

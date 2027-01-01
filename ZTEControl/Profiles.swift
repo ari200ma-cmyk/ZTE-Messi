@@ -149,14 +149,24 @@ enum FixtureClock {
     @Published private(set) var gameRecords = [GameRecord]()
     private var measuringContext: GameContext?
     private var historyKey: String? { connected.map { "gaming.v1." + $0.id.uuidString } }
-    func clearGames() {
+    @discardableResult
+    func clearGames() -> Bool {
+        guard !gamingBusy, !probing else { return false }
         gameRecords = []
         if let historyKey { UserDefaults.standard.removeObject(forKey:historyKey) }
+        return true
     }
-    func saveGame(_ record:GameRecord) {
-        guard let historyKey else { return }
-        gameRecords = Array(([record] + gameRecords).prefix(50))
-        if let data = try? JSONEncoder().encode(gameRecords) { UserDefaults.standard.set(data,forKey:historyKey) }
+    /// Returns false instead of silently dropping the record when
+    /// there is no router profile to save under or encoding fails,
+    /// so callers never announce a save that did not happen.
+    @discardableResult
+    func saveGame(_ record:GameRecord) -> Bool {
+        guard let historyKey else { return false }
+        let updated = Array(([record.scrubbed] + gameRecords.map(\.scrubbed)).prefix(50))
+        guard let data = try? JSONEncoder().encode(updated) else { return false }
+        gameRecords = updated
+        UserDefaults.standard.set(data,forKey:historyKey)
+        return true
     }
     private var scanStartedAt: Date?
     /// Set by GamingStore while a gaming/speed measurement runs, so the
@@ -420,9 +430,12 @@ enum FixtureClock {
         // the offline fixture returns, or fixture tests would
         // keep a previous run's favorites.
         if CommandLine.arguments.contains("-reset-saved-routers") {
-            for key in [storeKey,"favoriteLTE","favoriteNR","jointFavoriteLTE","jointFavoriteNR"] {
+            for key in [storeKey,"favoriteLTE","favoriteNR","jointFavoriteLTE","jointFavoriteNR","gaming.lastGame"] {
                 UserDefaults.standard.removeObject(forKey:key)
             }
+        }
+        if CommandLine.arguments.contains("-reset-gaming-last-game") {
+            UserDefaults.standard.removeObject(forKey:"gaming.lastGame")
         }
         // Reset before the first frame too: the dashboard's onAppear
         // reset let one professional-mode frame render first.
@@ -577,7 +590,13 @@ enum FixtureClock {
             note(.connection,.connected)
             if let historyKey, let data = UserDefaults.standard.data(forKey:historyKey),
                let saved = try? JSONDecoder().decode([GameRecord].self,from:data) {
-                gameRecords = Array(saved.prefix(50))
+                // Scrub any relay address stored by older builds and
+                // rewrite the history without it.
+                gameRecords = Array(saved.prefix(50)).map(\.scrubbed)
+                if saved.contains(where:\.needsScrub),
+                   let cleaned = try? JSONEncoder().encode(gameRecords) {
+                    UserDefaults.standard.set(cleaned,forKey:historyKey)
+                }
             }
             message = "جارٍ قراءة الراوتر…"
             startPolling(immediate: true)
@@ -969,7 +988,7 @@ enum FixtureClock {
         }
         if gamingBusy { gamingContextCheck?() }
         cellLog.record(snapshot,at:date)
-        traffic.record(snapshot,at:date)
+        traffic.record(snapshot,at:date,updatePeaks:!gamingBusy)
         signalHistory.append(SignalSample(fields:snapshot,date:date))
         if signalHistory.count > 120 { signalHistory.removeFirst(signalHistory.count-120) }
         let reading = NeighborReading(fields:snapshot,at:date)
@@ -1206,7 +1225,9 @@ enum FixtureClock {
                 self.probeMessage = "تعذّر تأكيد الحالة النهائية."
                 return
             }
-            self.saveGame(GameRecord(kind:kind,context:self.measuringContext,label:label,samples:self.probeSamples))
+            if !self.saveGame(GameRecord(kind:kind,context:self.measuringContext,label:label,samples:self.probeSamples)) {
+                self.probeMessage = "اكتمل القياس لكن تعذّر حفظه في سجل هذا الراوتر."
+            }
             if kind == .icmp && self.probeSamples.compactMap({$0}).isEmpty {
                 self.probeMessage = "لم تصل ردود ICMP؛ قد يحجبها المشغل أو الوجهة."
             }
