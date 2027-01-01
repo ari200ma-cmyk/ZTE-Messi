@@ -825,7 +825,7 @@ struct BandView: View {
                     // are built, so a single pin can clamp short
                     // of the top; re-pin without animation until
                     // the estimate converges.
-                    for _ in 0..<10 {
+                    for _ in 0..<30 {
                         guard !Task.isCancelled else { return }
                         withTransaction(Transaction(animation:nil)) {
                             scrollPosition.scrollTo(target,anchor:.top)

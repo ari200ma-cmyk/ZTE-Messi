@@ -42,3 +42,31 @@ _advanced=(root/'ZTEControl/AdvancedModels.swift').read_text()
 assert 'SET_BEARER_PREFERENCE#forwarded' in _advanced
 assert 'contains("strBearerPreference")' not in _advanced
 print('PASS: documented modes require forwarding wrapper')
+
+# Every verify* check defined in the Swift check files must be
+# called from the check entry point (or another check); a defined
+# but uncalled check silently proves nothing.
+_checks = {name: (root/'Tests'/name).read_text()
+           for name in ('ProtocolChecks.swift','TransportChecks.swift','AdvancedChecks.swift')}
+_defined = set()
+for _text in _checks.values():
+    _defined |= set(re.findall(r'func (verify\w+)\s*\(', _text))
+_called = set()
+for _text in _checks.values():
+    _called |= set(re.findall(r'(?<!func )(verify\w+)\s*\(', _text))
+_uncalled = sorted(_defined - _called)
+assert not _uncalled, f'verify* checks defined but never called: {_uncalled}'
+print(f'PASS: {len(_defined)} verify* checks defined and all called')
+
+# UI test and snapshot counts are pinned: dropping a test or a
+# snapshot must be a deliberate, reviewed change to these numbers.
+_ui_tests = re.findall(r'^\s*func (test\w+)\s*\(', tests, re.M)
+assert len(_ui_tests) == 23, f'UI test count changed: {len(_ui_tests)} {_ui_tests}'
+assert len(set(_ui_tests)) == len(_ui_tests), 'duplicate UI test names'
+_snapshots_py = (root/'Tests/ui_snapshots.py').read_text()
+_snapshot_names = re.findall(r'"((?:home|rtl)-[\w-]+)"', _snapshots_py.split('NAMES = (',1)[1].split(')',1)[0])
+assert len(_snapshot_names) == 10, f'snapshot count changed: {_snapshot_names}'
+_retained = set(re.findall(r'retainScreenshot\("([\w-]+)"', tests))
+_retained |= {'rtl-band-shortcuts-320pt-accessibility2','rtl-band-grid-320pt-accessibility2'}
+assert _retained == set(_snapshot_names), (_retained, _snapshot_names)
+print(f'PASS: {len(_ui_tests)} UI tests and {len(_snapshot_names)} snapshots pinned')

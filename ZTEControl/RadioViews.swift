@@ -492,7 +492,7 @@ struct CellsView: View {
                 Picker("القائمة",selection:listSelection) {
                     Text("الحالية").tag(0)
                     Text("المجاورة").tag(1)
-                    Text("السجل").tag(2)
+                    Text("السجل").tag(2).accessibilityIdentifier("cells-list-history")
                 }.pickerStyle(.segmented).frame(minHeight:44)
                     .accessibilityLabel("القائمة")
                 if section == 2 || section == 3 {
@@ -500,7 +500,7 @@ struct CellsView: View {
                         .accessibilityAddTraits(.isHeader)
                     Picker("نوع السجل",selection:$section) {
                         Text("الخلايا المتصلة").tag(2)
-                        Text("الجوار المبلّغ عنه").tag(3)
+                        Text("الجوار المبلّغ عنه").tag(3).accessibilityIdentifier("cells-history-neighbors")
                     }.pickerStyle(.segmented).frame(minHeight:44)
                         .accessibilityLabel("نوع السجل")
                         .accessibilityIdentifier("cell-history-source")
