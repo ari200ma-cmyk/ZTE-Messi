@@ -1,4 +1,4 @@
-import zipfile, sys, os, hashlib, struct, plistlib
+import zipfile, sys, os, hashlib, struct, plistlib, json
 from pathlib import Path
 from artifact_path import artifact_path
 path = Path(sys.argv[1])
@@ -26,6 +26,11 @@ with zipfile.ZipFile(path) as archive:
     assert plist["CFBundleSupportedPlatforms"] == ["iPhoneOS"] and plist["UIDeviceFamily"] == [1]
     assert plist["MinimumOSVersion"] == "16.0" and plist["NSLocalNetworkUsageDescription"]
     assert plist["CFBundleExecutable"] == "ZTEControl" and root+"Assets.car" in names
+    # The gaming catalog is loaded from the bundle at runtime; an
+    # IPA without it would silently fall back to the mirrored table.
+    assert root+"GameServers.json" in names, "GameServers.json missing from IPA"
+    _game_db = json.loads(archive.read(root+"GameServers.json"))
+    assert _game_db["schemaVersion"] == 1 and len(_game_db["entries"]) == 13
     ats = plist.get("NSAppTransportSecurity", {})
     assert ats.get("NSAllowsArbitraryLoads") is not True, "ATS must not allow arbitrary loads"
     assert ats.get("NSAllowsLocalNetworking") is True, "ATS local networking must stay explicit"
@@ -52,7 +57,7 @@ report = f"""### zte Messi {version} ({build}) — IPA file inspection only
 - This script inspected only the IPA file passed to it; it did not run project, protocol, transport, model, command-fixture or UI tests, and it does not report their results
 - Checked: filename matches the expected review artifact name; archive integrity (`testzip`), no duplicate entries, entries confined to `Payload/ZTEControl.app/` with no `..` path components, and no `_CodeSignature/`, provisioning profile, entitlements, certificate, key or Swift-source entries anywhere in the archive
 - Checked ATS in `Info.plist`: arbitrary loads not allowed, local networking explicitly allowed, no ATS exception domains
-- Checked `Info.plist`: bundle identifier, display name, version/build matching the source plist, `iPhoneOS` platform, iPhone device family, minimum OS 16.0, local-network usage description, executable name, and presence of `Assets.car`
+- Checked `Info.plist`: bundle identifier, display name, version/build matching the source plist, `iPhoneOS` platform, iPhone device family, minimum OS 16.0, local-network usage description, executable name, and presence of `Assets.car` and a valid `GameServers.json` (schema 1, 13 entries)
 - Checked the executable: execute permission bit, arm64 Mach-O executable header, well-formed load commands with iOS as the sole build-version platform, and absence of the simulator fixture arguments and `DO-NOT-SAVE` marker listed in this script
 - No live device or router test was performed by this script
 - SHA-256 `{hashlib.sha256(path.read_bytes()).hexdigest()}`

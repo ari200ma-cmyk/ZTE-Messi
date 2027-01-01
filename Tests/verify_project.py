@@ -24,8 +24,17 @@ definitions=set(re.findall(r'^\s*([A-F0-9]{24}) =',pbx,re.M))
 references=set(re.findall(r'\b[A-F0-9]{24}\b',pbx))
 assert references==definitions,(references-definitions,definitions-references)
 for path in re.findall(r'path = ([\w.]+);',pbx):
-    if path.endswith(('.swift','.plist','.xcassets')):
+    if path.endswith(('.swift','.plist','.xcassets','.json')):
         assert (root/'ZTEControl'/path).exists() or (root/'UITests'/path).exists(),path
+# GameServers.json must be copied into the app bundle, not merely
+# referenced: its PBXBuildFile must sit in a Resources phase.
+_game_ref=re.search(r'([A-F0-9]{24}) = \{isa = PBXFileReference;[^}]*path = GameServers\.json;',pbx)
+assert _game_ref,'GameServers.json file reference missing'
+_game_build=re.search(r'([A-F0-9]{24}) = \{isa = PBXBuildFile; fileRef = '+_game_ref.group(1)+r';\}',pbx)
+assert _game_build,'GameServers.json build file missing'
+assert any(_game_build.group(1) in phase for phase in
+           re.findall(r'isa = PBXResourcesBuildPhase;[^}]*files = \(([^)]*)\);',pbx)),(
+    'GameServers.json is not in a Resources build phase')
 # Reverse direction: a Swift file on disk that never entered the
 # project would silently not compile into the app or tests.
 _pbx_swift=set(re.findall(r'path = ([\w]+\.swift);',pbx))
