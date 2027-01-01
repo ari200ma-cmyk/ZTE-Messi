@@ -45,12 +45,18 @@ enum Credentials {
     static func write(_ password: String, for id: UUID) -> Bool {
         let base = query(id)
         let data = Data(password.utf8)
-        let result = SecItemUpdate(base as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+        // Re-assert protection on update too: an item created by an
+        // older build or restored from backup keeps its old
+        // accessibility unless the update sets it again.
+        let result = SecItemUpdate(base as CFDictionary,
+                                   [kSecValueData as String: data,
+                                    kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly] as CFDictionary)
         if result == errSecSuccess { return true }
         guard result == errSecItemNotFound else { return false }
         var new = base
         new[kSecValueData as String] = data
         new[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        new[kSecAttrSynchronizable as String] = false
         return SecItemAdd(new as CFDictionary, nil) == errSecSuccess
     }
     static func read(_ id: UUID) -> String? {
@@ -61,7 +67,10 @@ enum Credentials {
         guard SecItemCopyMatching(q as CFDictionary, &result) == errSecSuccess, let data = result as? Data else { return nil }
         return String(data: data, encoding: .utf8)
     }
-    static func remove(_ id: UUID) { SecItemDelete(query(id) as CFDictionary) }
+    static func remove(_ id: UUID) -> Bool {
+        let result = SecItemDelete(query(id) as CFDictionary)
+        return result == errSecSuccess || result == errSecItemNotFound
+    }
 }
 
 /// Simulator UI-test fixtures keep live freshness logic, but any clock
@@ -379,6 +388,11 @@ enum FixtureClock {
                 UserDefaults.standard.removeObject(forKey:key)
             }
         }
+        // Reset before the first frame too: the dashboard's onAppear
+        // reset let one professional-mode frame render first.
+        if CommandLine.arguments.contains("-reset-dashboard-professional") {
+            UserDefaults.standard.removeObject(forKey:"messi.dashboard.professional")
+        }
         if CommandLine.arguments.contains("-offline-radio") {
             // No RouterAPI or Keychain access for simulator UI tests. A light
             // heartbeat keeps the fixture reading inside the freshness window
@@ -446,7 +460,8 @@ enum FixtureClock {
     func save(name: String, address: String, password: String, existing: RouterProfile?) throws -> RouterProfile {
         let normalized = try RouterProtocol.localURL(address: address).host!
         let id = existing?.id ?? UUID()
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanName = String(name.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) })
+        let trimmed = String(cleanName.trimmingCharacters(in: .whitespacesAndNewlines).prefix(64))
         let profile = RouterProfile(id: id, name: trimmed.isEmpty ? "ZTE MC801A" : trimmed, address: normalized)
         if let previous = existing, previous.address != normalized {
             guard connected?.id != previous.id else {
@@ -470,8 +485,15 @@ enum FixtureClock {
     func remove(_ p: RouterProfile) async {
         guard !busy else { message = "عملية جارية الآن. انتظر انتهاءها ثم احذف الراوتر."; return }
         if connected?.id == p.id { await disconnect() }
+        // The delete dialog promises the password goes too; if
+        // Keychain refuses, keep the profile and say so instead of
+        // leaving an orphaned password behind silently.
+        guard Credentials.remove(p.id) else {
+            message = "تعذر حذف كلمة المرور من Keychain، فلم يُحذف الجهاز. حاول مرة أخرى."
+            return
+        }
         UserDefaults.standard.removeObject(forKey:"gaming.v1." + p.id.uuidString)
-        profiles.removeAll { $0.id == p.id }; Credentials.remove(p.id); persist()
+        profiles.removeAll { $0.id == p.id }; persist()
     }
     func connect(_ p: RouterProfile) async {
         guard foreground, !busy, profiles.contains(p) else { return }
@@ -829,7 +851,7 @@ enum FixtureClock {
             return
         }
         guard !radio.modeBlocksDual else {
-            combinedResult = "وضع الشبكة الحالي يمنع الدمج. اختر Auto أو 5G NSA من لوحة الراوتر أولاً."
+            combinedResult = "وضع الشبكة الحالي يمنع الدمج. اختر تلقائي أو 5G NSA من وضع الشبكة في التطبيق أولًا."
             return
         }
         guard let device = connected?.id else { return }
@@ -1029,6 +1051,7 @@ enum FixtureClock {
     }
     var canRestart:Bool { canApply && capabilities.reboot }
     var restartHint:String {
+        if connected == nil { return "اتصل بالراوتر أولًا قبل إعادة التشغيل" }
         if capabilities.serviceRead == .expired { return ServiceRead.expired.label }
         if needsRecoveryProof { return "يلزم تأكيد جلسة الإدارة قبل إعادة التشغيل" }
         if !targetVerified { return "يلزم تأكيد طراز MC801A" }

@@ -23,3 +23,9 @@ missing = [i for i in sorted(queried)
            if i not in source and not any(i.startswith(p) for p in prefixes)]
 assert not missing, f'UI test identifiers missing from app: {missing}'
 print(f'PASS: {len(queried)} UI test identifiers resolve in app source')
+# FixtureClock must stay DEBUG-simulator-only: an unconditional
+# freeze would stop production clocks and no other gate notices.
+_profiles=(root/'ZTEControl/Profiles.swift').read_text()
+_clock=_profiles.split('enum FixtureClock',1)[1].split('}',1)[0]
+assert '#if DEBUG && targetEnvironment(simulator)' in _clock and '"-offline-radio"' in _clock
+print('PASS: FixtureClock stays behind DEBUG simulator fixture')

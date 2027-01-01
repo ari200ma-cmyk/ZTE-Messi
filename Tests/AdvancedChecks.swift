@@ -127,9 +127,9 @@ import Foundation
     precondition(Set(cells.map(\.id)).count == 4)
     precondition(cells[0].metrics[.rssi] == -61 && cells[0].metrics[.sinr] == nil)
     precondition(cells[1].metrics[.rsrq] == -15 && cells[1].bandwidth == nil)
-    // One signal record for two secondaries matches positionally; the
-    // trailing carrier stays blank instead of blanking both.
-    precondition(cells[2].metrics[.rsrp] == -90 && cells[2].metrics[.sinr] == 9)
+    // One signal record for two secondaries cannot be attributed
+    // safely, so both stay blank rather than guessing positionally.
+    precondition(cells[2].metrics[.rsrp] == nil && cells[2].metrics[.sinr] == nil)
     precondition(cells[3].metrics[.rsrp] == nil && cells[3].metrics[.sinr] == nil)
     // Real-firmware shape from the device report: B1 + B3 CA + n77 NSA,
     // while the three configured-mode fields disagree with each other.

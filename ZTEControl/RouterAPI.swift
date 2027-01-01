@@ -462,6 +462,26 @@ actor RouterAPI {
         session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
     }
     func metricsSnapshot() -> RouterRequestMetrics? { transportDelegate.metricsSnapshot() }
+    // Stream with a hard byte cap: a wrong or hostile device on the
+    // LAN must not be able to exhaust memory before any size check.
+    private func cappedData(_ req:URLRequest,cap:Int,oversized:Error) async throws -> (Data,URLResponse) {
+        #if os(macOS)
+        guard let simulation else { throw RouterError.invalidResponse }
+        let (data,response) = try await simulation(req)
+        guard data.count <= cap else { throw oversized }
+        return (data,response)
+        #else
+        let (bytes,response) = try await session.bytes(for:req)
+        if response.expectedContentLength > Int64(cap) { throw oversized }
+        var data = Data()
+        data.reserveCapacity(min(cap,65_536))
+        for try await byte in bytes {
+            data.append(byte)
+            if data.count > cap { throw oversized }
+        }
+        return (data,response)
+        #endif
+    }
     private func invalidateSession() {
         generation += 1
         authenticated = false
@@ -574,16 +594,8 @@ actor RouterAPI {
         }
         req.httpShouldHandleCookies = false
         if write && !isLogin && !bypassAuthorization { try requireFreshAuthorization() }
-        let data: Data
-        let response: URLResponse
-        #if os(macOS)
-        guard let simulation else { throw RouterError.invalidResponse }
         onDispatch?()
-        (data, response) = try await simulation(req)
-        #else
-        onDispatch?()
-        (data, response) = try await session.data(for: req)
-        #endif
+        let (data, response) = try await cappedData(req,cap:1_000_000,oversized:RouterError.invalidResponse)
         // A write reply that already arrived is reported as-is even if
         // the task was cancelled or the session generation moved on:
         // discarding an accepted reply would invite a duplicate command.
@@ -613,9 +625,16 @@ actor RouterAPI {
             // is tolerated by reads but can fail write authentication.
             stok = token.value.trimmingCharacters(in: CharacterSet(charactersIn: "\"' \t"))
         }
+        // A JSON boolean must never become "1" (a band mask!), and a
+        // JSON number for a hex-semantic field must not be
+        // re-parsed as hex text: 30 would become PCI 48.
+        let hexKeys:Set<String> = ["lte_band_lock","lte_pci","nr5g_pci","cell_id",
+                                   "nr5g_cell_id","Z5g_CELL_ID","lte_pci_lock","lte_earfcn_lock"]
         return object.reduce(into: Fields()) { acc, pair in
             if let s = pair.value as? String { acc[pair.key] = s }
-            else if let n = pair.value as? NSNumber { acc[pair.key] = n.stringValue }
+            else if let n = pair.value as? NSNumber,
+                    CFGetTypeID(n) != CFBooleanGetTypeID(),
+                    !hexKeys.contains(pair.key) { acc[pair.key] = n.stringValue }
         }
     }
     private func read(_ cmd: String, multiData:Bool = true) async throws -> Fields {
@@ -1053,14 +1072,7 @@ actor RouterAPI {
         req.setValue(base.absoluteString + "/",forHTTPHeaderField:"Referer")
         req.setValue("stok=" + stok,forHTTPHeaderField:"Cookie")
         req.httpShouldHandleCookies = false
-        let data: Data
-        let response: URLResponse
-        #if os(macOS)
-        guard let simulation else { throw RouterError.invalidResponse }
-        (data,response) = try await simulation(req)
-        #else
-        (data,response) = try await session.data(for:req)
-        #endif
+        let (data,response) = try await cappedData(req,cap:4_000_000,oversized:ServiceRead.oversized)
         try Task.checkCancellation()
         guard generation == original else { throw RouterError.noSession }
         guard let http = response as? HTTPURLResponse else { throw RouterError.invalidResponse }

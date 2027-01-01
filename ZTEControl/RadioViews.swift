@@ -9,8 +9,9 @@ struct DiagnosticReportView: View {
     @ObservedObject var store: RouterStore
     private var connectionLabel: String {
         if store.connected == nil { return "غير متصل بالراوتر" }
+        if let reason = store.readOnlyReason { return reason }
         if store.lastUpdate == nil { return "بانتظار قراءة موثوقة" }
-        return store.readingFresh ? "متصل" : "قراءة سابقة · الجلسة غير مؤكدة الآن"
+        return store.readingFresh ? "متصل" : "قراءة سابقة"
     }
 
     var body: some View {
@@ -531,8 +532,8 @@ struct CellsView: View {
                             .accessibilityIdentifier("neighbor-scan-results")
                     }
                 }
-                if section == 2 { Text("آخر ظهور لأحدث 128 خلية نشطة ضمن آخر 120 قراءة.").font(.caption) }
-                if section == 3 { Text("آخر 256 خلية جوار رصدها الراوتر خلال هذا الاتصال.").font(.caption) }
+                if section == 2 { Text("آخر ظهور لأحدث 128 خلية نشطة كحد أقصى ضمن آخر 120 قراءة.").font(.caption) }
+                if section == 3 { Text("آخر 256 خلية جوار كحد أقصى رصدها الراوتر خلال هذا الاتصال.").font(.caption) }
                 if section < 2 && store.capabilities.lteCell, let id = store.connected?.id {
                     Button {
                         pending = AdvancedRequest(router:id,epoch:store.epoch,command:.lteCell(0,0,true))
@@ -565,7 +566,7 @@ struct CellsView: View {
         return VStack(alignment:.leading,spacing:10) {
             HStack(alignment:.center,spacing:10) {
                 VStack(alignment:.leading,spacing:3) {
-                    Text("\(visibleRows.count) " + (section == 1 ? "خلايا مجاورة" : section == 0 ? "خلايا حالية" : "خلايا في السجل")).font(.title3.bold())
+                    Text("عدد الخلايا المطابقة: \(visibleRows.count)").font(.title3.bold())
                     if let time = store.neighborReading?.time {
                         HStack(spacing:5) {
                             Text(section == 1 ? "آخر تحديث" : "آخر قراءة جوار").foregroundStyle(.secondary)

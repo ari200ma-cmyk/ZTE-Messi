@@ -17,6 +17,11 @@ assert references==definitions,(references-definitions,definitions-references)
 for path in re.findall(r'path = ([\w.]+);',pbx):
     if path.endswith(('.swift','.plist','.xcassets')):
         assert (root/'ZTEControl'/path).exists() or (root/'UITests'/path).exists(),path
+# Reverse direction: a Swift file on disk that never entered the
+# project would silently not compile into the app or tests.
+_pbx_swift=set(re.findall(r'path = ([\w]+\.swift);',pbx))
+_disk_swift={p.name for p in (root/'ZTEControl').glob('*.swift')} | {p.name for p in (root/'UITests').glob('*.swift')}
+assert _disk_swift==_pbx_swift,(_disk_swift-_pbx_swift,_pbx_swift-_disk_swift)
 with (root/'ZTEControl/Info.plist').open('rb') as f:
     info=plistlib.load(f)
 assert 'NSLocalNetworkUsageDescription' in info and info['CFBundleDisplayName']=='zte Messi'
@@ -47,7 +52,7 @@ assert '3.3–4.2 GHz' in api and '3.3–3.8 GHz' in api
 assert 'kSecAttrAccessibleWhenUnlockedThisDeviceOnly' in profile
 assert 'config.allowsCellularAccess = false' in api
 assert 'completionHandler(nil)' in api
-assert 'WKWebView' not in api+ui+profile
+assert all('WKWebView' not in p.read_text() for p in (root/'ZTEControl').glob('*.swift'))
 assert 'struct RadioSnapshot' in api and 'case active, waiting, single, unknown' in api
 assert 'net_select' in api and 'Z5g_rsrq' in api
 assert 'loginViaGET' not in api and '"goformId":"LOGIN"' in api and 'isLogin: true' in api

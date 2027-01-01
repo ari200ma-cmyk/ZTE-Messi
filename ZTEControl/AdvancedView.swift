@@ -15,10 +15,18 @@ private struct DetailRow: View {
         HStack(alignment:.top) {
             Text(label).foregroundStyle(.secondary)
             Spacer(minLength:8)
-            Text(value?.isEmpty == false ? value ?? "—" : "—").fontWeight(.medium)
+            Text(Self.clean(value)).fontWeight(.medium)
                 .multilineTextAlignment(.trailing).environment(\.layoutDirection,.leftToRight)
                 .textSelection(.enabled)
         }.font(.subheadline)
+    }
+    // Router-reported text is untrusted display data: strip control
+    // and bidi characters and cap length like administration rows.
+    private static func clean(_ value:String?) -> String {
+        guard let value = value?.trimmingCharacters(in:.whitespacesAndNewlines), !value.isEmpty else { return "—" }
+        let scalars = value.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) }
+        let result = String(String.UnicodeScalarView(scalars).prefix(100))
+        return result.isEmpty ? "—" : result
     }
 }
 
@@ -44,7 +52,7 @@ struct TrafficCard: View {
                 Spacer()
                 Link(destination:URL(string:"https://fast.com")!) { Label("اختبار السرعة",systemImage:"speedometer").frame(minHeight:44) }
             }.tint(MessiDesign.accent)
-            Text("معدل نقل جميع الأجهزة من فرق عدادات البايت بالراوتر. لا يمثل أقصى سرعة الخط؛ القمم محسوبة منذ اتصال التطبيق. يفتح Fast.com في المتصفح بطلبك.").font(.caption).foregroundStyle(.secondary)
+            Text("معدل نقل جميع الأجهزة من فرق عدادات البايت بالراوتر. لا يمثل أقصى سرعة الخط؛ القمم محسوبة منذ الاتصال أو آخر تصفير. يفتح Fast.com في المتصفح بطلبك.").font(.caption).foregroundStyle(.secondary)
         }.surface(tint:MessiDesign.accent)
     }
     private func rate(_ name:String,_ current:Double?,_ peak:Double?,_ color:Color,_ icon:String) -> some View {
@@ -85,7 +93,7 @@ private struct SignalHistoryCard: View {
                 MessiSectionHeader(title:"تاريخ الإشارة",icon:"waveform.path.ecg",tint:MessiDesign.accent)
                 Spacer()
                 Button("مسح",action:reset).font(.footnote).frame(minWidth:44,minHeight:44).disabled(history.isEmpty)
-                    .accessibilityLabel("مسح تاريخ الإشارة وسجل الخلايا")
+                    .accessibilityLabel("مسح تاريخ الإشارة وسجل الخلايا المتصلة")
             }
             if history.count < 2 {
                 Text("بانتظار قراءات متتابعة…").foregroundStyle(.secondary).font(.caption)
@@ -94,7 +102,7 @@ private struct SignalHistoryCard: View {
                 graph("SINR · dB",lte:\.lteSINR,nr:\.nrSINR)
                 HStack { Label("4G",systemImage:"circle.fill").foregroundStyle(MessiDesign.accent); Spacer(); Label("5G",systemImage:"circle.fill").foregroundStyle(MessiDesign.nr) }.font(.caption)
             }
-            Text("آخر 120 قراءة متاحة. تساعدك المقارنة أثناء تحريك الراوتر. زر «مسح» يمسح تاريخ الإشارة وسجل الخلايا معًا.").font(.caption).foregroundStyle(.secondary)
+            Text("تُحفظ آخر 120 قراءة كحد أقصى. تساعدك المقارنة أثناء تحريك الراوتر. زر «مسح» يمسح تاريخ الإشارة وسجل الخلايا المتصلة؛ لا يمسح سجل الجوار.").font(.caption).foregroundStyle(.secondary)
         }.surface(tint:MessiDesign.accent)
     }
     private struct HistoryPoint: Identifiable {
@@ -229,7 +237,7 @@ private struct RouterAdministrationPanel: View {
                 DetailRow(label:"نوع PDP",value:report?.text("pdp_type"))
                 DetailRow(label:"نوع PDP أثناء التجوال",value:report?.text("pdp_type_roaming"))
                 DetailRow(label:"نوع PDP لـ IPv6",value:report?.text("ipv6_pdp_type"))
-                Text("تظهر حقول الفيرموير عند توفرها. اضبط APN والتجوال من لوحة الراوتر إذا تعذّر إثبات دعم التعديل هنا.")
+                Text("تظهر حقول الفيرموير عند توفرها. APN هنا قراءة فقط؛ اضبط APN والتجوال من لوحة الراوتر.")
                     .font(.caption).foregroundStyle(.secondary)
             }
     }
@@ -250,7 +258,7 @@ private struct RouterAdministrationPanel: View {
     private var securityGroup: some View {
             DisclosureGroup("الأمان والخصوصية") {
                 DetailRow(label:"حالة المودم",value:report?.modemState)
-                Text("راجع PIN وعدد المحاولات المتبقية وWPS وكلمة مرور الإدارة في لوحة الراوتر. يحفظ التطبيق كلمة مرور الاتصال في Keychain، ويبدأ التسجيل عندما تضغط «اتصال». يتضمن التقرير التشخيصي الحالة والوقت فقط.")
+                Text("راجع PIN وعدد المحاولات المتبقية وWPS وكلمة مرور الإدارة في لوحة الراوتر. يحفظ التطبيق كلمة مرور الإدارة في Keychain، ويبدأ تسجيل الدخول عندما تضغط «اتصال». يتضمن التقرير التشخيصي نوع العملية والوقت والنتيجة فقط.")
                     .font(.footnote)
             }
     }
@@ -280,7 +288,7 @@ enum AdvancedSection: String {
     var title: String {
         switch self {
         case .dns: return "تغيير DNS"
-        case .apn: return "إعدادات APN"
+        case .apn: return "APN (قراءة فقط)"
         case .mode: return "وضع الشبكة"
         case .cellLock: return "قفل الخلية"
         case .controls: return "التحكم بالراوتر"
@@ -322,8 +330,8 @@ struct AdvancedView: View {
                 if store.connected == nil {
                     VStack(alignment:.leading,spacing:12) {
                         Label("اتصل بالراوتر أولًا",systemImage:"wifi.slash").font(.headline)
-                        Text("تظهر القراءات وخيارات التحكم بعد الاتصال بجهاز MC801A.").foregroundStyle(.secondary)
-                        Button("الأجهزة") {
+                        Text("تظهر القراءات وخيارات التحكم بعد الاتصال بجهاز MC801A وتأكيد الطراز والجلسة.").foregroundStyle(.secondary)
+                        Button("الأجهزة والإعدادات") {
                             if fromDeviceList {
                                 dismiss()
                             } else {
@@ -475,7 +483,7 @@ struct AdvancedView: View {
             if cap.modes.isEmpty {
                 Text(cap.modeCommand ? "لم تتأكد قائمة أوضاع الشبكة في ملفات الإعداد." : "لم تتأكد صيغة أمر تغيير وضع الشبكة.").font(.caption).foregroundStyle(.secondary)
             } else if cap.modes.count == 1 {
-                Text("تأكد خيار واحد فقط من قائمة الواجهة. نوع الاتصال الحالي لا يحدد الأوضاع التي يمكن ضبطها.").font(.caption).foregroundStyle(.secondary)
+                Text("لم يتأكد إلا خيار واحد من قائمة الواجهة. نوع الاتصال الحالي لا يحدد الأوضاع التي يمكن ضبطها.").font(.caption).foregroundStyle(.secondary)
             }
         }
     }
@@ -501,8 +509,11 @@ struct AdvancedView: View {
             Button("DNS تلقائي") {
                 if let dns = DNSChoice(primary:"",secondary:"",automatic:true) { stage(.dns(dns)) }
             }.buttonStyle(.bordered).controlSize(.large).disabled(!store.canApply || !cap.dns)
+            if manualDNS == nil && (!dns1.isEmpty || !dns2.isEmpty) {
+                Text("تحقق من العناوين: الأساسي مطلوب، وكل عنوان IPv4 صحيح.").font(.caption).foregroundStyle(.orange)
+            }
             if !cap.dns { Text("لم يتأكد أمر DNS المباشر في واجهة هذا الفيرموير.").font(.caption).foregroundStyle(.secondary) }
-            Text("يُرسل بأمر DNS المباشر المثبت في واجهة الراوتر دون تعديل ملف APN، مع الحفاظ على إعداد IPv6 المبلّغ كما هو.").font(.caption).foregroundStyle(.secondary)
+            Text("يُرسل بأمر DNS المباشر المثبت في واجهة الراوتر دون تعديل ملف APN. اليدوي يُبقي إعداد IPv6 المبلّغ كما هو، والتلقائي يجعل IPv6 تلقائيًا أيضًا.").font(.caption).foregroundStyle(.secondary)
         }
     }
     private var manualDNS: DNSChoice? {
@@ -522,9 +533,13 @@ struct AdvancedView: View {
             }
             entry("PCI",value:$pci)
             entry("EARFCN",value:$channel)
+            if !validLTE && (!pci.isEmpty || !channel.isEmpty) {
+                Text("PCI من 0 إلى 503 وEARFCN من 0 إلى 262143، ولا يكونان صفرين معًا.").font(.caption).foregroundStyle(.orange)
+            }
             HStack {
                 Button("قفل 4G") {
-                    if let p = Int(pci), let c = Int(channel) { stage(.lteCell(p,c,false)) }
+                    if let p = Int(pci.trimmingCharacters(in:.whitespacesAndNewlines)),
+                       let c = Int(channel.trimmingCharacters(in:.whitespacesAndNewlines)) { stage(.lteCell(p,c,false)) }
                 }.disabled(!store.canApply || !cap.lteCell || !validLTE)
                 Spacer()
                 Button("إلغاء قفل 4G") { stage(.lteCell(0,0,true)) }.disabled(!store.canApply || !cap.lteCell)
@@ -568,7 +583,8 @@ struct AdvancedView: View {
             (cap.nrBands || reported("nr5g_band_mask") || reported("nr5g_nsa_band_lock") || reported("nr5g_sa_band_lock"))
     }
     private var validLTE: Bool {
-        guard let p = Int(pci), let c = Int(channel) else { return false }
+        guard let p = Int(pci.trimmingCharacters(in:.whitespacesAndNewlines)),
+              let c = Int(channel.trimmingCharacters(in:.whitespacesAndNewlines)) else { return false }
         return (0...503).contains(p) && (0...262143).contains(c) && (p != 0 || c != 0)
     }
     private var nrLockForm:some View {
@@ -625,6 +641,11 @@ struct AdvancedView: View {
         TextField(hint,text:value).keyboardType(.numbersAndPunctuation).textInputAutocapitalization(.never).autocorrectionDisabled()
             .textFieldStyle(.roundedBorder).environment(\.layoutDirection,.leftToRight)
             .frame(minHeight:44).accessibilityLabel(hint)
+            // Reject over-long pastes whole; truncating could turn
+            // one PCI/address into a different valid-looking one.
+            .onChange(of:value.wrappedValue) { [old=value.wrappedValue] new in
+                if new.count > 45 { value.wrappedValue = old }
+            }
     }
     private func stage(_ command:AdvancedCommand,nrSource:NRLockSource? = nil) {
         guard let id = store.connected?.id,store.canApply else { return }

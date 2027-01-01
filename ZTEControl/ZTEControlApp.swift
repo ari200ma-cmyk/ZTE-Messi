@@ -259,7 +259,7 @@ struct ContentView: View {
             Button("حذف الجهاز وكلمة المرور",role:.destructive) {
                 if let p = deleteTarget { Task { await store.remove(p) } }
             }
-        } message: { Text("لا يؤثر ذلك على إعدادات الراوتر نفسه.") }
+        } message: { Text("يُحذف الجهاز وكلمة المرور ونتائج القياس المحفوظة له. لا يؤثر ذلك على إعدادات الراوتر نفسه.") }
     }
 
     private var sessionCard: some View {
@@ -455,12 +455,12 @@ struct ServicesView: View {
                 serviceRow("توجيه الأنتينا","مقارنة الإشارة أثناء تحريك الراوتر",MessiDesign.Symbol.antenna,MessiDesign.accent,
                            badge:nil,blocked:nil) { AimingView(store:store) }
                 groupHeader("التحكم المتقدم",MessiDesign.violet,icon:"slider.horizontal.3",count:3)
-                serviceRow("قفل الخلية","قفل خلية 4G عند إثبات الدعم؛ قفل 5G غير مؤكد في هذا الفيرموير","lock",MessiDesign.lte,
+                serviceRow("قفل الخلية",store.capabilities.nrCell ? "قفل خلية 4G و5G عند إثبات الدعم" : "قفل خلية 4G عند إثبات الدعم؛ قفل 5G غير مؤكد في هذا الفيرموير","lock",MessiDesign.lte,
                            badge:nil,
                            blocked:store.capabilities.lteCell ? nil : (store.capabilities.inspected ? "غير مؤكد في هذا الفيرموير" : "بانتظار فحص التوافق")) {
                     AdvancedView(store:store,controlsFirst:true,section:.cellLock)
                 }
-                serviceRow("التحكم بالراوتر","WAN واستعادة التلقائي وفحص التوافق؛ الجسر غير مؤكد","slider.horizontal.3",MessiDesign.violet,
+                serviceRow("التحكم بالراوتر",store.capabilities.bridge ? "WAN واستعادة التلقائي وفحص التوافق والجسر" : "WAN واستعادة التلقائي وفحص التوافق؛ الجسر غير مؤكد","slider.horizontal.3",MessiDesign.violet,
                            badge:nil,blocked:nil) { AdvancedView(store:store,controlsFirst:true,section:.controls) }
                 serviceRow("السجل والتشخيص","تاريخ الإشارة وتقرير منقّح قابل للمشاركة","stethoscope",MessiDesign.pink,
                            badge:nil,blocked:nil) { AdvancedView(store:store,section:.history) }
@@ -504,8 +504,8 @@ struct ServicesView: View {
     private var bannerSubtitle: String {
         let base: String
         if store.connected == nil { base = "اتصل بالراوتر لتفعيل الخدمات" }
-        else { base = store.readOnlyReason ?? "الخدمات المؤكدة في فيرمويرك متاحة" }
-        return base + " · 12 خدمة مدرجة"
+        else { base = store.readOnlyReason ?? "تظهر حالة كل خدمة بجانبها" }
+        return base + " · 11 خدمة + إعادة التشغيل"
     }
     private var pingBadge: String? {
         guard let record = store.gameRecords.first(where:{ $0.kind == .icmp }) else { return nil }
@@ -988,7 +988,7 @@ struct BandView: View {
             if saved.valid {
                 Button("المفضلة  ·  " + saved.title(draft.isNR)) { select(saved) }
             }
-            Button("حفظ اختياري في المفضلة") {
+            Button("حفظ واستبدال المفضلة") {
                 if draft.isNR { favoriteNR = draft.current.encoded } else { favoriteLTE = draft.current.encoded }
                 notice = "حُفظت المفضلة على الجهاز"
             }.disabled(!draft.current.valid)
@@ -999,7 +999,7 @@ struct BandView: View {
         let current = MeasuredCell.current(store.fields).filter { $0.active && $0.nr == draft.isNR }
         return DisclosureGroup("القراءات النشطة (\(current.count))") {
             if current.isEmpty {
-                Text("لا تتوفر قراءة حديثة لهذا الجيل.").font(.footnote).foregroundStyle(.secondary)
+                Text("لا حامل نشط مبلّغ لهذا الجيل في آخر قراءة.").font(.footnote).foregroundStyle(.secondary)
             }
             ForEach(current) { cell in
                 VStack(alignment:.leading,spacing:5) {
@@ -1116,7 +1116,7 @@ struct BandView: View {
             Text("5G   " + (draft.nr.valid ? draft.nr.title(true) : "—"))
                 .foregroundStyle(MessiDesign.nr)
             HStack {
-                Button("حفظ المجموعة") {
+                Button("حفظ واستبدال المجموعة") {
                     jointLTE = draft.lte.encoded; jointNR = draft.nr.encoded
                     notice = "حُفظت المجموعة"
                 }.disabled(!draft.bothReady)
@@ -1161,9 +1161,9 @@ struct BandView: View {
     }
     private var readinessMessage: String? {
         guard draft.current.valid && !store.ready else { return nil }
+        if store.connected == nil { return "اتصل بالراوتر أولًا" }
         if let reason = store.readOnlyReason { return reason }
         if !store.targetVerified { return "للقراءة فقط • تعذّر تأكيد الطراز" }
-        if store.connected == nil { return "اتصل بالراوتر أولًا" }
         return "بانتظار قراءة حديثة من الراوتر"
     }
     private var applyTitle: String {
@@ -1384,15 +1384,26 @@ struct ProfileEditor: View {
     @State private var name = ""
     @State private var address = "192.168.0.1"
     @State private var password = ""
+    @State private var showPassword = false
     @State private var error = ""
     var body: some View {
         NavigationStack {
             Form {
                 Section("الراوتر") {
                     TextField("الاسم",text:$name)
-                    TextField("192.168.0.1",text:$address).keyboardType(.numbersAndPunctuation).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    TextField("عنوان الراوتر",text:$address).keyboardType(.numbersAndPunctuation).textInputAutocapitalization(.never).autocorrectionDisabled()
                     LabeledContent("المستخدم", value:"admin")
-                    SecureField(profile == nil ? "كلمة مرور الإدارة" : "كلمة مرور جديدة (اختياري)",text:$password).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    HStack {
+                        if showPassword {
+                            TextField(profile == nil ? "كلمة مرور الإدارة" : "كلمة مرور جديدة (اختياري)",text:$password)
+                        } else {
+                            SecureField(profile == nil ? "كلمة مرور الإدارة" : "كلمة مرور جديدة (اختياري)",text:$password)
+                        }
+                        Button { showPassword.toggle() } label: {
+                            Image(systemName:showPassword ? "eye.slash" : "eye").frame(width:44,height:44)
+                        }.buttonStyle(.plain)
+                            .accessibilityLabel(showPassword ? "إخفاء كلمة المرور" : "إظهار كلمة المرور")
+                    }.textInputAutocapitalization(.never).autocorrectionDisabled()
                 }
                 Section { Text("تُحفظ كلمة المرور في Keychain على هذا الجهاز فقط. اتصل بشبكة راوترك الموثوقة فقط. واجهة الراوتر تستخدم HTTP محليًا دون تشفير.").font(.footnote) }
                 if !error.isEmpty { Text(error).foregroundStyle(.orange) }
@@ -1411,6 +1422,9 @@ struct ProfileEditor: View {
                     }.disabled(store.busy || (profile == nil && password.isEmpty))
                 }
             }.navigationTitle(profile == nil ? "إضافة راوتر" : "تعديل الراوتر")
+                .onChange(of:name) { [old=name] new in error = ""; if new.count > 64 { name = old } }
+                .onChange(of:address) { [old=address] new in error = ""; if new.count > 15 { address = old } }
+                .onChange(of:password) { _ in error = "" }
                 .toolbar { ToolbarItem(placement:.cancellationAction) { Button("إلغاء") { password = ""; dismiss() }.accessibilityIdentifier("editor-cancel") } }
                 .onAppear { if name.isEmpty { name = profile?.name ?? "ZTE MC801A" }; if address == "192.168.0.1" { address = profile?.address ?? address } }
         }

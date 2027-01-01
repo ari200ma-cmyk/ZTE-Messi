@@ -147,7 +147,7 @@ struct DashboardView: View {
             HStack(alignment:.top,spacing:10) {
                 VStack(alignment:.leading,spacing:6) {
                     if fresh { MessiStatusPill(text:"متصل الآن") }
-                    Text(provider ?? "المشغل غير مبلّغ")
+                    Text(provider ?? (store.connected == nil ? "المشغل يظهر بعد الاتصال" : "المشغل غير مبلّغ"))
                         .font(.title.bold())
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("home-provider")
@@ -237,7 +237,7 @@ struct DashboardView: View {
                     .font(.caption).foregroundStyle(.secondary)
                     .accessibilityIdentifier("home-probe")
             } else {
-                Text("قياس التأخير غير متاح لهذه الوصلة").font(.caption).foregroundStyle(.secondary)
+                Text("لا قياس تأخير حديث لهذه الوصلة بعد — شغّله من خدمات ← PING").font(.caption).foregroundStyle(.secondary)
                     .accessibilityIdentifier("home-delay-unavailable")
             }
             if !connected && !store.busy {

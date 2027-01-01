@@ -148,7 +148,11 @@ struct GameContext: Codable, Equatable {
         }
         evidenceVersion = 1
         mode = configured.rawValue + " · " + radio.mode
-        carriers = active.map(\.id).sorted()
+        // Saved contexts must not persist the cell ID: it can
+        // approximate tower location and lives in UserDefaults.
+        // Dropping the last id component makes pre-change records
+        // incomparable, which is the safe direction.
+        carriers = active.map { $0.id.split(separator:"/").dropLast().joined(separator:"/") }.sorted()
     }
 }
 
@@ -261,7 +265,10 @@ extension CellLog {
             }
             if latest.count >= 128 { break }
         }
-        return Array(latest.values)
+        return Array(latest.values.sorted {
+            let a = $0.time ?? .distantPast, b = $1.time ?? .distantPast
+            return a == b ? $0.id < $1.id : a > b
+        }.prefix(128))
     }
 }
 
@@ -316,10 +323,10 @@ struct NRLockDraft {
         return observed == NRLockTarget(fields)
     }
     var command:AdvancedCommand? {
-        guard let p = Int(pci), (0...1007).contains(p),
-              let c = Int(channel), (1...3279165).contains(c),
-              let b = Int(band), RouterProtocol.nrBands.contains(b),
-              let s = Int(scs), [15,30,60,120,240].contains(s),
+        guard let p = Int(pci.trimmingCharacters(in:.whitespacesAndNewlines)), (0...1007).contains(p),
+              let c = Int(channel.trimmingCharacters(in:.whitespacesAndNewlines)), (1...3279165).contains(c),
+              let b = Int(band.trimmingCharacters(in:.whitespacesAndNewlines)), RouterProtocol.nrBands.contains(b),
+              let s = Int(scs.trimmingCharacters(in:.whitespacesAndNewlines)), [15,30,60,120,240].contains(s),
               observed?.matches(pci:p,channel:c,band:b) != false else { return nil }
         return .nrCell(p,c,b,s,false)
     }

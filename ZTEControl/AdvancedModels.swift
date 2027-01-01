@@ -1180,22 +1180,31 @@ struct DNSSetting {
 }
 struct ProbeSummary {
     let samples: [Double?]
+    // Records decoded from storage are not trusted: impossible
+    // samples (negative, non-finite, huge) become gaps so they
+    // cannot produce inf or negative averages.
+    private var cleaned: [Double?] {
+        samples.prefix(50).map { value in
+            guard let value, value.isFinite, (0...10_000).contains(value) else { return nil }
+            return value
+        }
+    }
     var average: Double? {
-        let valid = samples.compactMap { $0 }
+        let valid = cleaned.compactMap { $0 }
         return valid.isEmpty ? nil : valid.reduce(0,+)/Double(valid.count)
     }
     var jitter: Double? {
         // Only temporally adjacent replies count; a timeout between
         // two replies is a gap, not a jitter step.
         var diffs = [Double]()
-        for (a,b) in zip(samples,samples.dropFirst()) {
+        for (a,b) in zip(cleaned,cleaned.dropFirst()) {
             if let a, let b { diffs.append(abs(b-a)) }
         }
         guard !diffs.isEmpty else { return nil }
         return diffs.reduce(0,+)/Double(diffs.count)
     }
     var failurePercent: Double? {
-        samples.isEmpty ? nil : 100*Double(samples.filter{$0 == nil}.count)/Double(samples.count)
+        cleaned.isEmpty ? nil : 100*Double(cleaned.filter{$0 == nil}.count)/Double(cleaned.count)
     }
 }
 
