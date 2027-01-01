@@ -96,6 +96,14 @@ enum FixtureClock {
     @Published var details: [String:String] = [:]
     @Published var busy = false
     @Published var refreshing = false
+    // refreshing is owned by count, not a bare Bool: an old read
+    // finishing must not clear the flag of a newer read that is
+    // still running (nested recovery reads included).
+    private var refreshingOwners = 0 {
+        didSet { refreshing = refreshingOwners > 0 }
+    }
+    private func beginRefreshing() { refreshingOwners += 1 }
+    private func endRefreshing() { refreshingOwners = max(0,refreshingOwners - 1) }
     @Published var message = ""
     @Published var combinedResult = ""
     @Published var lastUpdate: Date?
@@ -338,6 +346,14 @@ enum FixtureClock {
     private var foreground = true
     var targetVerified: Bool { RouterProtocol.isTarget(details) }
     var canApply: Bool { ready && !refreshing }
+    // Transient inactive (Control Center, app-switcher peek) only
+    // pauses polling and writes; it must not wipe readings, bump
+    // epoch, or kill scan/probe like a real backgrounding does.
+    func setInactive() {
+        guard foreground else { return }
+        foreground = false
+        stopPolling()
+    }
     func setForeground(_ active: Bool) {
         foreground = active
         if active {
@@ -364,7 +380,7 @@ enum FixtureClock {
         stopPolling()
         epoch += 1
         trust = .steady
-        busy = false; refreshing = false
+        busy = false; refreshingOwners = 0
         failedReads = 0; consecutiveRecoveries = 0; publishesSinceRecovery = 0
         resetAdvanced()
         foreground = false
@@ -597,7 +613,7 @@ enum FixtureClock {
     private func refreshStatus(_ current:RouterAPI,allowRecovery:Bool = true) async {
         let original = epoch
         let readStartedAt = Date()
-        refreshing = true; defer { refreshing = false }
+        beginRefreshing(); defer { endRefreshing() }
         do {
             let validating = needsRecoveryProof
             var sessionProven = false
@@ -635,6 +651,7 @@ enum FixtureClock {
                 } catch RouterError.noSession {
                     guard current === api, epoch == original else { return }
                     if allowRecovery, await recoverAndRefresh(current,original:original) { return }
+                    guard current === api, epoch == original, foreground else { return }
                     await endSession(current,expired:true)
                     return
                 } catch {
@@ -655,6 +672,7 @@ enum FixtureClock {
             }
             if case RouterError.noSession = error {
                 if allowRecovery, await recoverAndRefresh(current,original:original) { return }
+                guard current === api, epoch == original, foreground else { return }
                 await endSession(current,expired:true)
                 return
             }
@@ -1032,9 +1050,9 @@ enum FixtureClock {
             return
         }
         let original = epoch
-        refreshing = true
+        beginRefreshing()
         administrationMessage = "جارٍ قراءة إعدادات الراوتر…"
-        defer { refreshing = false }
+        defer { endRefreshing() }
         do {
             let values = try await current.administration()
             guard current === api, foreground, epoch == original else { return }
@@ -1046,6 +1064,7 @@ enum FixtureClock {
             guard current === api, foreground, epoch == original else { return }
             administrationMessage = "تعذّرت قراءة إعدادات الإدارة. القيم السابقة تظل مؤرخة إن وجدت."
             await expireIfNeeded(error,on:current)
+            guard current === api, foreground, epoch == original else { return }
             if case RouterError.noSession = error { administrationMessage = error.localizedDescription }
         }
     }
@@ -1061,8 +1080,11 @@ enum FixtureClock {
         return capabilities.restartEvidence + " · يلزم تأكيدك قبل الإرسال"
     }
     func discoverAdvanced() async {
-        guard let current = api, canApply else { return }
+        guard let current = api, canApply, !Task.isCancelled else { return }
         let original = epoch; busy = true; stopPolling()
+        // Polling stops for the scan, so scan/probe timers must not
+        // keep judging frozen readings as if they were live.
+        pauseAdvanced()
         // Keep the known capabilities visible during the scan; the
         // result merges into them unless the scan completes fully.
         advancedResult = "جارٍ فحص واجهة الفيرموير للقراءة فقط…"
@@ -1087,6 +1109,7 @@ enum FixtureClock {
             // recovery path re-logins.
             if case RouterError.noSession = error { capabilities.serviceRead = .expired }
             await expireIfNeeded(error,on:current)
+            guard foreground, current === api, original == epoch else { return }
             advancedResult = error.localizedDescription
             note(.capability,DiagnosticState.from(error))
         }
@@ -1191,6 +1214,7 @@ enum FixtureClock {
             // block) and re-prove identity on the next poll instead of
             // disconnecting the user outright.
             if consecutiveRecoveries < 3 {
+                guard foreground, !Task.isCancelled else { interruptReading(); return }
                 consecutiveRecoveries += 1
                 publishesSinceRecovery = 0
                 do {
@@ -1210,6 +1234,8 @@ enum FixtureClock {
         else if DiagnosticState.from(error) == .session { interruptReading() }
     }
     private func endSession(_ current:RouterAPI,expired:Bool = false) async {
+        // A stale recovery must never tear down a newer connection.
+        guard api === current else { return }
         stopPolling()
         consecutiveRecoveries = 0; publishesSinceRecovery = 0
         epoch += 1
@@ -1610,10 +1636,12 @@ struct CapabilityDiscovery: ViewModifier {
     func body(content:Content) -> some View {
         content.task(id:store.connected?.id) {
             for _ in 0..<15 {
-                guard store.connected != nil, store.capabilities.serviceRead == .pending else { return }
+                guard !Task.isCancelled, store.connected != nil,
+                      store.capabilities.serviceRead == .pending else { return }
                 await store.discoverAdvanced()
-                guard store.capabilities.serviceRead == .pending else { return }
-                try? await Task.sleep(nanoseconds:2_000_000_000)
+                guard !Task.isCancelled, store.capabilities.serviceRead == .pending else { return }
+                do { try await Task.sleep(nanoseconds:2_000_000_000) }
+                catch { return }
             }
         }
     }

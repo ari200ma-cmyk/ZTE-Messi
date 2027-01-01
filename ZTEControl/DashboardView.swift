@@ -126,7 +126,9 @@ struct DashboardView: View {
                     " خارج قائمة التطبيق؛ تطبيق اختيارك سيستبدل قناع " + (nr ? "5G" : "4G") + " كله."
             }
         }
-        return base + " قد ينقطع الإنترنت مؤقتًا، ويتحقق التطبيق من القناع بعد التطبيق." + n40 + outside
+        let auto = (item.both ? (item.draft.lte.automatic || item.draft.nr.automatic) : item.draft.current.automatic)
+            ? " «تلقائي» هنا قائمة ترددات التطبيق المرجعية، لا قائمة قدرات مؤكدة للفيرموير." : ""
+        return base + " قد ينقطع الإنترنت مؤقتًا، ويتحقق التطبيق من القناع بعد التطبيق." + n40 + outside + auto
     }
 
     // MARK: Status

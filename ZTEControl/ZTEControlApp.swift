@@ -190,8 +190,15 @@ struct ContentView: View {
             store.objectWillChange.send()
         }
         .onChange(of:scenePhase) { phase in
-            if phase == .active { wifiPath.recheck() }
-            store.setForeground(phase == .active)
+            switch phase {
+            case .active:
+                wifiPath.recheck()
+                store.setForeground(true)
+            case .inactive:
+                store.setInactive()
+            default:
+                store.setForeground(false)
+            }
         }
     }
 
@@ -1077,7 +1084,9 @@ struct BandView: View {
             : "سيتغير اختيار " + item.draft.generation + " فقط."
         let n40: Bool = (item.both || item.draft.isNR) && item.draft.nr.values.contains(40)
         let warning: String = n40 ? " تنبيه: دعم الفيرموير لقفل n40 غير مؤكد." : ""
-        return bandTransition(item) + "\n" + scope + " قد ينقطع الإنترنت مؤقتًا." + warning
+        let auto: String = (item.both ? (item.draft.lte.automatic || item.draft.nr.automatic) : item.draft.current.automatic)
+            ? " «تلقائي» هنا قائمة ترددات التطبيق المرجعية، لا قائمة قدرات مؤكدة للفيرموير." : ""
+        return bandTransition(item) + "\n" + scope + " قد ينقطع الإنترنت مؤقتًا." + warning + auto
     }
     private func bandTransition(_ item:BandRequest) -> String {
         let generations = item.both ? [false,true] : [item.draft.isNR]

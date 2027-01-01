@@ -548,7 +548,7 @@ struct CellsView: View {
                     cellCard(row,best:index == 0 && !(recentFirst && section > 0) && row.metrics[metric] != nil && (section >= 2 || store.readingFresh))
                 }
                 if !store.capabilities.lteCell {
-                    Text("لإتاحة القفل عند دعمه، افحص توافق الفيرموير من قسم «التحكم بالراوتر» في شاشة خدمات.")
+                    Text(store.capabilities.inspected ? "قفل الخلية غير مؤكد في هذا الفيرموير." : "لإتاحة القفل عند دعمه، افحص توافق الفيرموير من قسم «التحكم بالراوتر» في شاشة خدمات.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }.padding(.horizontal,16).padding(.top,8).padding(.bottom,32)
@@ -793,9 +793,9 @@ struct GamingView: View {
         guard !store.ready, !store.probing else { return nil }
         if store.connected == nil { return "اتصل بالراوتر أولًا لبدء قياس Ping/TCP." }
         if !store.wifiAvailable { return "يلزم اتصال Wi-Fi بالراوتر لبدء قياس Ping/TCP." }
-        if let reason = store.readOnlyReason { return reason + "؛ يلزم تأكيد الجلسة لبدء التتبّع." }
+        if let reason = store.readOnlyReason { return reason + "؛ يلزم تأكيد الجلسة لبدء القياس." }
         if !store.targetVerified { return "لم يتأكد طراز الراوتر بعد؛ القياس مقفل حتى التأكيد." }
-        if store.busy { return "عملية جارية الآن؛ انتظر انتهاءها لبدء التتبّع." }
+        if store.busy { return "عملية جارية الآن؛ انتظر انتهاءها لبدء القياس." }
         return "بانتظار قراءة حديثة من الراوتر لبدء قياس Ping/TCP."
     }
     private func measurementTitle(_ record:GameRecord) -> String {
