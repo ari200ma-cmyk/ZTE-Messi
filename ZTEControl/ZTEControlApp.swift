@@ -1058,7 +1058,7 @@ struct BandView: View {
     }
     private func outsideWarning(nr:Bool) -> String? {
         let configured: Set<Int> = BandAudit.configured(snapshot,nr:nr) ?? []
-        let known: Set<Int> = nr ? RouterProtocol.nrBands : RouterProtocol.lteBands
+        let known: Set<Int> = Set(nr ? RouterProtocol.nrBands : RouterProtocol.lteBands)
         let outside: [Int] = configured.subtracting(known).sorted()
         guard !outside.isEmpty else { return nil }
         let prefix: String = nr ? "n" : "B"
