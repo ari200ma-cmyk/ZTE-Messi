@@ -35,10 +35,21 @@ final class RouterUITests: XCTestCase {
         add(image)
     }
 
+    private func show(_ app:XCUIApplication,_ element:XCUIElement,swipes:Int = 14) {
+        for _ in 0..<swipes {
+            if element.isHittable { break }
+            app.swipeUp()
+        }
+        XCTAssertTrue(element.isHittable)
+    }
+
     private func openBands(_ app:XCUIApplication) {
-        let tab = app.tabBars.buttons["الترددات"]
-        XCTAssertTrue(tab.waitForExistence(timeout:8))
-        tab.tap()
+        // Bands live on the home board; the full manager (presets,
+        // favorites, joint apply) is pushed from there.
+        let full = app.buttons["home-bands-full"]
+        XCTAssertTrue(full.waitForExistence(timeout:8))
+        show(app,full)
+        full.tap()
     }
 
     private func useProfessional(_ app:XCUIApplication) {
@@ -55,9 +66,11 @@ final class RouterUITests: XCTestCase {
         tapWhenHittable(app.buttons["عرض مبسّط"])
         XCTAssertTrue(app.staticTexts["معاينة محلية · بيانات تجريبية"].exists)
         XCTAssertFalse(app.staticTexts["home-delay-unavailable"].exists)
-        XCTAssertTrue(app.tabBars.buttons["الخلايا"].exists)
-        XCTAssertTrue(app.tabBars.buttons["الإعدادات"].exists)
-        XCTAssertGreaterThanOrEqual(app.navigationBars.firstMatch.frame.width,426)
+        XCTAssertTrue(app.buttons["nav-cells"].exists)
+        XCTAssertTrue(app.buttons["nav-services"].exists)
+        XCTAssertTrue(app.buttons["nav-settings"].exists)
+        XCTAssertTrue(app.buttons["nav-home"].isSelected)
+        XCTAssertGreaterThanOrEqual(app.frame.width,426)
         retainScreenshot("home-430pt-arabic-offline",in:app)
         if #available(iOS 17.0, *) {
             try app.performAccessibilityAudit(for:[.sufficientElementDescription])
@@ -72,6 +85,7 @@ final class RouterUITests: XCTestCase {
         let app = launch(["-offline-radio","-dashboard-fixture","-wide-fixture"])
         let aim = app.buttons["home-aim"]
         XCTAssertTrue(aim.waitForExistence(timeout:10))
+        show(app,aim)
         aim.tap()
         XCTAssertTrue(app.staticTexts["aim-header-4G"].waitForExistence(timeout:6))
         XCTAssertTrue(app.descendants(matching:.any)["aim-plot-4G-RSRP"].firstMatch.exists)
@@ -137,7 +151,7 @@ final class RouterUITests: XCTestCase {
         XCTAssertTrue(nr.isHittable)
         XCTAssertTrue(lte.isSelected)
         XCTAssertGreaterThan(lte.frame.midX,nr.frame.midX)
-        XCTAssertTrue(app.tabBars.buttons["الترددات"].isSelected)
+        XCTAssertTrue(app.buttons["nav-home"].isSelected)
 
         let first = app.buttons["band-B3"]
         let second = app.buttons["band-B1"]
@@ -221,6 +235,7 @@ final class RouterUITests: XCTestCase {
         let app = launch()
         let aim = app.buttons["home-aim"]
         XCTAssertTrue(aim.waitForExistence(timeout:10))
+        show(app,aim)
         aim.tap()
         XCTAssertTrue(app.staticTexts["aim-empty"].waitForExistence(timeout:5))
         app.navigationBars.buttons.element(boundBy:0).tap()
@@ -235,11 +250,12 @@ final class RouterUITests: XCTestCase {
     func testPartialReadingsOnSimulator() {
         let app = launch(["-offline-radio"])
         XCTAssertTrue(app.buttons["home-aim"].waitForExistence(timeout:10))
+        show(app,app.buttons["home-aim"])
         app.buttons["home-aim"].tap()
         XCTAssertTrue(app.staticTexts["aim-header-4G"].waitForExistence(timeout:5))
+        show(app,app.staticTexts["aim-header-4G"])
         XCTAssertTrue(app.staticTexts["aim-missing-RSSI"].exists)
-        XCTAssertLessThanOrEqual(app.navigationBars.firstMatch.frame.width,321)
-        XCTAssertTrue(app.staticTexts["aim-header-4G"].isHittable)
+        XCTAssertLessThanOrEqual(app.frame.width,321)
         retainScreenshot("rtl-antenna-320pt-partial-reading",in:app)
         XCTAssertFalse(app.alerts.firstMatch.exists)
     }
@@ -283,6 +299,7 @@ final class RouterUITests: XCTestCase {
         let lteBand = app.staticTexts["dual-lte-band"]
         let nrBand = app.staticTexts["dual-nr-band"]
         XCTAssertTrue(lteBand.waitForExistence(timeout:5))
+        show(app,lteBand)
         XCTAssertTrue(nrBand.exists)
         XCTAssertEqual(lteBand.label,lte)
         XCTAssertEqual(nrBand.label,nr)
@@ -290,27 +307,29 @@ final class RouterUITests: XCTestCase {
 
     func testRouterManagementReturnsToDevicesFromSettings() {
         let app = launch()
-        let settings = app.tabBars.buttons["الإعدادات"]
+        let settings = app.buttons["nav-settings"]
         XCTAssertTrue(settings.waitForExistence(timeout:8))
         settings.tap()
         let management = app.buttons["router-management"]
         XCTAssertTrue(management.waitForExistence(timeout:5))
+        show(app,management)
         management.tap()
 
         let devices = app.buttons["advanced-connect"]
         tapWhenHittable(devices)
-        XCTAssertTrue(app.navigationBars["الإعدادات"].waitForExistence(timeout:5))
-        wait(app.buttons["إضافة راوتر"],"isHittable == true")
+        XCTAssertTrue(app.buttons["nav-settings"].isSelected)
+        show(app,app.buttons["إضافة راوتر"])
         XCTAssertFalse(devices.exists)
     }
 
     func testConnectedRouterManagementStillOpensControls() {
         let app = launch(["-offline-radio","-wide-fixture"])
-        let settings = app.tabBars.buttons["الإعدادات"]
+        let settings = app.buttons["nav-settings"]
         XCTAssertTrue(settings.waitForExistence(timeout:8))
         settings.tap()
         let management = app.buttons["router-management"]
         XCTAssertTrue(management.waitForExistence(timeout:5))
+        show(app,management)
         management.tap()
         XCTAssertTrue(app.navigationBars["التحكم المتقدم"].waitForExistence(timeout:5))
         XCTAssertTrue(app.staticTexts["استخدام الإنترنت اللحظي"].exists)
@@ -322,11 +341,12 @@ final class RouterUITests: XCTestCase {
 
     func testNRPrefillWarnsAfterCellSwitch() {
         let app = launch(["-offline-radio","-wide-fixture","-nr-lock-fixture"])
-        let settings = app.tabBars.buttons["الإعدادات"]
+        let settings = app.buttons["nav-settings"]
         XCTAssertTrue(settings.waitForExistence(timeout:8))
         settings.tap()
         let management = app.buttons["router-management"]
         XCTAssertTrue(management.waitForExistence(timeout:5))
+        show(app,management)
         management.tap()
         func show(_ button:XCUIElement) {
             for _ in 0..<14 {
@@ -358,10 +378,10 @@ final class RouterUITests: XCTestCase {
 
     func testAdvancedDiagnosticsReturnsToSettingsWhenDisconnected() {
         let app = launch()
-        let diagnostics = app.tabBars.buttons["التشخيص"]
-        XCTAssertTrue(diagnostics.waitForExistence(timeout:8))
-        diagnostics.tap()
-        let advanced = app.buttons["السجل والتشخيص المتقدم"]
+        let services = app.buttons["nav-services"]
+        XCTAssertTrue(services.waitForExistence(timeout:8))
+        services.tap()
+        let advanced = app.buttons["السجل والتشخيص"]
         for _ in 0..<8 {
             if advanced.isHittable { break }
             app.swipeUp()
@@ -370,34 +390,34 @@ final class RouterUITests: XCTestCase {
         advanced.tap()
         XCTAssertTrue(app.navigationBars["التحكم المتقدم"].waitForExistence(timeout:5))
         tapWhenHittable(app.buttons["advanced-connect"])
-        XCTAssertTrue(app.navigationBars["الإعدادات"].waitForExistence(timeout:5))
-        wait(app.buttons["router-management"],"isHittable == true")
+        XCTAssertTrue(app.buttons["nav-settings"].isSelected)
+        show(app,app.buttons["router-management"])
     }
 
     func testCellsSeparatesNeighborReadingFromServingAndServingHistory() {
         let app = launch(["-offline-radio","-wide-fixture","-neighbor-fixture"])
-        let cells = app.tabBars.buttons["الخلايا"]
+        let cells = app.buttons["nav-cells"]
         XCTAssertTrue(cells.waitForExistence(timeout:8))
         cells.tap()
         tapWhenHittable(app.buttons["المجاورة"])
         XCTAssertTrue(app.buttons["read-neighbors"].waitForExistence(timeout:5))
         retainScreenshot("rtl-cells-430pt-neighbors",in:app)
-        XCTAssertTrue(app.staticTexts["cell-row-500-160"].waitForExistence(timeout:5))
-        XCTAssertFalse(app.staticTexts["cell-row-1300-30"].exists)
+        XCTAssertTrue(app.descendants(matching:.any)["cell-row-500-160"].firstMatch.waitForExistence(timeout:5))
+        XCTAssertFalse(app.descendants(matching:.any)["cell-row-1300-30"].firstMatch.exists)
         tapWhenHittable(app.buttons["السجل"])
-        wait(app.staticTexts["cell-row-500-160"],"exists == false")
+        wait(app.descendants(matching:.any)["cell-row-500-160"].firstMatch,"exists == false")
         tapWhenHittable(app.buttons["الجوار المبلّغ عنه"])
-        XCTAssertTrue(app.staticTexts["cell-row-500-160"].waitForExistence(timeout:5))
+        XCTAssertTrue(app.descendants(matching:.any)["cell-row-500-160"].firstMatch.waitForExistence(timeout:5))
     }
 
     func testNeighborScanShowsSeparateReadingsAfterTapping() {
         let app = launch(["-offline-radio","-wide-fixture","-neighbor-scan-fixture"])
-        let cells = app.tabBars.buttons["الخلايا"]
+        let cells = app.buttons["nav-cells"]
         XCTAssertTrue(cells.waitForExistence(timeout:8))
         cells.tap()
         tapWhenHittable(app.buttons["المجاورة"])
-        let first = app.staticTexts["cell-row-500-160"]
-        let second = app.staticTexts["cell-row-38650-320"]
+        let first = app.descendants(matching:.any)["cell-row-500-160"].firstMatch
+        let second = app.descendants(matching:.any)["cell-row-38650-320"].firstMatch
         XCTAssertFalse(first.exists)
         XCTAssertFalse(second.exists)
         tapWhenHittable(app.buttons["read-neighbors"])
@@ -405,7 +425,7 @@ final class RouterUITests: XCTestCase {
         XCTAssertTrue(second.waitForExistence(timeout:8))
         XCTAssertTrue(first.exists)
         XCTAssertTrue(app.staticTexts["neighbor-scan-results"].exists)
-        XCTAssertFalse(app.staticTexts["cell-row-1300-30"].exists)
+        XCTAssertFalse(app.descendants(matching:.any)["cell-row-1300-30"].firstMatch.exists)
     }
 
     func testLTEWithoutBandShowsMeasuredSignal() {
@@ -430,15 +450,44 @@ final class RouterUITests: XCTestCase {
         app.buttons["إلغاء"].tap()
         XCTAssertTrue(add.waitForExistence(timeout: 5))
     }
+    func testHomeBoardShowsBothBandGridsAndApplyIsGatedOffline() {
+        let app = launch(["-offline-radio","-wide-fixture","-band-fixture"])
+        XCTAssertTrue(app.buttons["nav-home"].waitForExistence(timeout:8))
+        show(app,app.buttons["band-home-B3"])
+        XCTAssertTrue(app.buttons["band-home-n78"].exists)
+        show(app,app.buttons["home-apply-draft"])
+        // No confirmed session offline: apply must not open the sheet.
+        XCTAssertFalse(app.buttons["home-apply-draft"].isEnabled)
+        XCTAssertFalse(app.buttons["confirm-apply-bands"].exists)
+    }
+
+    func testServicesAndSettingsScreensExist() {
+        let app = launch()
+        let services = app.buttons["nav-services"]
+        XCTAssertTrue(services.waitForExistence(timeout:8))
+        services.tap()
+        XCTAssertTrue(app.staticTexts["خدمات الراوتر"].waitForExistence(timeout:5))
+        show(app,app.buttons["services-restart-router"])
+        XCTAssertFalse(app.buttons["services-restart-router"].isEnabled)
+        retainScreenshot("rtl-services-430pt",in:app)
+        app.buttons["nav-settings"].tap()
+        XCTAssertTrue(app.staticTexts["الإعدادات والتشخيص"].waitForExistence(timeout:5))
+        XCTAssertTrue(app.staticTexts["حالة الجلسة"].exists)
+        retainScreenshot("rtl-settings-430pt",in:app)
+    }
+
     func testAdvancedTabDoesNotWriteWithoutRouter() {
         let app = launch()
-        let advanced = app.tabBars.buttons["التشخيص"]
-        XCTAssertTrue(advanced.waitForExistence(timeout:10))
-        advanced.tap()
+        let services = app.buttons["nav-services"]
+        XCTAssertTrue(services.waitForExistence(timeout:10))
+        services.tap()
         XCTAssertTrue(app.buttons["diagnostics-connect"].waitForExistence(timeout:5))
-        XCTAssertFalse(app.buttons["إعادة تشغيل الراوتر"].exists)
-        tapWhenHittable(app.buttons["diagnostics-connect"])
-        XCTAssertTrue(app.buttons["إضافة راوتر"].waitForExistence(timeout:5))
+        // Restart is visible but must stay disabled without a router.
+        show(app,app.buttons["services-restart-router"])
+        XCTAssertFalse(app.buttons["services-restart-router"].isEnabled)
+        show(app,app.buttons["diagnostics-connect"])
+        app.buttons["diagnostics-connect"].tap()
+        show(app,app.buttons["إضافة راوتر"])
     }
 
 }

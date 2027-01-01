@@ -1,7 +1,7 @@
 import Foundation
 
 enum MessiTab: Int {
-    case home = 0, diagnostics = 1, settings = 2, cells = 3, bands = 4
+    case home = 0, cells = 1, services = 2, settings = 3
 }
 
 struct DashboardEvidence {

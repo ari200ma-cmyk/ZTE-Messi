@@ -160,127 +160,390 @@ struct ContentView: View {
     var body: some View {
         TabView(selection: $store.tab) {
             NavigationStack { DashboardView(store:store,wifiAvailable:wifiPath.available) }
-                .tabItem { Label("الرئيسية",systemImage:MessiDesign.Symbol.home) }.tag(MessiTab.home.rawValue)
-            NavigationStack { BandView(store:store) }
-                .tabItem { Label("الترددات",systemImage:MessiDesign.Symbol.bands) }.tag(MessiTab.bands.rawValue)
+                .tag(MessiTab.home.rawValue)
             NavigationStack { CellsView(store:store) }
-                .tabItem { Label("الخلايا",systemImage:MessiDesign.Symbol.cells) }.tag(MessiTab.cells.rawValue)
-            NavigationStack { diagnostics }
-                .tabItem { Label("التشخيص",systemImage:MessiDesign.Symbol.advanced) }.tag(MessiTab.diagnostics.rawValue)
-            NavigationStack {
-                ScrollView {
-                    VStack(alignment:.leading,spacing:14) {
-                        Picker("عرض الرئيسية",selection:$professional) {
-                            Text("مبسّط").tag(false)
-                            Text("محترف").tag(true)
-                        }.pickerStyle(.segmented).surface()
-                        NavigationLink {
-                            AdvancedView(store:store,controlsFirst:true,fromDeviceList:true)
-                        } label: {
-                            Label("إدارة الراوتر",systemImage:MessiDesign.Symbol.settings)
-                                .frame(minHeight:44).surface()
-                        }.accessibilityIdentifier("router-management")
-                        if store.profiles.isEmpty { Text("لا توجد أجهزة محفوظة.").foregroundStyle(.secondary).surface() }
-                        ForEach(store.profiles) { p in
-                            VStack(alignment:.leading,spacing:12) {
-                                HStack {
-                                    Image(systemName:"wifi.router.fill").font(.title2).foregroundStyle(MessiDesign.accent).frame(width:48,height:48).background(MessiDesign.accent.opacity(0.1),in:RoundedRectangle(cornerRadius:14))
-                                    VStack(alignment:.leading,spacing:4) {
-                                        Text(p.name).font(.headline)
-                                        Text(p.address).font(.system(.subheadline,design:.monospaced)).environment(\.layoutDirection,.leftToRight).foregroundStyle(.secondary)
-                                        Text("حساب الإدارة · كلمة المرور في Keychain").font(.caption).foregroundStyle(.secondary)
-                                    }
-                                    Spacer()
-                                    if store.connected?.id == p.id && store.lastUpdate != nil { Image(systemName:"checkmark.circle.fill").foregroundStyle(MessiDesign.accent) }
-                                }
-                                HStack {
-                                    Button { Task { await store.connect(p) } } label: { Label("اتصال",systemImage:"link").frame(maxWidth:.infinity) }.buttonStyle(.borderedProminent).tint(MessiDesign.accent).foregroundStyle(.black).disabled(store.busy)
-                                    Button { editing = p; showEditor = true } label: { Image(systemName:"pencil").frame(width:36) }.buttonStyle(.bordered).accessibilityLabel("تعديل الجهاز").disabled(store.busy)
-                                    Button(role:.destructive) { deleteTarget = p; showDelete = true } label: { Image(systemName:"trash").frame(width:36) }.buttonStyle(.bordered).accessibilityLabel("حذف الجهاز").disabled(store.busy)
-                                }
-                            }.surface()
-                        }
-                        Button { editing = nil; showEditor = true } label: { Label("إضافة راوتر",systemImage:"plus").frame(maxWidth:.infinity).padding(6) }.buttonStyle(.bordered).tint(MessiDesign.accent).disabled(store.busy)
-                        if let p = store.connected {
-                            VStack(alignment:.leading,spacing:10) {
-                                MessiSectionHeader(title:"معلومات الجهاز",icon:MessiDesign.Symbol.router)
-                                infoRow("الراوتر",p.name)
-                                infoRow("الشبكة",store.fields["network_type"])
-                                infoRow("وضع الشبكة",RadioSnapshot(fields:store.fields).configuredModeLabel)
-                                infoRow("الموديل",store.details["model_name"] ?? store.details["product_name"])
-                                DisclosureGroup("عنوان WAN") { infoRow("عنوان WAN",store.fields["wan_ipaddr"]) }
-                                infoRow("البرنامج",store.details["wa_inner_version"])
-                                infoRow("إصدار النظام",store.details["software_version"])
-                                infoRow("إصدار المشغل",store.details["cr_version"])
-                                infoRow("الواجهة",store.details["web_version"])
-                                infoRow("عتاد الجهاز",store.details["hardware_version"])
-                                infoRow("حرارة 4G",store.fields["pm_sensor_mdm"].map { $0 + " °C" })
-                                infoRow("حرارة 5G",store.fields["pm_modem_5g"].map { $0 + " °C" })
-                                Button("قطع الاتصال بالتطبيق",role:.destructive) { Task { await store.disconnect() } }.disabled(store.busy)
-                            }.surface()
-                        }
-                        DisclosureGroup("تشخيص الاتصال") {
-                            VStack(alignment: .leading, spacing: 10) {
-                                infoRow("حالة مسار Wi-Fi", wifiPath.status)
-                                infoRow("زمن آخر طلب مكتمل", store.lastRequestMetrics.map { "\($0.durationMS) ms" })
-                                infoRow("رمز HTTP", store.lastRequestMetrics.flatMap { $0.httpStatus }.map { String($0) })
-                                infoRow("القراءات المتعثرة", String(store.failedReads))
-                                Text("هذه معلومات محلية للتشخيص، ولا تؤكد وحدها الوصول للراوتر أو سرعة الإنترنت.")
-                                    .font(.caption).foregroundStyle(.secondary)
-                            }.padding(.top, 8)
-                        }.surface()
-                        NavigationLink { RouterPrivacyView() } label: {
-                            Label("الخصوصية",systemImage:"hand.raised").frame(minHeight:44)
-                        }.surface()
-                        if !store.message.isEmpty { Text(store.message).font(.footnote).foregroundStyle(.secondary) }
-                    }.padding()
-                }.navigationTitle("الإعدادات").background(MessiDesign.canvas)
-                .sheet(isPresented:$showEditor) {
-                    ProfileEditor(store:store, profile:editing)
-                }
-                .confirmationDialog("حذف الجهاز المحفوظ؟",isPresented:$showDelete,titleVisibility:.visible) {
-                    Button("حذف الجهاز وكلمة المرور",role:.destructive) { if let p = deleteTarget { Task { await store.remove(p) } } }
-                } message: { Text("لا يؤثر ذلك على إعدادات الراوتر نفسه.") }
-            }.tabItem { Label("الإعدادات",systemImage:MessiDesign.Symbol.settings) }.tag(MessiTab.settings.rawValue)
-        }.tint(MessiDesign.accent)
-
-            .onAppear { wifiPath.start(store) }
-            .onChange(of:scenePhase) { phase in
-                if phase == .active { wifiPath.recheck() }
-                store.setForeground(phase == .active)
-            }
+                .tag(MessiTab.cells.rawValue)
+            NavigationStack { ServicesView(store:store,wifiStatus:wifiPath.status) }
+                .tag(MessiTab.services.rawValue)
+            NavigationStack { settings }
+                .tag(MessiTab.settings.rawValue)
+        }
+        .toolbar(.hidden,for:.tabBar)
+        .safeAreaInset(edge:.bottom,spacing:0) { floatingBar }
+        .tint(MessiDesign.accent)
+        .onAppear { wifiPath.start(store) }
+        .onChange(of:scenePhase) { phase in
+            if phase == .active { wifiPath.recheck() }
+            store.setForeground(phase == .active)
+        }
     }
-    private var diagnostics: some View {
+
+    /// Floating bottom bar from the approved mockups:
+    /// الرئيسية / الخلايا / خدمات / الإعدادات.
+    private var floatingBar: some View {
+        HStack(spacing:4) {
+            navButton(.home,"الرئيسية",MessiDesign.Symbol.home,"nav-home")
+            navButton(.cells,"الخلايا",MessiDesign.Symbol.cells,"nav-cells")
+            navButton(.services,"خدمات","square.grid.2x2","nav-services")
+            navButton(.settings,"الإعدادات",MessiDesign.Symbol.settings,"nav-settings")
+        }.padding(6)
+            .background(.ultraThinMaterial,in:Capsule())
+            .overlay(Capsule().stroke(MessiDesign.cardBorder,lineWidth:1))
+            .shadow(color:.black.opacity(0.45),radius:16,y:6)
+            .padding(.horizontal,18).padding(.bottom,8)
+    }
+    private func navButton(_ tab:MessiTab,_ title:String,_ icon:String,_ id:String) -> some View {
+        let selected = store.tab == tab.rawValue
+        return Button { store.tab = tab.rawValue } label: {
+            VStack(spacing:3) {
+                Image(systemName:icon).font(.body.weight(.semibold))
+                Text(title).font(.caption2.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.7)
+            }.foregroundStyle(selected ? Color.black : Color.white)
+                .frame(maxWidth:.infinity,minHeight:52)
+                .background(selected ? MessiDesign.accent : Color.clear,in:Capsule())
+        }.buttonStyle(.plain)
+            .accessibilityIdentifier(id)
+            .accessibilityLabel(title)
+            .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private var settings: some View {
         ScrollView {
-            VStack(alignment:.leading,spacing:12) {
-                MessiSectionHeader(title:"أدوات القياس",icon:MessiDesign.Symbol.advanced)
-                Text("اختر القياس الذي تحتاجه. يبدأ كل اختبار خارجي بطلبك.").foregroundStyle(.secondary)
-                if store.connected == nil {
-                    Button("الأجهزة والإعدادات") { store.tab = MessiTab.settings.rawValue }
-                        .buttonStyle(.bordered).accessibilityIdentifier("diagnostics-connect")
-                }
-                NavigationLink { AimingView(store:store) } label: {
-                    Label("توجيه الأنتينا",systemImage:MessiDesign.Symbol.antenna).frame(minHeight:44).surface()
-                }
-                TrafficCard(meter:store.traffic,fresh:store.readingFresh,reset:store.resetPeaks)
-                GamingView(store:store)
-                VStack(alignment:.leading,spacing:8) {
-                    MessiSectionHeader(title:"وصول التطبيق إلى الراوتر",icon:MessiDesign.Symbol.router)
-                    infoRow("مسار الشبكة اللاسلكية",wifiPath.status)
-                    infoRow("القراءات المتعثرة",String(store.failedReads))
-                    infoRow("مدة آخر طلب",store.lastRequestMetrics.map { "\($0.durationMS) ms" })
-                    infoRow("رد HTTP",store.lastRequestMetrics.flatMap(\.httpStatus).map(String.init))
-                }.surface()
+            VStack(alignment:.leading,spacing:14) {
+                MessiScreenHeader(title:"الإعدادات والتشخيص")
+                sessionCard
+                versionCard
+                if let p = store.connected { deviceCard(p) }
                 DiagnosticReportView(store:store)
-                NavigationLink { AdvancedView(store:store) } label: {
-                    Label("السجل والتشخيص المتقدم",systemImage:MessiDesign.Symbol.signal).frame(minHeight:44).surface()
+                connectionSettings
+                profilesCard
+                DisclosureGroup("تشخيص الاتصال") {
+                    VStack(alignment:.leading,spacing:10) {
+                        infoRow("حالة مسار Wi-Fi",wifiPath.status)
+                        infoRow("زمن آخر طلب مكتمل",store.lastRequestMetrics.map { "\($0.durationMS) ms" })
+                        infoRow("رمز HTTP",store.lastRequestMetrics.flatMap { $0.httpStatus }.map { String($0) })
+                        infoRow("القراءات المتعثرة",String(store.failedReads))
+                        Text("هذه معلومات محلية للتشخيص، ولا تؤكد وحدها الوصول للراوتر أو سرعة الإنترنت.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }.padding(.top,8)
+                }.glowCard(tint:MessiDesign.nr)
+                NavigationLink { RouterPrivacyView() } label: {
+                    Label("الخصوصية",systemImage:"hand.raised").frame(minHeight:44)
+                }.glowCard(tint:MessiDesign.violet)
+                if !store.message.isEmpty { Text(store.message).font(.footnote).foregroundStyle(.secondary) }
+            }.padding(.horizontal,16).padding(.top,8).padding(.bottom,16)
+        }.background(MessiDesign.canvas)
+        .navigationBarHidden(true)
+        .sheet(isPresented:$showEditor) { ProfileEditor(store:store,profile:editing) }
+        .confirmationDialog("حذف الجهاز المحفوظ؟",isPresented:$showDelete,titleVisibility:.visible) {
+            Button("حذف الجهاز وكلمة المرور",role:.destructive) {
+                if let p = deleteTarget { Task { await store.remove(p) } }
+            }
+        } message: { Text("لا يؤثر ذلك على إعدادات الراوتر نفسه.") }
+    }
+
+    private var sessionCard: some View {
+        let connected = store.connected != nil
+        return VStack(alignment:.leading,spacing:12) {
+            HStack {
+                MessiSectionHeader(title:"حالة الجلسة",icon:"checkmark.shield",tint:MessiDesign.accent)
+                if connected { MessiStatusPill(text:"نشط") }
+            }
+            HStack(spacing:10) {
+                Image(systemName:"person.circle").font(.title2).foregroundStyle(.secondary)
+                VStack(alignment:.leading,spacing:2) {
+                    Text(connected ? "جلسة آمنة" : "لا جلسة").font(.headline)
+                    Text(connected ? "تم تسجيل الدخول بنجاح" : "اتصل بالراوتر لبدء جلسة الإدارة")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
-            }.padding()
-        }.background(MessiDesign.canvas).navigationTitle("التشخيص")
+                Spacer()
+                if connected { MessiStatusPill(text:"متصل بالراوتر") }
+            }.padding(12).background(MessiDesign.tile,in:RoundedRectangle(cornerRadius:15))
+            LazyVGrid(columns:[GridItem(.adaptive(minimum:110),spacing:8)],spacing:8) {
+                settingStat("مدة الجلسة",sessionDuration)
+                settingStat("آخر قراءة",store.lastUpdate.map { $0.formatted(date:.omitted,time:.standard) })
+                settingStat("عنوان IP",store.connected?.address)
+                settingStat("الحالة",connected ? (store.readOnlyReason ?? "مستقر") : "غير متصل")
+            }
+        }.glowCard(tint:MessiDesign.accent)
+    }
+    private var sessionDuration: String? {
+        guard let seconds = store.traffic.sessionSeconds else { return nil }
+        return String(format:"%d:%02d:%02d",seconds/3600,(seconds/60)%60,seconds%60)
+    }
+    private func settingStat(_ title:String,_ value:String?) -> some View {
+        VStack(alignment:.leading,spacing:3) {
+            Text(title).font(.caption2).foregroundStyle(.secondary)
+            Text(value?.isEmpty == false ? value! : "—").font(.subheadline.bold())
+                .lineLimit(2).minimumScaleFactor(0.7)
+        }.frame(maxWidth:.infinity,alignment:.leading)
+            .accessibilityElement(children:.combine)
+    }
+
+    private var versionCard: some View {
+        VStack(alignment:.leading,spacing:12) {
+            MessiSectionHeader(title:"إصدار التطبيق والفيرموير",icon:"cpu",tint:MessiDesign.nr)
+            infoRow("إصدار التطبيق","0.8.8 (Build 31)")
+            infoRow("فيرموير الراوتر",store.details["wa_inner_version"])
+            infoRow("إصدار النظام",store.details["software_version"])
+            infoRow("إصدار المشغل",store.details["cr_version"])
+            infoRow("إصدار الواجهة",store.details["web_version"])
+            infoRow("عتاد الجهاز",store.details["hardware_version"])
+        }.glowCard(tint:MessiDesign.nr)
+    }
+
+    private func deviceCard(_ p:RouterProfile) -> some View {
+        VStack(alignment:.leading,spacing:12) {
+            MessiSectionHeader(title:"معلومات الجهاز",icon:MessiDesign.Symbol.router,tint:MessiDesign.lte)
+            infoRow("الراوتر",p.name)
+            infoRow("الطراز",store.details["model_name"] ?? store.details["product_name"])
+            infoRow("المشغل",store.fields["network_provider_fullname"])
+            infoRow("الشبكة",store.fields["network_type"])
+            infoRow("وضع الشبكة",RadioSnapshot(fields:store.fields).configuredModeLabel)
+            DisclosureGroup("عنوان WAN") { infoRow("عنوان WAN",store.fields["wan_ipaddr"]) }
+            infoRow("حرارة 4G",store.fields["pm_sensor_mdm"].map { $0 + " °C" })
+            infoRow("حرارة 5G",store.fields["pm_modem_5g"].map { $0 + " °C" })
+            Text("لا يعرض التطبيق معرّفات الشريحة أو الجهاز هنا حفاظًا على الخصوصية.")
+                .font(.caption).foregroundStyle(.secondary)
+            Button("قطع الاتصال بالتطبيق",role:.destructive) { Task { await store.disconnect() } }
+                .disabled(store.busy).frame(minHeight:44)
+        }.glowCard(tint:MessiDesign.lte)
+    }
+
+    private var connectionSettings: some View {
+        VStack(alignment:.leading,spacing:12) {
+            MessiSectionHeader(title:"إعدادات الاتصال",icon:"slider.horizontal.3",tint:MessiDesign.violet)
+            Picker("عرض الرئيسية",selection:$professional) {
+                Text("مبسّط").tag(false)
+                Text("محترف").tag(true)
+            }.pickerStyle(.segmented)
+            NavigationLink { AdvancedView(store:store,controlsFirst:true,fromDeviceList:true) } label: {
+                Label("إدارة الراوتر",systemImage:MessiDesign.Symbol.settings).frame(minHeight:44)
+            }.accessibilityIdentifier("router-management")
+            NavigationLink { AdvancedView(store:store) } label: {
+                Label("السجل والتشخيص المتقدم",systemImage:MessiDesign.Symbol.signal).frame(minHeight:44)
+            }
+        }.glowCard(tint:MessiDesign.violet)
+    }
+
+    private var profilesCard: some View {
+        VStack(alignment:.leading,spacing:12) {
+            MessiSectionHeader(title:"الأجهزة المحفوظة",icon:"wifi.router",tint:MessiDesign.accent)
+            if store.profiles.isEmpty { Text("لا توجد أجهزة محفوظة.").foregroundStyle(.secondary) }
+            ForEach(store.profiles) { p in
+                VStack(alignment:.leading,spacing:12) {
+                    HStack {
+                        Image(systemName:"wifi.router.fill").font(.title2).foregroundStyle(MessiDesign.accent)
+                            .frame(width:48,height:48)
+                            .background(MessiDesign.accent.opacity(0.1),in:RoundedRectangle(cornerRadius:14))
+                        VStack(alignment:.leading,spacing:4) {
+                            Text(p.name).font(.headline)
+                            Text(p.address).font(.system(.subheadline,design:.monospaced))
+                                .environment(\.layoutDirection,.leftToRight).foregroundStyle(.secondary)
+                            Text("حساب الإدارة · كلمة المرور في Keychain").font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if store.connected?.id == p.id && store.lastUpdate != nil {
+                            Image(systemName:"checkmark.circle.fill").foregroundStyle(MessiDesign.accent)
+                        }
+                    }
+                    HStack {
+                        Button { Task { await store.connect(p) } } label: {
+                            Label("اتصال",systemImage:"link").frame(maxWidth:.infinity)
+                        }.buttonStyle(.borderedProminent).tint(MessiDesign.accent).foregroundStyle(.black)
+                            .disabled(store.busy)
+                        Button { editing = p; showEditor = true } label: {
+                            Image(systemName:"pencil").frame(width:44,height:44)
+                        }.buttonStyle(.bordered).accessibilityLabel("تعديل الجهاز").disabled(store.busy)
+                        Button(role:.destructive) { deleteTarget = p; showDelete = true } label: {
+                            Image(systemName:"trash").frame(width:44,height:44)
+                        }.buttonStyle(.bordered).accessibilityLabel("حذف الجهاز").disabled(store.busy)
+                    }
+                }.padding(12).background(MessiDesign.tile,in:RoundedRectangle(cornerRadius:16))
+                    .overlay(RoundedRectangle(cornerRadius:16).stroke(MessiDesign.cardBorder,lineWidth:1))
+            }
+            Button { editing = nil; showEditor = true } label: {
+                Label("إضافة راوتر",systemImage:"plus").frame(maxWidth:.infinity,minHeight:44)
+            }.buttonStyle(.bordered).tint(MessiDesign.accent).disabled(store.busy)
+        }.glowCard(tint:MessiDesign.accent)
     }
 
     private func infoRow(_ label:String,_ value:String?) -> some View {
-        HStack(alignment:.top) { Text(label).foregroundStyle(.secondary); Spacer(); Text(value?.isEmpty == false ? value! : "—").multilineTextAlignment(.trailing).fontWeight(.medium).textSelection(.enabled) }.font(.subheadline)
+        HStack(alignment:.top) {
+            Text(label).foregroundStyle(.secondary); Spacer()
+            Text(value?.isEmpty == false ? value! : "—").multilineTextAlignment(.trailing)
+                .fontWeight(.medium).textSelection(.enabled)
+        }.font(.subheadline)
+    }
+}
+
+/// Services screen matching the approved mockup, listing only features
+/// that exist in the app; unproven firmware commands stay labeled.
+struct ServicesView: View {
+    @ObservedObject var store: RouterStore
+    let wifiStatus: String
+    @State private var restartRequest: AdvancedRequest?
+    var body: some View {
+        ScrollView {
+            VStack(alignment:.leading,spacing:14) {
+                MessiScreenHeader(title:"خدمات الراوتر")
+                statusBanner
+                groupHeader("الشبكة",MessiDesign.nr)
+                serviceRow("تغيير DNS","تحسين التصفح والخصوصية والأمان","globe",MessiDesign.nr,
+                           badge:store.fields["prefer_dns_manual"].map { "الحالي: " + $0 },
+                           blocked:store.capabilities.dns ? nil : "غير مؤكد في هذا الفيرموير") {
+                    AdvancedView(store:store,controlsFirst:true)
+                }
+                serviceRow("إعدادات APN","إعدادات نقطة الوصول للشبكة","simcard",MessiDesign.violet,
+                           badge:store.fields["network_provider_fullname"],
+                           blocked:store.capabilities.dns ? nil : "القراءة فقط حتى إثبات التعديل") {
+                    AdvancedView(store:store,controlsFirst:true)
+                }
+                serviceRow("وضع الشبكة","تبديل 4G و5G والتلقائي","network",MessiDesign.accent,
+                           badge:RadioSnapshot(fields:store.fields).configuredModeLabel,
+                           blocked:store.capabilities.modes.isEmpty ? "بانتظار فحص التوافق" : nil) {
+                    AdvancedView(store:store,controlsFirst:true)
+                }
+                serviceRow("إدارة الترددات","مجموعات ومفضلة ودمج الجيلين",MessiDesign.Symbol.bands,MessiDesign.lte,
+                           badge:nil,blocked:nil) { BandView(store:store) }
+                groupHeader("الفحص والقياس",MessiDesign.blue)
+                serviceRow("فحص الترددات والجوار","اكتشاف الخلايا المجاورة المبلّغ عنها","dot.radiowaves.left.and.right",MessiDesign.nr,
+                           badge:store.neighbors.isEmpty ? nil : "\(store.neighbors.count) خلية",
+                           blocked:nil) { CellsView(store:store) }
+                serviceRow("قياس السرعة","حركة الشبكة الفعلية واختبار Fast.com","speedometer",MessiDesign.orange,
+                           badge:store.traffic.down.map { technicalNumber($0) + " Mbps" },
+                           blocked:nil) { SpeedServiceView(store:store) }
+                serviceRow("اختبار PING","قياس زمن الاستجابة والاستقرار","waveform.path.ecg",MessiDesign.blue,
+                           badge:store.gameRecords.first?.summary.average.map { "آخر نتيجة: " + technicalNumber($0) + " ms" },
+                           blocked:nil) { SpeedServiceView(store:store) }
+                serviceRow("توجيه الأنتينا","مقارنة الإشارة أثناء تحريك الراوتر",MessiDesign.Symbol.antenna,MessiDesign.accent,
+                           badge:nil,blocked:nil) { AimingView(store:store) }
+                groupHeader("التحكم المتقدم",MessiDesign.violet)
+                serviceRow("قفل الخلية","قفل خلية 4G أو 5G عند إثبات الدعم","lock",MessiDesign.lte,
+                           badge:nil,
+                           blocked:store.capabilities.lteCell ? nil : "غير مؤكد في هذا الفيرموير") {
+                    AdvancedView(store:store,controlsFirst:true)
+                }
+                serviceRow("التحكم بالراوتر","WAN والجسر واستعادة التلقائي وفحص التوافق","slider.horizontal.3",MessiDesign.violet,
+                           badge:nil,blocked:nil) { AdvancedView(store:store,controlsFirst:true) }
+                serviceRow("السجل والتشخيص","تاريخ الإشارة وتقرير منقّح قابل للمشاركة","stethoscope",MessiDesign.pink,
+                           badge:nil,blocked:nil) { AdvancedView(store:store) }
+                restartCard
+                if store.connected == nil {
+                    Button("الأجهزة والإعدادات") { store.tab = MessiTab.settings.rawValue }
+                        .buttonStyle(.bordered).frame(minHeight:44)
+                        .accessibilityIdentifier("diagnostics-connect")
+                }
+            }.padding(.horizontal,16).padding(.top,8).padding(.bottom,16)
+        }.background(MessiDesign.canvas)
+        .navigationBarHidden(true)
+        .alert(item:$restartRequest) { item in
+            Alert(title:Text(item.command.title + "؟"),message:Text(item.command.warning),
+                  primaryButton:.destructive(Text("تأكيد")) {
+                      Task { await store.applyAdvanced(item.command,router:item.router,confirmedEpoch:item.epoch) }
+                  },
+                  secondaryButton:.cancel(Text("إلغاء")))
+        }
+        .task(id:store.connected?.id) {
+            for _ in 0..<15 {
+                guard store.connected != nil, store.capabilities.serviceRead == .pending else { return }
+                await store.discoverAdvanced()
+                guard store.capabilities.serviceRead == .pending else { return }
+                try? await Task.sleep(nanoseconds:2_000_000_000)
+            }
+        }
+    }
+
+    private var statusBanner: some View {
+        HStack(spacing:10) {
+            VStack(alignment:.leading,spacing:3) {
+                Text(store.connected == nil ? "الراوتر غير متصل" : "الراوتر متصل وجاهز").font(.headline)
+                Text(store.connected == nil ? "اتصل بالراوتر لتفعيل الخدمات" : "الخدمات المؤكدة في فيرمويرك متاحة")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+            if store.connected != nil { MessiStatusPill(text:"متصل الآن") }
+        }.glowCard(tint:store.connected == nil ? MessiDesign.warning : MessiDesign.accent)
+    }
+
+    private func groupHeader(_ title:String,_ tint:Color) -> some View {
+        MessiSectionHeader(title:title,icon:"square.grid.2x2",tint:tint).padding(.top,4)
+    }
+
+    private func serviceRow<Destination:View>(_ title:String,_ subtitle:String,_ icon:String,
+                                              _ tint:Color,badge:String?,blocked:String?,
+                                              @ViewBuilder destination:() -> Destination) -> some View {
+        NavigationLink { destination() } label: {
+            HStack(spacing:12) {
+                Image(systemName:icon).font(.title3.weight(.semibold)).foregroundStyle(tint)
+                    .frame(width:54,height:54)
+                    .background(tint.opacity(0.16),in:RoundedRectangle(cornerRadius:16))
+                    .overlay(RoundedRectangle(cornerRadius:16).stroke(tint.opacity(0.5),lineWidth:1))
+                VStack(alignment:.leading,spacing:4) {
+                    Text(title).font(.headline)
+                    Text(subtitle).font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal:false,vertical:true)
+                    if let badge, !badge.isEmpty {
+                        Text(badge).font(.caption2.weight(.semibold)).foregroundStyle(tint)
+                            .padding(.horizontal,8).padding(.vertical,3)
+                            .background(tint.opacity(0.14),in:Capsule())
+                    }
+                    if let blocked {
+                        Text(blocked).font(.caption2.weight(.semibold)).foregroundStyle(MessiDesign.warning)
+                    }
+                }
+                Spacer(minLength:0)
+                Image(systemName:"chevron.left").foregroundStyle(.secondary).accessibilityHidden(true)
+            }.padding(14)
+                .background(LinearGradient(colors:[tint.opacity(0.1),MessiDesign.panel],
+                                           startPoint:.topTrailing,endPoint:.bottomLeading),
+                            in:RoundedRectangle(cornerRadius:20))
+                .overlay(RoundedRectangle(cornerRadius:20).stroke(tint.opacity(0.5),lineWidth:1.1))
+                .shadow(color:tint.opacity(0.16),radius:10)
+        }.buttonStyle(.plain)
+            .accessibilityLabel(title + "، " + subtitle + (blocked.map { "، " + $0 } ?? ""))
+    }
+
+    private var restartCard: some View {
+        VStack(alignment:.leading,spacing:10) {
+            HStack(spacing:12) {
+                Image(systemName:"power").font(.title3.weight(.semibold)).foregroundStyle(MessiDesign.danger)
+                    .frame(width:54,height:54)
+                    .background(MessiDesign.danger.opacity(0.16),in:RoundedRectangle(cornerRadius:16))
+                    .overlay(RoundedRectangle(cornerRadius:16).stroke(MessiDesign.danger.opacity(0.55),lineWidth:1))
+                VStack(alignment:.leading,spacing:4) {
+                    Text("إعادة التشغيل").font(.headline)
+                    Text("إعادة تشغيل الراوتر بعد تأكيدك").font(.caption).foregroundStyle(.secondary)
+                    Text(store.restartHint).font(.caption2).foregroundStyle(.secondary)
+                        .accessibilityIdentifier("services-restart-reason")
+                }
+                Spacer(minLength:0)
+            }
+            if !store.restartResult.isEmpty {
+                Text(store.restartResult).font(.footnote).accessibilityIdentifier("services-restart-status")
+            }
+            Button {
+                guard let id = store.connected?.id else { return }
+                restartRequest = AdvancedRequest(router:id,epoch:store.epoch,command:.reboot)
+            } label: {
+                Label("إعادة التشغيل",systemImage:"power").font(.headline)
+                    .frame(maxWidth:.infinity,minHeight:50)
+            }.buttonStyle(.bordered).tint(MessiDesign.danger)
+                .disabled(!store.canRestart)
+                .accessibilityIdentifier("services-restart-router")
+        }.glowCard(tint:MessiDesign.danger)
+    }
+}
+
+private struct SpeedServiceView: View {
+    @ObservedObject var store: RouterStore
+    var body: some View {
+        ScrollView {
+            VStack(spacing:14) {
+                TrafficCard(meter:store.traffic,fresh:store.readingFresh,reset:store.resetPeaks)
+                GamingView(store:store)
+            }.padding()
+        }.navigationTitle("السرعة وPING").background(MessiDesign.canvas)
     }
 }
 
@@ -442,12 +705,14 @@ struct BandView: View {
         }
         .navigationDestination(isPresented:$showNetworkMode) { AdvancedView(store:store,controlsFirst:true) }
         .sheet(isPresented:$addRouter) { ProfileEditor(store:store,profile:nil) }
-        .alert(item:$request) { item in
-            let note = item.both ? "يُطبّق 4G ثم 5G بأمرين منفصلين. الدمج يعتمد على البرج." : "سيتغير اختيار " + item.draft.generation + " فقط."
-            return Alert(title:Text("تطبيق الترددات؟"),
-                         message:Text(bandTransition(item) + "\n" + note + "\nقد ينقطع الإنترنت مؤقتًا."),
-                         primaryButton:.default(Text("تطبيق")) { Task { await store.apply(item) } },
-                         secondaryButton:.cancel(Text("إلغاء")))
+        .sheet(item:$request) { item in
+            BandConfirmSheet(draft:item.draft,both:item.both,
+                             note:bandTransition(item) + "\n" +
+                                 (item.both ? "يُطبّق 4G ثم 5G بأمرين منفصلين. الدمج يعتمد على البرج."
+                                            : "سيتغير اختيار " + item.draft.generation + " فقط.") +
+                                 " قد ينقطع الإنترنت مؤقتًا.",
+                             confirm:{ Task { await store.apply(item) } },
+                             cancel:{})
         }
         .onChange(of:store.connected?.id) { _ in
             request = nil; notice = ""; seededLTEEpoch = -1; seededNREpoch = -1
@@ -473,7 +738,7 @@ struct BandView: View {
                 Button(store.profiles.isEmpty ? "إضافة راوتر" : "اتصال") {
                     if store.profiles.isEmpty { addRouter = true }
                     else if store.profiles.count == 1, let p = store.profiles.first { Task { await store.connect(p) } }
-                    else { store.tab = 2 }
+                    else { store.tab = MessiTab.settings.rawValue }
                 }.font(.subheadline.bold()).buttonStyle(.bordered).controlSize(.large).accessibilityIdentifier("router-connect-or-add")
             }
         }.frame(minHeight:44)

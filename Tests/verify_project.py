@@ -57,9 +57,9 @@ assert 'loginfo' in api.split('static let statusFields',1)[1].split('\n',1)[0]
 assert 'md5(md5(inner + firmware) + rd)' in api and 'tokenAlgorithm' not in api
 assert 'read("RD",multiData:false)' in api
 assert 'func changeCombined' in profile and 'DisclosureGroup("خيارات الدمج"' in ui
-assert 'store.apply(item)' in ui and '.alert(item:$request)' in ui
+assert 'store.apply(item)' in ui and '.sheet(item:$request)' in ui and 'BandConfirmSheet' in ui
 assert 'struct CombinedBandView' not in ui and 'struct JointBandPicker' not in ui
-assert 'NavigationStack { BandView(store:store) }' in ui
+assert 'BandView(store:store)' in ui and 'nav-home' in ui and 'nav-services' in ui
 assert '.disabled(!store.ready || !draft.current.valid)' in ui
 readback=profile.split('private func refreshStatus',1)[1].split('func apply(',1)[0]
 assert 'startPolling(immediate: true)' in profile
