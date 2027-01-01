@@ -35,12 +35,18 @@ final class RouterUITests: XCTestCase {
         add(image)
     }
 
-    private func show(_ app:XCUIApplication,_ element:XCUIElement,swipes:Int = 14) {
+    private func show(_ app:XCUIApplication,_ element:XCUIElement,swipes:Int = 20) {
+        // Lazy grids below the fold are not instantiated until scrolled
+        // near, so existence cannot be awaited before scrolling.
         for _ in 0..<swipes {
-            if element.isHittable { break }
-            app.swipeUp()
+            if element.exists && element.isHittable { break }
+            if element.exists && element.frame.maxY < 100 {
+                app.swipeDown()
+            } else {
+                app.swipeUp()
+            }
         }
-        XCTAssertTrue(element.isHittable)
+        XCTAssertTrue(element.exists && element.isHittable)
     }
 
     private func openBands(_ app:XCUIApplication) {
@@ -84,12 +90,11 @@ final class RouterUITests: XCTestCase {
     func testLiveAntennaPresentationWithOfflineSamples() {
         let app = launch(["-offline-radio","-dashboard-fixture","-wide-fixture"])
         let aim = app.buttons["home-aim"]
-        XCTAssertTrue(aim.waitForExistence(timeout:10))
         show(app,aim)
         aim.tap()
         XCTAssertTrue(app.staticTexts["aim-header-4G"].waitForExistence(timeout:6))
-        XCTAssertTrue(app.descendants(matching:.any)["aim-plot-4G-RSRP"].firstMatch.exists)
         retainScreenshot("rtl-antenna-430pt-carriers",in:app)
+        show(app,app.descendants(matching:.any)["aim-plot-4G-RSRP"].firstMatch)
     }
 
     func testBandGenerationSelectionWithoutRouter() {
@@ -234,7 +239,6 @@ final class RouterUITests: XCTestCase {
     func testAimingAndDraftAreOfflineSafe() {
         let app = launch()
         let aim = app.buttons["home-aim"]
-        XCTAssertTrue(aim.waitForExistence(timeout:10))
         show(app,aim)
         aim.tap()
         XCTAssertTrue(app.staticTexts["aim-empty"].waitForExistence(timeout:5))
@@ -249,12 +253,10 @@ final class RouterUITests: XCTestCase {
 
     func testPartialReadingsOnSimulator() {
         let app = launch(["-offline-radio"])
-        XCTAssertTrue(app.buttons["home-aim"].waitForExistence(timeout:10))
         show(app,app.buttons["home-aim"])
         app.buttons["home-aim"].tap()
         XCTAssertTrue(app.staticTexts["aim-header-4G"].waitForExistence(timeout:5))
-        show(app,app.staticTexts["aim-header-4G"])
-        XCTAssertTrue(app.staticTexts["aim-missing-RSSI"].exists)
+        show(app,app.staticTexts["aim-missing-RSSI"])
         XCTAssertLessThanOrEqual(app.frame.width,321)
         retainScreenshot("rtl-antenna-320pt-partial-reading",in:app)
         XCTAssertFalse(app.alerts.firstMatch.exists)
@@ -263,21 +265,20 @@ final class RouterUITests: XCTestCase {
     func testConflictingNRQualityAndLTEOnlyHistory() {
         for scenario in ["-conflict","-lte-plus"] {
             let app = launch(["-offline-radio",scenario])
-            XCTAssertTrue(app.buttons["home-aim"].waitForExistence(timeout:10))
             show(app,app.buttons["home-aim"])
             app.buttons["home-aim"].tap()
             XCTAssertTrue(app.staticTexts["aim-header-4G"].waitForExistence(timeout:5))
             app.swipeUp()
             let nr = app.staticTexts["aim-header-5G"]
             XCTAssertEqual(nr.exists,scenario == "-conflict")
-            if scenario == "-conflict" { XCTAssertTrue(app.staticTexts["aim-nr-missing-RSRQ"].exists) }
+            if scenario == "-conflict" { show(app,app.staticTexts["aim-nr-missing-RSRQ"]) }
             app.terminate()
             let signalApp = launch(["-offline-radio",scenario])
             useProfessional(signalApp)
             XCTAssertTrue(signalApp.staticTexts["signal-4G"].waitForExistence(timeout:5))
             signalApp.swipeUp()
             XCTAssertEqual(signalApp.staticTexts["signal-5G"].exists,scenario == "-conflict")
-            if scenario == "-conflict" { XCTAssertTrue(signalApp.staticTexts["signal-5G-RSRQ-missing"].exists) }
+            if scenario == "-conflict" { show(signalApp,signalApp.staticTexts["signal-5G-RSRQ-missing"]) }
             signalApp.terminate()
         }
     }
@@ -448,7 +449,7 @@ final class RouterUITests: XCTestCase {
         let app = launch(["-offline-radio","-wide-fixture","-band-fixture"])
         XCTAssertTrue(app.buttons["nav-home"].waitForExistence(timeout:8))
         show(app,app.buttons["band-home-B3"])
-        XCTAssertTrue(app.buttons["band-home-n78"].exists)
+        show(app,app.buttons["band-home-n78"])
         show(app,app.buttons["home-apply-draft"])
         // No confirmed session offline: apply must not open the sheet.
         XCTAssertFalse(app.buttons["home-apply-draft"].isEnabled)
@@ -461,9 +462,9 @@ final class RouterUITests: XCTestCase {
         XCTAssertTrue(services.waitForExistence(timeout:8))
         services.tap()
         XCTAssertTrue(app.staticTexts["خدمات الراوتر"].waitForExistence(timeout:5))
+        retainScreenshot("rtl-services-430pt",in:app)
         show(app,app.buttons["services-restart-router"])
         XCTAssertFalse(app.buttons["services-restart-router"].isEnabled)
-        retainScreenshot("rtl-services-430pt",in:app)
         app.buttons["nav-settings"].tap()
         XCTAssertTrue(app.staticTexts["الإعدادات والتشخيص"].waitForExistence(timeout:5))
         XCTAssertTrue(app.staticTexts["حالة الجلسة"].exists)

@@ -159,13 +159,20 @@ struct ContentView: View {
     @AppStorage("messi.dashboard.professional") private var professional = false
     var body: some View {
         TabView(selection: $store.tab) {
+            // tabItem labels describe the system tab buttons even
+            // though the floating bar replaces them visually; without
+            // them the accessibility audit flags _UITabButton.
             NavigationStack { DashboardView(store:store,wifiAvailable:wifiPath.available) }
+                .tabItem { Label("الرئيسية",systemImage:MessiDesign.Symbol.home) }
                 .tag(MessiTab.home.rawValue)
             NavigationStack { CellsView(store:store) }
+                .tabItem { Label("الخلايا",systemImage:MessiDesign.Symbol.cells) }
                 .tag(MessiTab.cells.rawValue)
             NavigationStack { ServicesView(store:store,wifiStatus:wifiPath.status) }
+                .tabItem { Label("خدمات",systemImage:"square.grid.2x2") }
                 .tag(MessiTab.services.rawValue)
             NavigationStack { settings }
+                .tabItem { Label("الإعدادات",systemImage:MessiDesign.Symbol.settings) }
                 .tag(MessiTab.settings.rawValue)
         }
         .toolbar(.hidden,for:.tabBar)

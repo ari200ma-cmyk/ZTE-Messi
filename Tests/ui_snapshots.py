@@ -14,6 +14,9 @@ NAMES = (
     "rtl-band-shortcuts-320pt-accessibility2",
     "rtl-band-grid-320pt-accessibility2",
     "rtl-antenna-320pt-partial-reading",
+    "rtl-services-430pt",
+    "rtl-settings-430pt",
+    "rtl-admin-430pt-settings",
 )
 
 
