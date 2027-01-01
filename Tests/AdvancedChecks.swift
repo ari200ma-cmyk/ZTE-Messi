@@ -2,10 +2,12 @@ import Foundation
 
 @MainActor func verifyAdvancedModels() throws {
     precondition(technicalNumber(-92) == "−92" && technicalNumber(18.25) == "18.2")
-    let now = Date()
     let fields = ["network_type":"LTE","net_select":"Only_LTE","wan_active_band":"B3",
                   "wan_active_channel":"1300","lte_pci":"1e","lte_rsrp":"-94","lte_snr":"-3"]
     let measured = GameRecord(kind:.icmp,context:GameContext(fields),label:"fixture",samples:[21,nil,22])
+    // `now` must not precede the record: the probe age filter
+    // (0...3600) would reject a record dated after it.
+    let now = Date()
     let read = DashboardEvidence(fields:fields,records:[measured],connected:true,updated:now,now:now)
     precondition(read.fresh && read.primary.first?.band == "B3" && read.probe?.id == measured.id)
     precondition(read.suggestion?.contains("B3") == true)
@@ -327,7 +329,7 @@ private actor AdvancedFixture {
         var headers = [String:String]()
         var result:[String:String] = [:]
         if url.path.hasSuffix("/js/service.js") {
-            return (Data("function build0(){return {goformId:'SET_BEARER_PREFERENCE'}}function build1(e){return {isTest:ci,goformId:'LTE_LOCK_CELL_SET',lte_pci_lock:e.lte_pci_lock,lte_earfcn_lock:e.lte_earfcn_lock}}function build2(e){return {isTest:ci,goformId:'NR5G_LOCK_CELL_SET',nr5g_cell_lock:e.nr5g_cell_lock}}function build3(){function e(e,t){var n={isTest:ci,goformId:'ROUTER_DNS_SETTING',dns_mode:e.dns_mode,ipv6_dns_mode:e.dns_mode};return 'manual'==e.dns_mode&&(n.prefer_dns_manual=e.prefer_dns_manual,n.standby_dns_manual=e.standby_dns_manual,n.ipv6_prefer_dns_manual=e.ipv6_prefer_dns_manual,n.ipv6_standby_dns_manual=e.ipv6_standby_dns_manual),n}function t(e){return e&&'success'==e.result?e:ui}return s(arguments,{},e,t,null,!0)}function build4(e,t){var n={};return n.isTest=ci,n.notCallback=!0,n.goformId='CONNECT_NETWORK',n}function build5(e,n){function r(e){return t.extend({isTest:ci,goformId:'OPERATION_MODE'},e)}function _(e){return e&&'success'==e.result?e:ui}return s(arguments,{},r,_,null,!0)}function build6(){return {goformId:'REBOOT_DEVICE'}}function build7(e,t){var n={};return n.isTest=ci,n.notCallback=!0,n.goformId='DISCONNECT_NETWORK',n}".utf8),HTTPURLResponse(url:url,statusCode:200,httpVersion:nil,headerFields:nil)!)
+            return (Data("function build0(){return {goformId:'SET_BEARER_PREFERENCE'}}function build1(e){return {isTest:ci,goformId:'LTE_LOCK_CELL_SET',lte_pci_lock:e.lte_pci_lock,lte_earfcn_lock:e.lte_earfcn_lock}}function build2(e){return {isTest:ci,goformId:'NR5G_LOCK_CELL_SET',nr5g_cell_lock:e.nr5g_cell_lock}}function build3(e){var n={isTest:ci,goformId:'ROUTER_DNS_SETTING',dns_mode:e.dns_mode,ipv6_dns_mode:e.dns_mode};return 'manual'==e.dns_mode&&(n.prefer_dns_manual=e.prefer_dns_manual,n.standby_dns_manual=e.standby_dns_manual,n.ipv6_prefer_dns_manual=e.ipv6_prefer_dns_manual,n.ipv6_standby_dns_manual=e.ipv6_standby_dns_manual),n}function build4(e,t){var n={};return n.isTest=ci,n.notCallback=!0,n.goformId='CONNECT_NETWORK',n}function build5(e){var n={};return n.isTest=ci,n.goformId='OPERATION_MODE',n}function build6(){return {goformId:'REBOOT_DEVICE'}}function build7(e,t){var n={};return n.isTest=ci,n.notCallback=!0,n.goformId='DISCONNECT_NETWORK',n}".utf8),HTTPURLResponse(url:url,statusCode:200,httpVersion:nil,headerFields:nil)!)
         }
         if url.path.hasSuffix("/js/config/config.js") {
             return (Data("AUTO_MODES: [{value:'Only_LTE'},{value:'WL_AND_5G'}]".utf8),HTTPURLResponse(url:url,statusCode:200,httpVersion:nil,headerFields:nil)!)
@@ -343,11 +345,21 @@ private actor AdvancedFixture {
         else if cmd.hasPrefix("dns_mode,") {
             result = incompleteAPN ? ["dns_mode":"auto"] : ["dns_mode":"auto","prefer_dns_manual":"","standby_dns_manual":"","ipv6_dns_mode":"manual","ipv6_prefer_dns_manual":"2001:db8::1","ipv6_standby_dns_manual":""]
         } else if req.httpMethod == "POST" {
-            precondition(tokens == posts.count + 1)
             var c = URLComponents()
             c.percentEncodedQuery = String(decoding:req.httpBody ?? Data(),as:UTF8.self)
             let body = Dictionary(uniqueKeysWithValues:(c.queryItems ?? []).map{($0.name,$0.value ?? "")})
             precondition(body["AD"] == RouterProtocol.actionToken(inner:B11.info["wa_inner_version"]!,firmware:"B",rd:"C"))
+            // LOGOUT is session teardown sent by store.disconnect(),
+            // not a settings command: a blocked command may already
+            // have consumed a token read without posting, so the
+            // token/post pairing below does not hold for it, and it
+            // must not pollute the command post counts asserted by
+            // the scenarios. Its AD is still verified above.
+            if body["goformId"] == "LOGOUT" {
+                result = ["result":"success"]
+                return (try JSONSerialization.data(withJSONObject:result), HTTPURLResponse(url:url,statusCode:200,httpVersion:nil,headerFields:headers)!)
+            }
+            precondition(tokens == posts.count + 1)
             posts.append(body)
             if failActivate && body["goformId"] == "ROUTER_DNS_SETTING" { throw URLError(.timedOut) }
             result = ["result":failSave && body["goformId"] == "ROUTER_DNS_SETTING" ? "failure" : "success"]

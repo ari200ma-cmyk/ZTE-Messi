@@ -560,7 +560,13 @@ private struct FirmwareLiteral {
         // pass-through with no proven bridge vocabulary, and the latter
         // is conditional on a config flag we cannot read. Invented
         // field shapes must never prove either capability.
-        default: guard fields.count == 1 else { return nil }
+        default:
+            // A bare goformId proves only commands whose whole wire
+            // form is that field (reboot, WAN handled above). DNS,
+            // bridge and APN carry fields this shape does not prove.
+            guard fields.count == 1,
+                  !["ROUTER_DNS_SETTING","APN_PROC_EX"].contains(command)
+            else { return nil }
         }
         return command
     }
@@ -615,6 +621,11 @@ private struct FirmwareLiteral {
         case "SET_BEARER_PREFERENCE": required.insert("BearerPreference")
         case "LTE_LOCK_CELL_SET": required.formUnion(["lte_pci_lock","lte_earfcn_lock"])
         case "NR5G_LOCK_CELL_SET": required.insert("nr5g_cell_lock")
+        case "ROUTER_DNS_SETTING","APN_PROC_EX":
+            // Field-carrying commands a bare assignment shape cannot
+            // prove. OPERATION_MODE stays: it is only a proven
+            // pass-through and bridge is hard-blocked in from().
+            return nil
         default: break
         }
         return names == required ? command : nil

@@ -64,6 +64,15 @@ private actor Fixture {
                 let expectedAD = fail == 23
                     ? "AD=" + RouterProtocol.actionToken(inner:"A",firmware:"",rd:"C")
                     : "AD=8355574ccfa306137c31960060c24c96"
+                // LOGOUT is session teardown from store.disconnect(),
+                // not a band command: verify its AD, but keep it out
+                // of the token/post pairing and post counts.
+                if body.contains("goformId=LOGOUT") {
+                    precondition(body.contains(expectedAD))
+                    reply = ["result":"success"]
+                    return (try JSONSerialization.data(withJSONObject:reply),
+                            HTTPURLResponse(url:url,statusCode:200,httpVersion:"HTTP/1.1",headerFields:headers)!)
+                }
                 precondition(tokens == posts.count + 1 && body.contains(expectedAD),
                              "AD sequence fail=\(fail) post=\(posts.count)")
                 precondition((body.contains("goformId=BAND_SELECT") && body.contains("lte_band_mask=0x4")) ||
@@ -379,6 +388,8 @@ private actor BandDiscoveryFixture {
         }
         if cmd.hasPrefix("wa_inner_version,") { return try json(["wa_inner_version":"A","cr_version":"B"]) }
         let body = String(decoding:request.httpBody ?? Data(),as:UTF8.self)
+        // Session teardown from store.disconnect(), not a band write.
+        if body.contains("goformId=LOGOUT") { return try json(["result":"success"]) }
         precondition(request.httpMethod == "POST" && body.contains("goformId=BAND_SELECT") && body.contains("lte_band_mask=0x4"))
         posts += 1
         return try json(["result":"success"])
@@ -515,7 +526,10 @@ private actor RestartFixture {
         } else {
             precondition(req.httpMethod == "POST")
             let body = String(decoding:req.httpBody ?? Data(),as:UTF8.self)
-            if body.contains("goformId=LTE_LOCK_CELL_SET") {
+            if body.contains("goformId=LOGOUT") {
+                // Session teardown from store.disconnect().
+                reply = ["result":"success"]
+            } else if body.contains("goformId=LTE_LOCK_CELL_SET") {
                 precondition(body.contains("lte_pci_lock=160") && body.contains("lte_earfcn_lock=500"))
                 lockPosts += 1
                 reply = ["result":"success"]
@@ -817,6 +831,12 @@ private actor B11Wire {
             precondition(p["isTest"] == "false" &&
                              p["AD"] == RouterProtocol.actionToken(inner:B11.info["wa_inner_version"]!,firmware:"B",rd:"C"))
             switch p["goformId"] {
+            case "LOGOUT":
+                // Session teardown from store.disconnect(), not a
+                // settings write: AD/isTest verified above, and it
+                // must not enter the writes asserted by scenarios.
+                precondition(p.count == 3)
+                return try json(["result":"success"])
             case "REBOOT_DEVICE":
                 precondition(p.count == 3)
                 writes.append("restart")
