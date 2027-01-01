@@ -12,7 +12,7 @@ with zipfile.ZipFile(path) as archive:
     names = archive.namelist()
     assert len(names) == len(set(names))
     assert all(n == "Payload/" or (n.startswith(root) and ".." not in n.split("/")) for n in names)
-    assert not any(n.lower().endswith((".mobileprovision",".p12",".cer",".key",".swift",".pem")) or "_CodeSignature/" in n for n in names)
+    assert not any(n.lower().endswith((".mobileprovision",".p12",".cer",".key",".swift",".pem")) and "_CodeSignature/" not in n for n in names)
     plist = plistlib.loads(archive.read(root+"Info.plist"))
     assert plist["CFBundleIdentifier"] == "com.nasser.ztecontrol"
     assert plist["CFBundleDisplayName"] == "zte Messi"

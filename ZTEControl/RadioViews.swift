@@ -393,7 +393,11 @@ struct NeighborControls: View {
 
 struct CellsView: View {
     @ObservedObject var store: RouterStore
-    @State private var section = 0
+    @State private var section: Int
+    init(store:RouterStore,initialSection:Int = 0) {
+        self.store = store
+        _section = State(initialValue:initialSection)
+    }
     @State private var generation = 0
     @State private var metric:SignalMetric = .rsrp
     @State private var onlyMeasured = false

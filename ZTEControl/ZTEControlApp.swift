@@ -425,7 +425,7 @@ struct ServicesView: View {
                            badge:store.readingFresh ? store.traffic.down.map { technicalNumber($0) + " Mbps" } : nil,
                            blocked:nil) { SpeedServiceView(store:store,focus:.speed) }
                 serviceRow("اختبار PING","قياس زمن الاستجابة والاستقرار","waveform.path.ecg",MessiDesign.blue,
-                           badge:store.gameRecords.first.map { "آخر نتيجة " + $0.date.formatted(date:.omitted,time:.shortened) + ": " + ($0.summary.average.map(technicalNumber) ?? "—") + " ms" },
+                           badge:pingBadge,
                            blocked:nil) { SpeedServiceView(store:store,focus:.ping) }
                 serviceRow("توجيه الأنتينا","مقارنة الإشارة أثناء تحريك الراوتر",MessiDesign.Symbol.antenna,MessiDesign.accent,
                            badge:nil,blocked:nil) { AimingView(store:store) }
@@ -476,6 +476,13 @@ struct ServicesView: View {
             Spacer()
             if store.readingFresh { MessiStatusPill(text:"متصل الآن") }
         }.glowCard(tint:store.connected == nil ? MessiDesign.warning : MessiDesign.accent)
+    }
+
+    private var pingBadge: String? {
+        guard let record = store.gameRecords.first else { return nil }
+        let time: String = record.date.formatted(date:.omitted,time:.shortened)
+        let average: String = record.summary.average.map(technicalNumber) ?? "—"
+        return "آخر نتيجة " + time + ": " + average + " ms"
     }
 
     private func groupHeader(_ title:String,_ tint:Color) -> some View {

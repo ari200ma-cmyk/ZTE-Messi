@@ -376,18 +376,27 @@ struct DashboardView: View {
                 }.font(.caption.weight(.semibold)).foregroundStyle(tint).frame(minHeight:44)
                     .accessibilityIdentifier((nr ? "home-all-5G" : "home-select-all") + (extras ? "-extras" : ""))
             }
-            LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:8),
-                                    count:typeSize.isAccessibilitySize ? 3 : 5),spacing:8) {
+            LazyVGrid(columns:bandColumns,spacing:8) {
                 ForEach(bands,id:\.self) { band in
-                    MessiBandChip(name:(nr ? "n" : "B") + String(band),tint:tint,
-                                  unverified:nr && RouterProtocol.unverifiedNRBands.contains(band),
-                                  chosen:choice.values.contains(band),
-                                  active:store.readingFresh && BandAudit.activity(snapshot,nr:nr,band:band) == .active) {
-                        var next = choice; next.toggle(band); setChoice(nr:nr,next)
-                    }.accessibilityIdentifier("band-home-" + (nr ? "n" : "B") + String(band))
+                    bandChip(band,nr:nr,tint:tint,choice:choice)
                 }
             }
         }
+    }
+
+    private var bandColumns: [GridItem] {
+        let count: Int = typeSize.isAccessibilitySize ? 3 : 5
+        return Array(repeating:GridItem(.flexible(),spacing:8),count:count)
+    }
+
+    private func bandChip(_ band:Int,nr:Bool,tint:Color,choice:BandChoice) -> some View {
+        let name: String = (nr ? "n" : "B") + String(band)
+        let unverified: Bool = nr && RouterProtocol.unverifiedNRBands.contains(band)
+        let chosen: Bool = choice.values.contains(band)
+        let active: Bool = store.readingFresh && BandAudit.activity(snapshot,nr:nr,band:band) == .active
+        return MessiBandChip(name:name,tint:tint,chosen:chosen,active:active,unverified:unverified) {
+            var next = choice; next.toggle(band); setChoice(nr:nr,next)
+        }.accessibilityIdentifier("band-home-" + name)
     }
 
     private func setChoice(nr:Bool,_ choice:BandChoice) {

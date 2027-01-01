@@ -155,54 +155,11 @@ private struct RouterAdministrationPanel: View {
             if !store.administrationMessage.isEmpty {
                 Text(store.administrationMessage).font(.footnote).accessibilityIdentifier("administration-state")
             }
-            DisclosureGroup("الجهاز") {
-                DetailRow(label:"الطراز المبلّغ",value:store.details["model_name"] ?? store.details["product_name"])
-                DetailRow(label:"عتاد الجهاز",value:store.details["hardware_version"])
-                DetailRow(label:"إصدار البرنامج",value:RouterProtocol.firmwareLabel(store.details))
-                DetailRow(label:"إصدار واجهة الراوتر",value:store.details["web_version"])
-                DetailRow(label:"مدة الجلسة",value:store.traffic.sessionSeconds.map { "\($0 / 60) min" })
-                DetailRow(label:"حرارة 4G",value:status["pm_sensor_mdm"].map { $0 + " °C" })
-                DetailRow(label:"حرارة 5G",value:status["pm_modem_5g"].map { $0 + " °C" })
-                DetailRow(label:"عدد أجهزة Wi-Fi",value:report?.count("wifi_access_sta_num"))
-            }
-            DisclosureGroup("الشبكة وAPN",isExpanded:Binding(
-                get:{ apnOpen ?? expandAPN },set:{ apnOpen = $0 })) {
-                DetailRow(label:"المشغل",value:status["network_provider_fullname"])
-                DetailRow(label:"حالة WAN",value:status["ppp_status"])
-                DetailRow(label:"وضع الاتصال",value:report?.text("ConnectionMode"))
-                DetailRow(label:"التجوال الحالي",value:report?.roaming)
-                DetailRow(label:"وضع الشبكة",value:RadioSnapshot(fields:status).configuredModeLabel)
-                DetailRow(label:"اسم ملف APN المبلّغ",value:report?.text("m_profile_name"))
-                DetailRow(label:"الفهرس المبلّغ",value:report?.count("Current_index"))
-                DetailRow(label:"وضع APN",value:report?.text("apn_mode"))
-                DetailRow(label:"APN الحالي",value:report?.text("wan_apn"))
-                DetailRow(label:"APN لـ IPv6",value:report?.text("ipv6_wan_apn"))
-                DetailRow(label:"نوع PDP",value:report?.text("pdp_type"))
-                DetailRow(label:"نوع PDP أثناء التجوال",value:report?.text("pdp_type_roaming"))
-                DetailRow(label:"نوع PDP لـ IPv6",value:report?.text("ipv6_pdp_type"))
-                Text("تظهر حقول الفيرموير عند توفرها. اضبط APN والتجوال من لوحة الراوتر إذا تعذّر إثبات دعم التعديل هنا.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            DisclosureGroup("Wi-Fi") {
-                DetailRow(label:"SSID ‏2.4 GHz",value:report?.text("wifi_chip1_ssid1_ssid"))
-                DetailRow(label:"SSID ‏5 GHz",value:report?.text("wifi_chip2_ssid1_ssid"))
-                DetailRow(label:"عملاء 2.4 GHz",value:report?.count("wifi_chip1_ssid1_access_sta_num"))
-                DetailRow(label:"عملاء 5 GHz",value:report?.count("wifi_chip2_ssid1_access_sta_num"))
-                DetailRow(label:"حد الاتصالات المبلّغ لـ 2.4 GHz",value:report?.count("wifi_chip1_ssid1_max_access_num"))
-                DetailRow(label:"حد الاتصالات المبلّغ لـ 5 GHz",value:report?.count("wifi_chip2_ssid1_max_access_num"))
-                DetailRow(label:"إعداد التغطية المبلّغ",value:report?.text("wifi_chip1_ssid1_wifi_coverage"))
-                Text("افتح لوحة الراوتر لتعديل Wi-Fi بعد التحقق من أثر التعديل على الاتصال.").font(.caption)
-            }
-            DisclosureGroup("الأمان والخصوصية") {
-                DetailRow(label:"حالة المودم",value:report?.modemState)
-                Text("راجع PIN وعدد المحاولات المتبقية وWPS وكلمة مرور الإدارة في لوحة الراوتر. يحفظ التطبيق كلمة مرور الاتصال في Keychain، ويبدأ التسجيل عندما تضغط «اتصال». يتضمن التقرير التشخيصي الحالة والوقت فقط.")
-                    .font(.footnote)
-            }
-            DisclosureGroup("الصيانة والدعم") {
-                DetailRow(label:"إصدار البرنامج الثابت",value:RouterProtocol.firmwareLabel(store.details))
-                Text("راجع التحديث الرسمي وإعادة ضبط المصنع وإيقاف التشغيل في لوحة الراوتر. قد تقطع هذه العمليات الاتصال أو تمحو الإعدادات. استخدم تحديث المشغل المطابق للموديل والمنطقة.")
-                    .font(.footnote)
-            }
+            deviceGroup
+            networkGroup
+            wifiGroup
+            securityGroup
+            maintenanceGroup
             if let address = store.connected?.address, let local = try? RouterProtocol.localURL(address:address) {
                 Link(destination:local) { Label("فتح لوحة الراوتر المحلية",systemImage:"arrow.up.right.square").frame(minHeight:44) }
                     .accessibilityIdentifier("open-local-router-page")
@@ -227,6 +184,69 @@ private struct RouterAdministrationPanel: View {
             }
         }
     }
+    private var deviceGroup: some View {
+            DisclosureGroup("الجهاز") {
+                DetailRow(label:"الطراز المبلّغ",value:store.details["model_name"] ?? store.details["product_name"])
+                DetailRow(label:"عتاد الجهاز",value:store.details["hardware_version"])
+                DetailRow(label:"إصدار البرنامج",value:RouterProtocol.firmwareLabel(store.details))
+                DetailRow(label:"إصدار واجهة الراوتر",value:store.details["web_version"])
+                DetailRow(label:"مدة الجلسة",value:store.traffic.sessionSeconds.map { "\($0 / 60) min" })
+                DetailRow(label:"حرارة 4G",value:status["pm_sensor_mdm"].map { $0 + " °C" })
+                DetailRow(label:"حرارة 5G",value:status["pm_modem_5g"].map { $0 + " °C" })
+                DetailRow(label:"عدد أجهزة Wi-Fi",value:report?.count("wifi_access_sta_num"))
+            }
+    }
+
+    private var networkGroup: some View {
+            DisclosureGroup("الشبكة وAPN",isExpanded:Binding(
+                get:{ apnOpen ?? expandAPN },set:{ apnOpen = $0 })) {
+                DetailRow(label:"المشغل",value:status["network_provider_fullname"])
+                DetailRow(label:"حالة WAN",value:status["ppp_status"])
+                DetailRow(label:"وضع الاتصال",value:report?.text("ConnectionMode"))
+                DetailRow(label:"التجوال الحالي",value:report?.roaming)
+                DetailRow(label:"وضع الشبكة",value:RadioSnapshot(fields:status).configuredModeLabel)
+                DetailRow(label:"اسم ملف APN المبلّغ",value:report?.text("m_profile_name"))
+                DetailRow(label:"الفهرس المبلّغ",value:report?.count("Current_index"))
+                DetailRow(label:"وضع APN",value:report?.text("apn_mode"))
+                DetailRow(label:"APN الحالي",value:report?.text("wan_apn"))
+                DetailRow(label:"APN لـ IPv6",value:report?.text("ipv6_wan_apn"))
+                DetailRow(label:"نوع PDP",value:report?.text("pdp_type"))
+                DetailRow(label:"نوع PDP أثناء التجوال",value:report?.text("pdp_type_roaming"))
+                DetailRow(label:"نوع PDP لـ IPv6",value:report?.text("ipv6_pdp_type"))
+                Text("تظهر حقول الفيرموير عند توفرها. اضبط APN والتجوال من لوحة الراوتر إذا تعذّر إثبات دعم التعديل هنا.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+    }
+
+    private var wifiGroup: some View {
+            DisclosureGroup("Wi-Fi") {
+                DetailRow(label:"SSID ‏2.4 GHz",value:report?.text("wifi_chip1_ssid1_ssid"))
+                DetailRow(label:"SSID ‏5 GHz",value:report?.text("wifi_chip2_ssid1_ssid"))
+                DetailRow(label:"عملاء 2.4 GHz",value:report?.count("wifi_chip1_ssid1_access_sta_num"))
+                DetailRow(label:"عملاء 5 GHz",value:report?.count("wifi_chip2_ssid1_access_sta_num"))
+                DetailRow(label:"حد الاتصالات المبلّغ لـ 2.4 GHz",value:report?.count("wifi_chip1_ssid1_max_access_num"))
+                DetailRow(label:"حد الاتصالات المبلّغ لـ 5 GHz",value:report?.count("wifi_chip2_ssid1_max_access_num"))
+                DetailRow(label:"إعداد التغطية المبلّغ",value:report?.text("wifi_chip1_ssid1_wifi_coverage"))
+                Text("افتح لوحة الراوتر لتعديل Wi-Fi بعد التحقق من أثر التعديل على الاتصال.").font(.caption)
+            }
+    }
+
+    private var securityGroup: some View {
+            DisclosureGroup("الأمان والخصوصية") {
+                DetailRow(label:"حالة المودم",value:report?.modemState)
+                Text("راجع PIN وعدد المحاولات المتبقية وWPS وكلمة مرور الإدارة في لوحة الراوتر. يحفظ التطبيق كلمة مرور الاتصال في Keychain، ويبدأ التسجيل عندما تضغط «اتصال». يتضمن التقرير التشخيصي الحالة والوقت فقط.")
+                    .font(.footnote)
+            }
+    }
+
+    private var maintenanceGroup: some View {
+            DisclosureGroup("الصيانة والدعم") {
+                DetailRow(label:"إصدار البرنامج الثابت",value:RouterProtocol.firmwareLabel(store.details))
+                Text("راجع التحديث الرسمي وإعادة ضبط المصنع وإيقاف التشغيل في لوحة الراوتر. قد تقطع هذه العمليات الاتصال أو تمحو الإعدادات. استخدم تحديث المشغل المطابق للموديل والمنطقة.")
+                    .font(.footnote)
+            }
+    }
+
 }
 
 struct AdvancedRequest: Identifiable {

@@ -392,7 +392,7 @@ final class RouterUITests: XCTestCase {
         let advanced = app.buttons["service-diagnostics"]
         show(app,advanced)
         advanced.tap()
-        XCTAssertTrue(app.navigationBars["التحكم المتقدم"].waitForExistence(timeout:5))
+        XCTAssertTrue(app.navigationBars["السجل والتشخيص"].waitForExistence(timeout:5))
         tapWhenHittable(app.buttons["advanced-connect"])
         XCTAssertTrue(app.buttons["nav-settings"].isSelected)
         show(app,app.buttons["router-management"])
