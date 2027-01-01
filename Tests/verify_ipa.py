@@ -45,7 +45,7 @@ with zipfile.ZipFile(path) as archive:
         pos += size
     assert platforms == [2]
     assert b"-offline-radio" not in code and b"-dashboard-fixture" not in code and b"-wide-fixture" not in code
-    for argument in (b"-sa-with-stale-lte",b"-band-fixture",b"-neighbor-fixture",b"-neighbor-scan-fixture",b"-nr-lock-fixture",b"nr-lock-switch-fixture",b"-bands-capture-grid",b"-conflict",b"-lte-plus",b"-missing-lte-band",b"-bands-capture-shortcuts",b"-ui-toolkit-large-type",b"-reset-dashboard-professional",b"-reset-saved-routers"):
+    for argument in (b"-sa-with-stale-lte",b"-band-fixture",b"-neighbor-fixture",b"-neighbor-scan-fixture",b"-nr-lock-fixture",b"nr-lock-switch-fixture",b"-bands-capture-grid",b"-conflict",b"-lte-plus",b"-missing-lte-band",b"-bands-capture-shortcuts",b"-ui-toolkit-large-type",b"-reset-dashboard-professional",b"-reset-saved-routers",b"-reset-gaming-last-game"):
         assert argument not in code
     assert b"DO-NOT-SAVE" not in code
 report = f"""### zte Messi {version} ({build}) — IPA file inspection only

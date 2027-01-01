@@ -711,9 +711,14 @@ final class RouterUITests: XCTestCase {
         tapWhenHittable(app.buttons["servers-entry-fortnite-bah"])
         wait(app.buttons["gaming-section-ping"],"isSelected == true")
         XCTAssertTrue(app.buttons["gaming-game-picker"].label.contains("Fortnite"))
-        // Switching away and back keeps the chosen game.
+        // Switching away and back keeps the chosen game. The section
+        // buttons sit above the deep scroll position reached for the
+        // server entry, so scroll each back into the safe band first;
+        // tapping an off-screen section button only times out.
+        show(app,app.buttons["gaming-section-speed"])
         tapWhenHittable(app.buttons["gaming-section-speed"])
         wait(app.buttons["gaming-section-speed"],"isSelected == true")
+        show(app,app.buttons["gaming-section-ping"])
         tapWhenHittable(app.buttons["gaming-section-ping"])
         wait(app.buttons["gaming-section-ping"],"isSelected == true")
         XCTAssertTrue(app.buttons["gaming-game-picker"].label.contains("Fortnite"))

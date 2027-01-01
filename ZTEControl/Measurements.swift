@@ -119,6 +119,32 @@ struct GameContext: Codable, Equatable {
     let carriers: [String]
     let evidenceVersion: Int?
     var verified: Bool { evidenceVersion == 1 }
+    init(mode: String, carriers: [String], evidenceVersion: Int?) {
+        self.mode = mode; self.carriers = carriers
+        self.evidenceVersion = evidenceVersion
+    }
+    /// Material equality for guarding a running measurement: the
+    /// primary carrier(s) and the network mode must stay, but a
+    /// secondary CA carrier appearing or dropping (and the LTE/LTE+
+    /// label flipping with it) is routine aggregation churn, not a
+    /// different measurement context. Full equality kept cancelling
+    /// long measurements for that churn alone. Saved-record
+    /// comparability still uses full equality.
+    func materiallyMatches(_ other: GameContext) -> Bool {
+        func normalizedMode(_ mode: String) -> String {
+            var text = mode
+            for (ca, plain) in [("LTE+", "LTE"), ("4G+", "4G"), ("5G+", "5G"),
+                                ("LTE_CA", "LTE"), ("LTE-A", "LTE"), ("LTE CA", "LTE")] {
+                text = text.replacingOccurrences(of: ca, with: plain)
+            }
+            return text
+        }
+        let mine = carriers.filter { $0.hasPrefix("P/") }
+        let theirs = other.carriers.filter { $0.hasPrefix("P/") }
+        guard !mine.isEmpty, !theirs.isEmpty else { return self == other }
+        return normalizedMode(mode) == normalizedMode(other.mode)
+            && mine.sorted() == theirs.sorted()
+    }
     init?(_ fields:[String:String]) {
         let radio = RadioSnapshot(fields:fields)
         let active = MeasuredCell.current(fields).filter(\.active)

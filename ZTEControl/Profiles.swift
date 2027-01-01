@@ -173,6 +173,17 @@ enum FixtureClock {
     /// legacy probe and the new engine can never saturate Wi-Fi together
     /// and backgrounding/context changes stop both.
     var gamingBusy = false
+    /// Router writes (and the read-only capability scan, which also
+    /// pauses polling) stop a running gaming measurement through
+    /// `pauseAdvanced`. That must never happen as a side effect of
+    /// confirming an unrelated write: entry points refuse while a
+    /// measurement runs and say so, so stopping the measurement is
+    /// the user's explicit choice first.
+    var gamingWriteBlockMessage: String? {
+        gamingBusy
+            ? "لم يُرسل الطلب: قياس ألعاب أو سرعة جارٍ الآن وسيتوقف لو نُفّذ. أوقف القياس أولًا من شاشته ثم أعد التأكيد."
+            : nil
+    }
     /// Called on every fresh telemetry publish while gamingBusy; the
     /// gaming engine stops itself only if its captured radio context
     /// no longer matches, mirroring the legacy probe guard above.
@@ -523,7 +534,12 @@ enum FixtureClock {
         if !password.isEmpty {
             guard Credentials.write(password, for: id) else { throw NSError(domain:"Keychain", code:1, userInfo:[NSLocalizedDescriptionKey:"تعذر حفظ كلمة المرور بأمان"]) }
         } else if Credentials.read(id) == nil { throw NSError(domain:"Keychain", code:2, userInfo:[NSLocalizedDescriptionKey:"أدخل كلمة مرور الإدارة"]) }
-        if existing?.address != normalized { UserDefaults.standard.removeObject(forKey:"gaming.v1." + id.uuidString) }
+        if existing?.address != normalized {
+            // A different address is a different router: its game
+            // history and speed records must not carry over.
+            UserDefaults.standard.removeObject(forKey:"gaming.v1." + id.uuidString)
+            UserDefaults.standard.removeObject(forKey:"speedtest.v1." + id.uuidString)
+        }
         if let i = profiles.firstIndex(where: { $0.id == id }) { profiles[i] = profile } else { profiles.append(profile) }
         persist()
         return profile
@@ -533,6 +549,9 @@ enum FixtureClock {
     }
     func remove(_ p: RouterProfile) async {
         guard !busy else { message = "عملية جارية الآن. انتظر انتهاءها ثم احذف الراوتر."; return }
+        if connected?.id == p.id, let block = gamingWriteBlockMessage {
+            message = block; return
+        }
         if connected?.id == p.id { await disconnect() }
         // The delete dialog promises the password goes too; if
         // Keychain refuses, keep the profile and say so instead of
@@ -542,9 +561,11 @@ enum FixtureClock {
             return
         }
         UserDefaults.standard.removeObject(forKey:"gaming.v1." + p.id.uuidString)
+        UserDefaults.standard.removeObject(forKey:"speedtest.v1." + p.id.uuidString)
         profiles.removeAll { $0.id == p.id }; persist()
     }
     func connect(_ p: RouterProfile) async {
+        if let block = gamingWriteBlockMessage { message = block; return }
         guard foreground, profiles.contains(p) else { return }
         guard !busy, !advancedInFlight else {
             message = "عملية جارية الآن. انتظر انتهاءها ثم اتصل."
@@ -608,6 +629,7 @@ enum FixtureClock {
         }
     }
     func disconnect() async {
+        if let block = gamingWriteBlockMessage { message = block; return }
         guard !busy else { message = "عملية جارية الآن. انتظر انتهاءها ثم افصل الاتصال."; return }
         busy = true; defer { busy = false }
         let original = epoch + 1
@@ -758,6 +780,7 @@ enum FixtureClock {
             if request.both { combinedResult = text } else { bandResult = text }
         }
         let stale = "لم يُرسل الطلب: تغيّرت القراءة أو انتهت صلاحيتها. راجع الاختيار ثم أعد التأكيد."
+        if let block = gamingWriteBlockMessage { fail(block); return }
         guard let current = api, connected?.id == request.router, epoch == request.epoch else { fail(stale); return }
         guard ready else { fail("لم يُرسل الطلب: انتظر اكتمال قراءة حديثة من الراوتر، ثم أعد التأكيد."); return }
         let original = epoch
@@ -808,6 +831,7 @@ enum FixtureClock {
         }
     }
     func changeBands(nr: Bool, bands: Set<Int>, auto: Bool) async {
+        if let block = gamingWriteBlockMessage { bandResult = block; return }
         guard let current = api, canApply, !advancedInFlight else { bandResult = "انتظر اكتمال قراءة الجهاز، ثم أعد التأكيد."; return }
         guard !nr || !NRMaskReading(RadioSnapshot(fields:fields)).conflictDetected else {
             bandResult = "تعارضت قراءات وضع 5G أو قناعه. لم يُرسل الطلب."
@@ -906,6 +930,7 @@ enum FixtureClock {
     /// Apply two independently-supported commands, not a fictional atomic EN-DC switch.
     /// Acknowledgments are shown separately and are not proof of radio attachment.
     func changeCombined(lte: Set<Int>, lteAuto: Bool, nr: Set<Int>, nrAuto: Bool) async {
+        if let block = gamingWriteBlockMessage { combinedResult = block; return }
         guard let current = api, canApply, !advancedInFlight else { combinedResult = "انتظر اكتمال قراءة الجهاز، ثم أعد التأكيد."; return }
         // Validate both selections before sending even the first request.
         do {
@@ -982,7 +1007,8 @@ enum FixtureClock {
     }
     private func recordTelemetry(_ snapshot:[String:String], at date:Date, readStartedAt:Date? = nil) {
         updateBandVerification(snapshot)
-        if probing && measuringContext != GameContext(snapshot) {
+        if probing, let measuringContext,
+           GameContext(snapshot).map({ !measuringContext.materiallyMatches($0) }) ?? false {
             stopProbe()
             probeMessage = "تغيّر الوضع أو الحامل أثناء القياس. لم تُحفظ النتيجة."
         }
@@ -1135,6 +1161,7 @@ enum FixtureClock {
         return capabilities.restartEvidence + " · يلزم تأكيدك قبل الإرسال"
     }
     func discoverAdvanced() async {
+        if let block = gamingWriteBlockMessage { advancedResult = block; return }
         guard let current = api, canApply, !Task.isCancelled else { return }
         let original = epoch; busy = true; stopPolling()
         // Polling stops for the scan, so scan/probe timers must not
@@ -1205,6 +1232,8 @@ enum FixtureClock {
                     case .reply(let ms): value = ms
                     case .timeout: value = nil
                     case .unavailable:
+                        // Partial samples are not a result.
+                        self.probeSamples = []
                         self.probeMessage = kind == .tcp ? "اتصال TCP غير متاح، لم يُحسب كفقد." : "لم يتمكن الجهاز من إرسال أو استقبال ICMP. استخدم TCP للمقارنة."
                         self.finishProbe(generation); return
                     case .cancelled:
@@ -1220,7 +1249,8 @@ enum FixtureClock {
                 #endif
             }
             guard !Task.isCancelled, self.epoch == original && self.probeGeneration == generation else { self.finishProbe(generation); return }
-            guard self.ready, self.measuringContext == GameContext(self.fields) else {
+            guard self.ready,
+                  GameContext(self.fields).map({ self.measuringContext?.materiallyMatches($0) ?? true }) ?? (self.measuringContext == nil) else {
                 self.stopProbe()
                 self.probeMessage = "تعذّر تأكيد الحالة النهائية."
                 return
@@ -1423,6 +1453,10 @@ enum FixtureClock {
     }
 
     func applyAdvanced(_ command:AdvancedCommand, router:UUID, confirmedEpoch:Int, observedLTE:String? = nil, observedNeighbor:String? = nil, nrSource:NRLockSource? = nil) async {
+        if let block = gamingWriteBlockMessage {
+            advancedResult = block
+            return
+        }
         // Reserve the operation from entry: discovery/re-read below
         // must not let another write start and finish in between.
         guard !advancedInFlight else {

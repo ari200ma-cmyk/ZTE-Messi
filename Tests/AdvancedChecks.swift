@@ -1359,6 +1359,23 @@ private actor IdentityWire {
     precondition(relays.first { $0.pop == "dxb" }?.portRange == 27015...27030)
     precondition(relays.first { $0.pop == "fuj" }?.ipv4 == "185.25.183.1")
     precondition(relays.allSatisfy { $0.target.kind == .valveRelay && $0.target.methods == [.icmp] })
+    // A duplicated relay address must not duplicate identifiers.
+    let duplicatedSDR = Data("""
+    {"pops":{"dxb":{"relays":[{"ipv4":"185.25.182.1"},{"ipv4":"185.25.182.1"},
+                              {"ipv4":"185.25.182.2"}]}}}
+    """.utf8)
+    let deduped = ValveSDRConfig.relays(from: duplicatedSDR)
+    precondition(deduped.count == 2 && Set(deduped.map(\.id)).count == 2)
+    // Fetch discipline: fresh inside the TTL, backoff after failure.
+    let fetchNow = Date(timeIntervalSince1970: 10_000)
+    precondition(ValveFetchPolicy.isFresh(
+        lastSuccess: fetchNow.addingTimeInterval(-60), now: fetchNow))
+    precondition(!ValveFetchPolicy.isFresh(
+        lastSuccess: fetchNow.addingTimeInterval(-600), now: fetchNow))
+    precondition(ValveFetchPolicy.isBackingOff(
+        lastFailure: fetchNow.addingTimeInterval(-30), now: fetchNow))
+    precondition(!ValveFetchPolicy.isBackingOff(
+        lastFailure: fetchNow.addingTimeInterval(-120), now: fetchNow))
     precondition(ValveSDRConfig.relays(from: Data("not json".utf8)).isEmpty)
     precondition(ValveSDRConfig.relays(from: Data("{}".utf8)).isEmpty)
     precondition(ValveSDRConfig.url(appID: 730)?.absoluteString.contains("appid=730") == true)
@@ -1366,11 +1383,25 @@ private actor IdentityWire {
     // DNS probe framing.
     let query = DNSProbePacket.query(id: 0x1234)!
     precondition(query.count == 12 + 15 + 5 && query[0] == 0x12 && query[1] == 0x34)
-    var reply = query; reply[2] = 0x81
+    // A real answer echoes the question and carries an A record.
+    var reply = query; reply[2] = 0x81; reply[3] = 0x80; reply[7] = 1
+    reply += [0xC0, 0x0C, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 1, 1, 1, 1]
     precondition(DNSProbePacket.matches(reply, id: 0x1234))
     precondition(!DNSProbePacket.matches(query, id: 0x1234))
     precondition(!DNSProbePacket.matches(reply, id: 0x9999))
     precondition(DNSProbePacket.query(id: 1, name: "bad..name") == nil)
+    // Id alone is not enough: no answer, truncation, a second
+    // question, or a different question name are not replies.
+    var noAnswer = query; noAnswer[2] = 0x81; noAnswer[3] = 0x80
+    precondition(!DNSProbePacket.matches(noAnswer, id: 0x1234))
+    var truncated = reply; truncated[2] = 0x83
+    precondition(!DNSProbePacket.matches(truncated, id: 0x1234))
+    var twoQuestions = reply; twoQuestions[5] = 2
+    precondition(!DNSProbePacket.matches(twoQuestions, id: 0x1234))
+    var wrongName = reply; wrongName[13] = UInt8(ascii: "x")
+    precondition(!DNSProbePacket.matches(wrongName, id: 0x1234))
+    var shortAnswer = reply; shortAnswer.removeLast(2)
+    precondition(!DNSProbePacket.matches(shortAnswer, id: 0x1234))
 
     // Cloudflare helpers and honest source labelling.
     precondition(CloudflareSpeed.colo(fromTrace: "fl=1\ncolo=DXB\nip=203.0.113.9\n") == "DXB")
@@ -1434,6 +1465,13 @@ private actor IdentityWire {
                                      cells: [])
     precondition(weak.contains { $0.contains("ارتباطي لا سببي") })
     precondition(GamingDiagnosis.snapshotLines(cells: []).count == 1)
+    // With no signal metrics the diagnosis must not clear the signal.
+    precondition(weak.contains { $0.contains("لا قراءة RSRP/RSRQ/SINR") })
+    precondition(!weak.contains { $0.contains("لا تبدو ضعيفة") })
+    let calmNoSignal = GamingDiagnosis.lines(
+        summary: ProbeSummary(samples: [20, 21, 19]), cells: [])
+    precondition(calmNoSignal.contains { $0.contains("لا قراءة RSRP/RSRQ/SINR") })
+    precondition(!calmNoSignal.contains { $0.contains("لا تشير إلى مشكلة") })
 
     // Old gaming.v1 records (no metadata fields) still decode, and new
     // records round-trip their estimate/official labelling.
@@ -1503,14 +1541,30 @@ private actor IdentityWire {
     precondition(!DNSProbePacket.matches(servfail, id: 0x1234))
     var refused = query; refused[2] = 0x81; refused[3] = 0x05
     precondition(!DNSProbePacket.matches(refused, id: 0x1234))
-    // ICMP destination-unreachable classification.
+    // ICMP destination-unreachable classification, including the
+    // intermediate-router form whose embedded original packet ties
+    // it to this request (different source, same sequence/target).
     precondition(ICMPEchoPacket.isUnreachable([3, 1, 0, 0]))
     precondition(!ICMPEchoPacket.isUnreachable([0, 0, 0, 0]))
+    let echoRequest = ICMPEchoPacket.request(sequence: 7, nonce: 42)
+    var embeddedIP: [UInt8] = [0x45, 0, 0, 36, 0, 1, 0, 0, 64, 1, 0, 0,
+                               192, 168, 0, 2, 185, 25, 182, 1]
+    embeddedIP += Array(echoRequest.prefix(8))
+    let intermediary: [UInt8] = [3, 1, 0, 0, 0, 0, 0, 0] + embeddedIP
+    precondition(ICMPEchoPacket.isUnreachable(
+        intermediary, request: echoRequest, targetOctets: [185, 25, 182, 1]))
+    precondition(!ICMPEchoPacket.isUnreachable(
+        intermediary, request: ICMPEchoPacket.request(sequence: 8, nonce: 42),
+        targetOctets: [185, 25, 182, 1]))
+    precondition(!ICMPEchoPacket.isUnreachable(
+        intermediary, request: echoRequest, targetOctets: [185, 25, 182, 2]))
     // Strict GameServers validation rejects stored live hosts,
     // wrong port/protocol pairs and duplicate ids.
     let goodDB = GameServerDatabase(schemaVersion: 1, verifiedAt: "2027-01-01",
                                     note: "n", entries: GamingCatalog.fallbackEntries)
-    // Fallback notes are empty by design, so fill them for the DB check.
+    // The fallback table satisfies the same shape as the JSON,
+    // notes included, so it validates as a database directly.
+    precondition(GamingCatalog.fallbackEntries.allSatisfy { !$0.note.isEmpty })
     let filled = GamingCatalog.fallbackEntries.map { entry in
         GameServerEntry(id: entry.id, game: entry.game, region: entry.region,
                         city: entry.city, host: entry.host, port: entry.port,
@@ -1522,7 +1576,26 @@ private actor IdentityWire {
     precondition(GamingCatalog.isValidDatabase(
         GameServerDatabase(schemaVersion: 1, verifiedAt: "2027-01-01",
                            note: "n", entries: filled)))
-    precondition(!GamingCatalog.isValidDatabase(goodDB))
+    precondition(GamingCatalog.isValidDatabase(goodDB))
+    // A re-verified database with a newer date is accepted when its
+    // entries agree with that date, instead of silently falling
+    // back to the stale mirrored table.
+    let reverified = filled.map { entry in
+        GameServerEntry(id: entry.id, game: entry.game, region: entry.region,
+                        city: entry.city, host: entry.host, port: entry.port,
+                        protocolName: entry.protocolName, source: entry.source,
+                        sourceURL: entry.sourceURL, verifiedAt: "2027-06-15",
+                        serverType: entry.serverType, measurable: entry.measurable,
+                        availability: entry.availability, note: entry.note)
+    }
+    precondition(GamingCatalog.isValidDatabase(
+        GameServerDatabase(schemaVersion: 1, verifiedAt: "2027-06-15",
+                           note: "n", entries: reverified)))
+    precondition(!GamingCatalog.isValidDatabase(
+        GameServerDatabase(schemaVersion: 1, verifiedAt: "2027-06-15",
+                           note: "n", entries: filled)))
+    precondition(!GamingCatalog.isValidVerifiedDate("2027-13-01"))
+    precondition(!GamingCatalog.isValidVerifiedDate("15-06-2027"))
     var storedLive = filled
     let cs2Index = storedLive.firstIndex { $0.id == "cs2-dxb-relay" }!
     let cs2 = storedLive[cs2Index]
@@ -1537,6 +1610,8 @@ private actor IdentityWire {
                            note: "n", entries: storedLive)))
     precondition(GamingCatalog.isHostname("ping-bah.ds.on.epicgames.com"))
     precondition(!GamingCatalog.isHostname("185.25.182.1"))
+    precondition(!GamingCatalog.isHostname("192.168.0.1"))
+    precondition(!GamingCatalog.isHostname("10.0.0.1"))
     precondition(!GamingCatalog.isHostname("-bad.example.com"))
     // Speed methodology: largest payload only, exact body, caps,
     // loaded tail excluded, data warning not understated.
@@ -1565,6 +1640,36 @@ private actor IdentityWire {
         now: planStart.addingTimeInterval(GamingDiscoveryPlan.budgetSeconds + 1)))
     precondition(GamingDiscoveryPlan.remainingSeconds(
         startedAt: planStart, now: planStart) == GamingDiscoveryPlan.budgetSeconds)
+    // Discovery order is a seeded permutation, varying per scan.
+    let orderA = GamingDiscoveryPlan.shuffledIndices(count: 9, seed: 1)
+    let orderB = GamingDiscoveryPlan.shuffledIndices(count: 9, seed: 2)
+    precondition(Set(orderA) == Set(0..<9) && Set(orderB) == Set(0..<9))
+    precondition(orderA == GamingDiscoveryPlan.shuffledIndices(count: 9, seed: 1))
+    precondition(orderA != Array(0..<9) || orderB != Array(0..<9))
+    precondition(GamingDiscoveryPlan.shuffledIndices(count: 1, seed: 3) == [0])
+    precondition(GamingDiscoveryPlan.shuffledIndices(count: 0, seed: 3).isEmpty)
+    // Loaded difference wording stays true for a negative delta.
+    let negativeLoaded = CloudflareSpeed.loadedDifferenceLine(
+        idle: 40, loaded: 35, sampleCount: 7)
+    precondition(negativeLoaded.contains("لم يرتفع"))
+    precondition(!negativeLoaded.contains("أعلى"))
+    precondition(CloudflareSpeed.loadedDifferenceLine(
+        idle: 20, loaded: 65, sampleCount: 7).contains("أعلى"))
+    precondition(CloudflareSpeed.loadedDifferenceLine(
+        idle: 20, loaded: 20, sampleCount: 7).contains("مساوٍ"))
+    // Secondary CA churn is not a material context change; a new
+    // primary carrier or mode is.
+    let caContext = GameContext(
+        mode: "auto · LTE+", carriers: ["P/B3/1300/30", "S/B1/500/20"],
+        evidenceVersion: 1)
+    let noCAContext = GameContext(
+        mode: "auto · LTE", carriers: ["P/B3/1300/30"], evidenceVersion: 1)
+    precondition(caContext.materiallyMatches(noCAContext))
+    precondition(caContext != noCAContext)
+    precondition(!caContext.materiallyMatches(GameContext(
+        mode: "auto · LTE", carriers: ["P/B20/6200/30"], evidenceVersion: 1)))
+    precondition(!caContext.materiallyMatches(GameContext(
+        mode: "auto · ENDC", carriers: ["P/B3/1300/30"], evidenceVersion: 1)))
     // Stability ignores invalid samples the same way summaries do.
     let invalidStability = ProbeSummary(samples: [20, -5, 20, 999_999])
     precondition(invalidStability.sent == 4 && invalidStability.received == 2)

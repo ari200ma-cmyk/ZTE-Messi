@@ -270,17 +270,36 @@ enum GamingCatalog {
     /// edited resource must fall back to the mirrored table instead
     /// of surfacing a guessed host, a wrong port/protocol pair or a
     /// stored live-relay address. Pure, so checks can exercise it.
+    /// A `yyyy-MM-dd` calendar date. The database may be re-verified
+    /// on a newer date than the mirrored fallback table: pinning the
+    /// bundled JSON to one hardcoded date made a legitimate update
+    /// silently fall back to the stale table, so validity requires a
+    /// well-formed date and per-entry agreement with it instead.
+    static func isValidVerifiedDate(_ text: String) -> Bool {
+        let parts = text.split(separator: "-", omittingEmptySubsequences: false)
+        guard parts.count == 3, parts[0].count == 4, parts[1].count == 2,
+              parts[2].count == 2,
+              parts.allSatisfy({ $0.utf8.allSatisfy { (48...57).contains($0) } }),
+              let year = Int(parts[0]), let month = Int(parts[1]),
+              let day = Int(parts[2]),
+              (2020...2100).contains(year), (1...12).contains(month),
+              (1...31).contains(day)
+        else { return false }
+        return true
+    }
+
     static func isValidDatabase(_ db: GameServerDatabase) -> Bool {
-        guard db.schemaVersion == 1, db.verifiedAt == verifiedAt,
+        guard db.schemaVersion == 1, isValidVerifiedDate(db.verifiedAt),
               !db.note.isEmpty, db.entries.count == 13,
               Set(db.entries.map(\.id)).count == db.entries.count,
               Set(db.entries.map(\.game)) == Set(GamingGame.allCases.map(\.rawValue)),
               db.entries.filter(\.measurable).count == 7
         else { return false }
-        return db.entries.allSatisfy(isValidEntry)
+        return db.entries.allSatisfy { isValidEntry($0, verifiedAt: db.verifiedAt) }
     }
 
-    static func isValidEntry(_ entry: GameServerEntry) -> Bool {
+    static func isValidEntry(_ entry: GameServerEntry,
+                             verifiedAt: String = GamingCatalog.verifiedAt) -> Bool {
         guard entry.gameValue != nil, entry.verifiedAt == verifiedAt,
               !entry.id.isEmpty, !entry.region.isEmpty,
               !entry.source.isEmpty, !entry.note.isEmpty,
@@ -321,7 +340,15 @@ enum GamingCatalog {
     static func isHostname(_ host: String) -> Bool {
         guard host.count <= 253, host.contains("."),
               !PublicIPv4.isPublic(host) else { return false }
-        return host.split(separator: ".", omittingEmptySubsequences: false)
+        let labels = host.split(separator: ".", omittingEmptySubsequences: false)
+        // A private/reserved IPv4 literal (192.168.0.1) is not public,
+        // so the guard above let it through as a "hostname" of numeric
+        // labels. An all-numeric dotted string is an address, never a
+        // documented name.
+        guard !labels.allSatisfy({ label in
+            !label.isEmpty && label.utf8.allSatisfy { (48...57).contains($0) }
+        }) else { return false }
+        return labels
             .allSatisfy { label in
                 !label.isEmpty && label.count <= 63
                     && !label.hasPrefix("-") && !label.hasSuffix("-")
@@ -463,7 +490,12 @@ enum GamingCatalog {
         GameServerEntry(id: id, game: game.rawValue, region: region, city: city,
                         host: host, port: port, protocolName: proto, source: source,
                         sourceURL: url, verifiedAt: verifiedAt, serverType: type,
-                        measurable: measurable, availability: availability, note: "")
+                        measurable: measurable, availability: availability,
+                        // The fallback must satisfy the same validity
+                        // shape as the JSON (non-empty note); the source
+                        // line is the honest note available here, and
+                        // the JSON carries the fuller per-entry note.
+                        note: source)
     }
 }
 
@@ -524,6 +556,30 @@ struct DiscoveryResult: Identifiable, Equatable {
 /// are reported partial instead of silently extending the scan.
 enum GamingDiscoveryPlan {
     static let budgetSeconds: Double = 150
+    /// Deterministic seeded permutation of destination indices.
+    /// Measuring in fixed catalog order biases every scan the same
+    /// way: early destinations always get the freshest link state
+    /// and late ones always absorb budget exhaustion. Rotating the
+    /// seed per scan spreads both effects across destinations over
+    /// repeated scans while staying reproducible for a given seed.
+    static func shuffledIndices(count: Int, seed: UInt64) -> [Int] {
+        guard count > 1 else { return Array(0..<max(0, count)) }
+        var indices = Array(0..<count)
+        var state = seed &+ 0x9E3779B97F4A7C15
+        func next() -> UInt64 {
+            // SplitMix64: small, deterministic, no platform RNG.
+            state &+= 0x9E3779B97F4A7C15
+            var z = state
+            z = (z ^ (z >> 30)) &* 0xBF58476D1CE4E5B9
+            z = (z ^ (z >> 27)) &* 0x94D049BB133111EB
+            return z ^ (z >> 31)
+        }
+        for i in stride(from: count - 1, through: 1, by: -1) {
+            let j = Int(next() % UInt64(i + 1))
+            indices.swapAt(i, j)
+        }
+        return indices
+    }
     static func worstCaseSeconds(targetCount: Int) -> Double {
         Double(targetCount * GamingCatalog.discoverySampleCount) * 2.4
     }
@@ -639,6 +695,10 @@ enum GamingDiagnosis {
         let sinr = primary?.metrics[.sinr]
         let rsrq = primary?.metrics[.rsrq]
         let weakSignal = (rsrp ?? 0) < -110 || (sinr ?? 99) < 0 || (rsrq ?? 0) < -15
+        // Missing metrics are not evidence of a healthy signal: with
+        // no RSRP/RSRQ/SINR at all the diagnosis must say it cannot
+        // judge the signal instead of clearing it.
+        let hasSignalMetrics = rsrp != nil || sinr != nil || rsrq != nil
         let loss = summary.packetLossPercent ?? 0
         let jitter = summary.jitter ?? 0
         let median = summary.median
@@ -655,11 +715,14 @@ enum GamingDiagnosis {
         }
         if weakSignal {
             out.append("مؤشرات الإشارة الحالية ضعيفة نسبيًا (انظر لقطة RSRP/RSRQ/SINR أعلاه) وقد ترافق تذبذبًا أو فقدًا، لكنها لا تثبت وحدها أنها السبب؛ الازدحام ومسار المشغّل والوجهة أسباب محتملة أيضًا.")
-        } else if primary != nil && (loss >= 5 || jitter >= 15 || (median ?? 0) >= 80) {
+        } else if hasSignalMetrics && (loss >= 5 || jitter >= 15 || (median ?? 0) >= 80) {
             out.append("مؤشرات الإشارة الحالية لا تبدو ضعيفة، فلا تفسّر وحدها هذه النتيجة؛ قد يكون السبب مسار المشغّل أو ازدحام الخلية أو الوجهة نفسها.")
         }
-        if out.isEmpty {
-            out.append("النتيجة مستقرة ضمن هذه العينات، ومؤشرات الإشارة المرافقة لا تشير إلى مشكلة واضحة. تذكّر أن القياس لوجهة واحدة ولحظة واحدة.")
+        if !hasSignalMetrics {
+            out.append("لا قراءة RSRP/RSRQ/SINR متاحة للحكم على الإشارة في هذه اللحظة، فلا يُستنتج منها سلامة الإشارة ولا ضعفها.")
+        }
+        if out.isEmpty || (out.count == 1 && !hasSignalMetrics) {
+            out.insert("النتيجة مستقرة ضمن هذه العينات. تذكّر أن القياس لوجهة واحدة ولحظة واحدة.", at: 0)
         }
         out.append("التشخيص ارتباطي لا سببي قاطع: جرّب وجهة أخرى ووقتًا آخر ومكانًا مختلفًا للراوتر قبل أي تغيير.")
         return out
@@ -744,6 +807,11 @@ enum ValveSDRConfig {
                 result.append(ValveRelay(pop: pop, cityTitle: city, ipv4: ipv4, portRange: range))
             }
         }
+        // A repeated address in the config would produce duplicate
+        // relay/target/discovery identifiers (SwiftUI identity and
+        // ranking both key on them); keep the first occurrence only.
+        var seen = Set<String>()
+        result = result.filter { seen.insert($0.id).inserted }
         // At most two relays per Gulf pop (the four documented
         // Dubai/Fujairah addresses); probing every relay in the
         // config would be a scan, not a measurement.
@@ -753,6 +821,26 @@ enum ValveSDRConfig {
             counts[relay.pop] = n + 1
             return n < 2
         }.sorted { ($0.pop, $0.ipv4) < ($1.pop, $1.ipv4) }
+    }
+}
+
+/// Fetch discipline for the live Valve config: a successful fetch
+/// is reused for a short TTL instead of hitting Valve on every
+/// screen visit or scan, and a failure backs off before retrying.
+/// Relay addresses themselves are still never stored; only the
+/// fetch timestamps live in memory.
+enum ValveFetchPolicy {
+    static let ttlSeconds: TimeInterval = 300
+    static let failureBackoffSeconds: TimeInterval = 60
+    static func isFresh(lastSuccess: Date?, now: Date) -> Bool {
+        guard let lastSuccess else { return false }
+        let age = now.timeIntervalSince(lastSuccess)
+        return age >= 0 && age < ttlSeconds
+    }
+    static func isBackingOff(lastFailure: Date?, now: Date) -> Bool {
+        guard let lastFailure else { return false }
+        let age = now.timeIntervalSince(lastFailure)
+        return age >= 0 && age < failureBackoffSeconds
     }
 }
 
@@ -773,16 +861,78 @@ enum DNSProbePacket {
         bytes.append(contentsOf: [0, 0x00, 0x01, 0x00, 0x01]) // root, A, IN
         return bytes
     }
-    /// Response code of a reply with a matching id, nil when the
-    /// datagram is not an answer to this query at all. SERVFAIL /
-    /// REFUSED (rcode != 0) is an explicit error answer, not a
-    /// successful reply and not packet loss.
-    static func responseCode(_ reply: [UInt8], id: UInt16) -> Int? {
+    /// Response code of a reply that actually answers this query,
+    /// nil when the datagram is not such an answer at all. Matching
+    /// the transaction id alone is not enough: a stray, spoofed or
+    /// truncated datagram could otherwise count as a reply. The
+    /// question section must echo the queried name/type/class,
+    /// QDCOUNT must be exactly one, a truncated (TC) answer is not
+    /// a complete answer, and a success rcode must carry at least
+    /// one structurally valid answer record. SERVFAIL / REFUSED
+    /// (rcode != 0) is an explicit error answer, not a successful
+    /// reply and not packet loss.
+    static func responseCode(_ reply: [UInt8], id: UInt16,
+                             name: String = "cloudflare.com") -> Int? {
         guard reply.count >= 12 else { return nil }
         let replyID = UInt16(reply[0]) << 8 | UInt16(reply[1])
         guard replyID == id, reply[2] & 0x80 != 0,
-              reply[2] & 0x78 == 0 else { return nil }
-        return Int(reply[3] & 0x0F)
+              reply[2] & 0x78 == 0, reply[2] & 0x02 == 0 else { return nil }
+        let qdCount = Int(reply[4]) << 8 | Int(reply[5])
+        let anCount = Int(reply[6]) << 8 | Int(reply[7])
+        guard qdCount == 1 else { return nil }
+        // Question: labels of the queried name, root, QTYPE A, QCLASS IN.
+        var offset = 12
+        let expected = name.lowercased().split(separator: ".").map(String.init)
+        for label in expected {
+            guard offset < reply.count, Int(reply[offset]) == label.count,
+                  offset + 1 + label.count <= reply.count,
+                  String(decoding: reply[(offset + 1)..<(offset + 1 + label.count)],
+                         as: UTF8.self).lowercased() == label
+            else { return nil }
+            offset += 1 + label.count
+        }
+        guard offset + 5 <= reply.count, reply[offset] == 0,
+              reply[offset + 1] == 0, reply[offset + 2] == 1,
+              reply[offset + 3] == 0, reply[offset + 4] == 1
+        else { return nil }
+        offset += 5
+        let rcode = Int(reply[3] & 0x0F)
+        guard rcode == 0 else { return rcode }
+        guard anCount >= 1 else { return nil }
+        // Every answer record must parse inside the datagram, and at
+        // least one must be an A or CNAME record for the query.
+        var sawUsableAnswer = false
+        for _ in 0..<anCount {
+            guard let afterName = skipName(reply, at: offset) else { return nil }
+            offset = afterName
+            guard offset + 10 <= reply.count else { return nil }
+            let type = Int(reply[offset]) << 8 | Int(reply[offset + 1])
+            let recordClass = Int(reply[offset + 2]) << 8 | Int(reply[offset + 3])
+            let rdLength = Int(reply[offset + 8]) << 8 | Int(reply[offset + 9])
+            offset += 10
+            guard offset + rdLength <= reply.count else { return nil }
+            if recordClass == 1 && ((type == 1 && rdLength == 4) || type == 5) {
+                sawUsableAnswer = true
+            }
+            offset += rdLength
+        }
+        return sawUsableAnswer ? rcode : nil
+    }
+    /// Offset just past a DNS name (labels and/or a compression
+    /// pointer), nil when it runs past the datagram.
+    private static func skipName(_ reply: [UInt8], at start: Int) -> Int? {
+        var offset = start
+        while offset < reply.count {
+            let length = Int(reply[offset])
+            if length == 0 { return offset + 1 }
+            if length & 0xC0 == 0xC0 {
+                return offset + 2 <= reply.count ? offset + 2 : nil
+            }
+            guard length & 0xC0 == 0, offset + 1 + length <= reply.count
+            else { return nil }
+            offset += 1 + length
+        }
+        return nil
     }
     static func matches(_ reply: [UInt8], id: UInt16) -> Bool {
         responseCode(reply, id: id) == 0
@@ -835,6 +985,23 @@ enum CloudflareSpeed {
         downloadFinished: UInt64
     ) -> [Double?] {
         probes.filter { $0.finished <= downloadFinished }.map(\.value)
+    }
+
+    /// Loaded-vs-idle wording that stays true when the loaded
+    /// median is lower than idle (measurement noise on a fast
+    /// link): a negative difference is never phrased as «higher
+    /// by -5 ms».
+    static func loadedDifferenceLine(idle: Double, loaded: Double,
+                                     sampleCount: Int) -> String {
+        let difference = Int((loaded - idle).rounded())
+        let samples = "(\(sampleCount) عينات تحت الحمل)"
+        if difference > 0 {
+            return "فرق الحمل: زمن الاستجابة تحت الحمل أعلى من قبل الحمل بـ\(difference) مللي ثانية تقريبًا \(samples)."
+        }
+        if difference < 0 {
+            return "فرق الحمل: زمن الاستجابة تحت الحمل لم يرتفع عن قبل الحمل في هذه العينات (الفرق \(difference) مللي ثانية) \(samples)."
+        }
+        return "فرق الحمل: زمن الاستجابة تحت الحمل مساوٍ تقريبًا لقبل الحمل في هذه العينات \(samples)."
     }
 
     static func downloadURL(bytes: Int) -> URL? {

@@ -64,8 +64,11 @@ enum ProbeKind: String, Codable, CaseIterable {
 /// is `reply`; silence until the deadline is `timeout` (counted as
 /// loss); an explicit refusal/error answer (DNS SERVFAIL, ICMP
 /// destination-unreachable, TCP/UDP refusal) or a local setup
-/// failure (resolution, non-public address, no Wi-Fi interface) is
-/// `unavailable` and aborts without counting as loss.
+/// failure (resolution, non-public address, no Wi-Fi interface,
+/// NWConnection `.waiting` for a viable path) is `unavailable` and
+/// aborts without counting as loss. `.waiting` in particular must
+/// not ride out the deadline and be reported as packet loss: the
+/// probe never reached the wire.
 enum EchoResult: Equatable { case reply(Double), timeout, unavailable, cancelled }
 
 enum NetworkProbe {
@@ -90,7 +93,7 @@ enum NetworkProbe {
             connection.stateUpdateHandler = { state in
                 switch state {
                 case .ready: waiter.finish(.reply(waiter.elapsedMS))
-                case .failed, .cancelled: waiter.finish(.unavailable)
+                case .failed, .cancelled, .waiting: waiter.finish(.unavailable)
                 default: break
                 }
             }
@@ -121,7 +124,7 @@ enum NetworkProbe {
                         if error != nil { waiter.finish(.unavailable); return }
                         Self.receiveDNS(connection: connection, waiter: waiter, id: id)
                     })
-                case .failed, .cancelled: waiter.finish(.unavailable)
+                case .failed, .cancelled, .waiting: waiter.finish(.unavailable)
                 default: break
                 }
             }
@@ -158,7 +161,7 @@ enum NetworkProbe {
                         Self.receiveBeacon(connection: connection, waiter: waiter,
                                            beacon: beacon, nonce: nonce)
                     })
-                case .failed, .cancelled: waiter.finish(.unavailable)
+                case .failed, .cancelled, .waiting: waiter.finish(.unavailable)
                 default: break
                 }
             }
@@ -208,8 +211,12 @@ enum NetworkProbe {
     /// `getaddrinfo` itself cannot be interrupted, so it runs on a
     /// background queue and the caller stops waiting after
     /// `timeoutSeconds` or on cancellation; a late answer is
-    /// discarded. Callers resolve once per measurement, not per
-    /// sample, so at most one abandoned lookup exists at a time.
+    /// discarded. Abandoned lookups keep their thread until the
+    /// resolver answers, so concurrency is capped: past the cap a
+    /// new resolution fails as unavailable instead of piling more
+    /// stuck threads onto a hung resolver (discovery resolves many
+    /// hostnames back to back).
+    private static let resolveGate = ResolveGate(limit: 2)
     static func resolveTimed(_ host: String,
                              token: ProbeCancellation? = nil,
                              timeoutSeconds: Double = 2) async -> (ip: String, ms: Double?)? {
@@ -221,6 +228,8 @@ enum NetworkProbe {
             DispatchQueue.global(qos: .utility).asyncAfter(
                 deadline: .now() + timeoutSeconds) { waiter.finish(nil) }
             DispatchQueue.global(qos: .utility).async {
+                guard resolveGate.acquire() else { waiter.finish(nil); return }
+                defer { resolveGate.release() }
                 let start = DispatchTime.now().uptimeNanoseconds
                 guard let ip = resolvePublicIPv4(host) else {
                     waiter.finish(nil); return
@@ -265,6 +274,24 @@ private final class ResolveWaiter: @unchecked Sendable {
         continuation = nil
         lock.unlock()
         pending?.resume(returning: value)
+    }
+}
+
+/// Counting gate for uninterruptible `getaddrinfo` calls.
+private final class ResolveGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private let limit: Int
+    private var inFlight = 0
+    init(limit: Int) { self.limit = limit }
+    func acquire() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard inFlight < limit else { return false }
+        inFlight += 1
+        return true
+    }
+    func release() {
+        lock.lock(); defer { lock.unlock() }
+        inFlight = max(0, inFlight - 1)
     }
 }
 
@@ -314,6 +341,33 @@ enum ICMPEchoPacket {
             guard offset >= 20, datagram.count > offset, datagram[9] == 1 else { return false }
         }
         return datagram.count > offset && datagram[offset] == 3
+    }
+    /// Destination-unreachable answering *this* request. The error
+    /// usually comes from an intermediate router, not the target,
+    /// so a source-address check alone ignores it and the refusal
+    /// is miscounted as loss. RFC 792 embeds the original IP header
+    /// plus the first 8 bytes of the request: accept the error
+    /// from any source only when that embedded copy names the
+    /// target and carries this request's sequence.
+    static func isUnreachable(_ datagram:[UInt8],request:[UInt8],
+                              targetOctets:[UInt8]) -> Bool {
+        guard isUnreachable(datagram), request.count == 16,
+              targetOctets.count == 4, let first = datagram.first else { return false }
+        var offset = 0
+        if first >> 4 == 4 { offset = Int(first & 0x0f) * 4 }
+        let embedded = offset + 8
+        guard embedded + 20 <= datagram.count,
+              datagram[embedded] >> 4 == 4 else { return false }
+        let embeddedHeader = Int(datagram[embedded] & 0x0f) * 4
+        guard embeddedHeader >= 20,
+              embedded + embeddedHeader + 8 <= datagram.count,
+              datagram[embedded + 9] == 1,
+              Array(datagram[(embedded + 16)..<(embedded + 20)]) == targetOctets
+        else { return false }
+        let embeddedICMP = embedded + embeddedHeader
+        return datagram[embeddedICMP] == 8
+            && datagram[embeddedICMP + 6] == request[6]
+            && datagram[embeddedICMP + 7] == request[7]
     }
 }
 
@@ -432,11 +486,21 @@ extension NetworkProbe {
                 if errno == EAGAIN || errno == EINTR { continue }
                 return .unavailable
             }
-            guard count > 0, source.sin_family == sa_family_t(AF_INET), source.sin_addr.s_addr == addr.sin_addr.s_addr else { continue }
-            if ICMPEchoPacket.matches(Array(buffer.prefix(count)),request:packet) {
+            guard count > 0, source.sin_family == sa_family_t(AF_INET) else { continue }
+            let datagram = Array(buffer.prefix(count))
+            // An intermediate router's unreachable carries a
+            // different source address; the embedded original
+            // packet is what ties it to this request.
+            let targetOctets = ipv4.split(separator:".").compactMap { UInt8($0) }
+            if ICMPEchoPacket.isUnreachable(datagram,request:packet,
+                                            targetOctets:targetOctets) {
+                return .unavailable
+            }
+            guard source.sin_addr.s_addr == addr.sin_addr.s_addr else { continue }
+            if ICMPEchoPacket.matches(datagram,request:packet) {
                 return .reply(Double(DispatchTime.now().uptimeNanoseconds-start)/1_000_000)
             }
-            if ICMPEchoPacket.isUnreachable(Array(buffer.prefix(count))) {
+            if ICMPEchoPacket.isUnreachable(datagram) {
                 return .unavailable
             }
         }

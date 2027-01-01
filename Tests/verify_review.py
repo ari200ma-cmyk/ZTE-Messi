@@ -66,7 +66,12 @@ assert len(set(_ui_tests)) == len(_ui_tests), 'duplicate UI test names'
 _snapshots_py = (root/'Tests/ui_snapshots.py').read_text()
 _snapshot_names = re.findall(r'"((?:home|rtl)-[\w-]+)"', _snapshots_py.split('NAMES = (',1)[1].split(')',1)[0])
 assert len(_snapshot_names) == 10, f'snapshot count changed: {_snapshot_names}'
+# Snapshot names reach retainScreenshot both directly and through
+# the capture tuple table; derive both from the test source instead
+# of hand-listing names here, where a rename would silently pass.
 _retained = set(re.findall(r'retainScreenshot\("([\w-]+)"', tests))
-_retained |= {'rtl-band-shortcuts-320pt-accessibility2','rtl-band-grid-320pt-accessibility2'}
+_retained |= set(re.findall(
+    r'\("-bands-capture-[\w-]+",\s*"[\w-]+",\s*"((?:home|rtl)-[\w-]+)"\)',
+    tests))
 assert _retained == set(_snapshot_names), (_retained, _snapshot_names)
 print(f'PASS: {len(_ui_tests)} UI tests and {len(_snapshot_names)} snapshots pinned')
