@@ -131,7 +131,7 @@ private actor Fixture {
                 precondition(store.canApply)
             } else {
                 // Contrary loginfo readings are tolerated up to the web
-                // UI's three-strike counter, then the session ends and
+                // UI's four-strike counter, then the session ends and
                 // capped recovery eventually gives up: the connection
                 // must end, not loop forever.
                 precondition(store.connected != nil && !store.canApply)
@@ -479,7 +479,7 @@ private actor RestartFixture {
         var headers:[String:String] = [:]
         var status = 200
         if url.path.hasPrefix("/js/") {
-            let source = url.path == "/js/service.js" ? "function restart(){return {goformId:'REBOOT_DEVICE'}}function lock(){return {goformId:'LTE_LOCK_CELL_SET'}}" : ""
+            let source = url.path == "/js/service.js" ? "function restart(){return {goformId:'REBOOT_DEVICE'}}function lock(e){return {isTest:ci,goformId:'LTE_LOCK_CELL_SET',lte_pci_lock:e.lte_pci_lock,lte_earfcn_lock:e.lte_earfcn_lock}}" : ""
             return (Data(source.utf8),HTTPURLResponse(url:url,statusCode:200,httpVersion:nil,headerFields:nil)!)
         }
         if cmd == "LD" {
@@ -1092,7 +1092,7 @@ private actor WiFiFixture {
         func waitForRead() async throws {
             // A denied loginfo read interrupts trust (epoch moves,
             // fields cleared) without publishing or counting a failed
-            // read, and the three-strike session end needs two more
+            // read, and the four-strike session end needs three more
             // 3s polls; return on that first interruption so the
             // manual refresh loop below drives recovery instead of
             // timing out here at 5s.
@@ -1147,7 +1147,7 @@ private actor WiFiFixture {
             else { store.observeWiFi(.usable(home)) }
             try await waitForRead()
             if name == "denied" {
-                // Three contrary loginfo readings end each session;
+                // Four contrary loginfo readings end each session;
                 // capped recovery must eventually disconnect.
                 for _ in 0..<20 where store.connected != nil { await store.refresh() }
             }

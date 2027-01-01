@@ -75,7 +75,17 @@ import Foundation
     for text in ["/* goformId:'LTE_LOCK_CELL_SET' */","// goformId='LTE_LOCK_CELL_SET'","let note = 'LTE_LOCK_CELL_SET'","LTE_LOCK_CELL_SET"] {
         precondition(!RouterCapabilities.from(service:text,config:"").lteCell)
     }
-    precondition(RouterCapabilities.from(service:"function lock(){return {goformId:'LTE_LOCK_CELL_SET'}}",config:"").lteCell)
+    // A bare goformId never proves the LTE cell lock; only a wrapper
+    // forwarding both lock fields does, as in the reference service.js.
+    precondition(!RouterCapabilities.from(service:"function lock(){return {goformId:'LTE_LOCK_CELL_SET'}}",config:"").lteCell)
+    precondition(RouterCapabilities.from(service:"function lock(e){return {isTest:ci,goformId:'LTE_LOCK_CELL_SET',lte_pci_lock:e.lte_pci_lock,lte_earfcn_lock:e.lte_earfcn_lock}}",config:"").lteCell)
+    // WAN needs both commands proven; the reference builders set
+    // n.isTest=ci,n.notCallback=!0 before n.goformId.
+    let wanConnect = "function c(e,t){var n={};return n.isTest=ci,n.notCallback=!0,n.goformId='CONNECT_NETWORK',n}"
+    let wanDisconnect = "function d(e,t){var n={};return n.isTest=ci,n.notCallback=!0,n.goformId='DISCONNECT_NETWORK',n}"
+    precondition(!RouterCapabilities.from(service:wanConnect,config:"").wan)
+    precondition(!RouterCapabilities.from(service:wanDisconnect,config:"").wan)
+    precondition(RouterCapabilities.from(service:wanConnect + wanDisconnect,config:"").wan)
     precondition(!RouterCapabilities.from(service:"obj.goformId = 'APN_PROC_EX' /* binding */;",config:"").dns)
     for expression in ["'APN_PROC_EX' + '_V2'","'APN_PROC_EX'.concat('_V2')","'APN_PROC_EX'\n+ '_V2'"] {
         precondition(!RouterCapabilities.from(service:"obj.goformId = " + expression + ";",config:"").dns)
@@ -312,7 +322,7 @@ private actor AdvancedFixture {
         var headers = [String:String]()
         var result:[String:String] = [:]
         if url.path.hasSuffix("/js/service.js") {
-            return (Data("function build0(){return {goformId:'SET_BEARER_PREFERENCE'}}function build1(){return {goformId:'LTE_LOCK_CELL_SET'}}function build2(e){return {isTest:ci,goformId:'NR5G_LOCK_CELL_SET',nr5g_cell_lock:e.nr5g_cell_lock}}function build3(e){return {isTest:ci,goformId:'APN_PROC_EX',apn_action:e.apn_action,apn_mode:e.apn_mode,pdp_type:e.pdp_type,index:e.index}}function build4(){return {goformId:'CONNECT_NETWORK'}}function build5(e){return {isTest:ci,goformId:'OPERATION_MODE',opMode:e.opMode,ethernet_port_specified:e.ethernet_port_specified}}function build6(){return {goformId:'REBOOT_DEVICE'}}".utf8),HTTPURLResponse(url:url,statusCode:200,httpVersion:nil,headerFields:nil)!)
+            return (Data("function build0(){return {goformId:'SET_BEARER_PREFERENCE'}}function build1(e){return {isTest:ci,goformId:'LTE_LOCK_CELL_SET',lte_pci_lock:e.lte_pci_lock,lte_earfcn_lock:e.lte_earfcn_lock}}function build2(e){return {isTest:ci,goformId:'NR5G_LOCK_CELL_SET',nr5g_cell_lock:e.nr5g_cell_lock}}function build3(e){return {isTest:ci,goformId:'APN_PROC_EX',apn_action:e.apn_action,apn_mode:e.apn_mode,pdp_type:e.pdp_type,index:e.index}}function build4(e,t){var n={};return n.isTest=ci,n.notCallback=!0,n.goformId='CONNECT_NETWORK',n}function build5(e){return {isTest:ci,goformId:'OPERATION_MODE',opMode:e.opMode,ethernet_port_specified:e.ethernet_port_specified}}function build6(){return {goformId:'REBOOT_DEVICE'}}function build7(e,t){var n={};return n.isTest=ci,n.notCallback=!0,n.goformId='DISCONNECT_NETWORK',n}".utf8),HTTPURLResponse(url:url,statusCode:200,httpVersion:nil,headerFields:nil)!)
         }
         if url.path.hasSuffix("/js/config/config.js") {
             return (Data("AUTO_MODES: [{value:'Only_LTE'},{value:'WL_AND_5G'}], bridge:'LTE_BRIDGE'".utf8),HTTPURLResponse(url:url,statusCode:200,httpVersion:nil,headerFields:nil)!)
@@ -351,7 +361,7 @@ private actor AdvancedFixture {
     _ = try await api.info()
     do { try await api.setNetworkMode(.lte); preconditionFailure("unverified command sent") } catch RouterError.unsupported {}
     let caps = try await api.discoverCapabilities()
-    precondition(caps.modes.contains(.lte) && !caps.modes.contains(.sa) && caps.lteCell && caps.nrCell && caps.dns && caps.bridge && caps.reboot)
+    precondition(caps.modes.contains(.lte) && !caps.modes.contains(.sa) && caps.lteCell && caps.nrCell && caps.wan && caps.dns && caps.bridge && caps.reboot)
     do { try await api.setLTE([3],auto:false); preconditionFailure("unadvertised band command") } catch RouterError.unsupported {}
     do { try await api.setNetworkMode(.lte); preconditionFailure("no write authorization") } catch RouterError.staleReading {}
     let confirmed = try await api.status()
@@ -380,7 +390,7 @@ private actor AdvancedFixture {
     precondition(posts[4]["nr5g_cell_lock"] == "0,0,0,0")
     precondition(posts[5]["apn_action"] == "save" && posts[5]["index"] == "3")
     precondition(posts[6]["apn_action"] == "set_default" && posts[6]["index"] == "3")
-    precondition(posts[7]["goformId"] == "DISCONNECT_NETWORK" && posts[8]["goformId"] == "CONNECT_NETWORK" && posts[7]["wan_call_action"] == nil && posts[8]["wan_call_action"] == nil)
+    precondition(posts[7]["goformId"] == "DISCONNECT_NETWORK" && posts[8]["goformId"] == "CONNECT_NETWORK" && posts[7]["wan_call_action"] == nil && posts[8]["wan_call_action"] == nil && posts[7]["notCallback"] == "true" && posts[8]["notCallback"] == "true")
     precondition(posts[9]["opMode"] == "LTE_BRIDGE" && posts[10]["opMode"] == "PPP")
     precondition(posts[11]["goformId"] == "REBOOT_DEVICE")
     await api.disconnect()

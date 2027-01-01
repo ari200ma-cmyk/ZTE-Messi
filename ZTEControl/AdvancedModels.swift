@@ -546,8 +546,10 @@ private struct FirmwareLiteral {
             guard fields.count == 1 || (fields.count == 3 && fields["isTest"]?.number == "ci" &&
                   forwarded("BearerPreference",from:"strBearerPreference")) else { return nil }
         case "LTE_LOCK_CELL_SET":
-            guard fields.count == 1 || (fields.count == 4 && fields["isTest"]?.number == "ci" &&
-                  forwarded("lte_pci_lock") && forwarded("lte_earfcn_lock")) else { return nil }
+            // Like NR below, only a wrapper forwarding both lock fields
+            // proves it; a bare goformId never does.
+            guard fields.count == 4 && fields["isTest"]?.number == "ci" &&
+                  forwarded("lte_pci_lock") && forwarded("lte_earfcn_lock") else { return nil }
         case "NR5G_LOCK_CELL_SET":
             // Unproven on this firmware: only a wrapper forwarding the
             // exact lock field proves it; a bare goformId never does.
@@ -572,7 +574,10 @@ private struct FirmwareLiteral {
         return name
     }
     private mutating func assignments(input:String?,arguments:[String]) -> String? {
-        guard let input, take("var"), let request = variable(), !arguments.contains(request),
+        // A builder with no argument can still prove a command whose
+        // fields are all static (the WAN builders below); forwarding a
+        // field still requires the input argument to forward from.
+        guard take("var"), let request = variable(), !arguments.contains(request),
               take("="), take("{"), take("}"), take(";"), take("return") else { return nil }
         var names = Set<String>()
         var command:String?
@@ -581,18 +586,31 @@ private struct FirmwareLiteral {
             guard take("."), let key = variable(), names.insert(key).inserted, take("=") else { return nil }
             switch key {
             case "isTest": guard take("ci") else { return nil }
+            case "notCallback":
+                // The reference WAN builders set n.notCallback=!0
+                // before n.goformId; only that exact value is static.
+                guard take("!"), take("0") else { return nil }
             case "goformId":
                 guard let raw = tokens.popFirst(), let value = string(raw), !value.isEmpty else { return nil }
                 command = value
             default:
                 // The MC801A bearer wrapper renames its input field:
                 // n.BearerPreference=e.strBearerPreference.
+                guard let input else { return nil }
                 let source = key == "BearerPreference" ? "strBearerPreference" : key
                 guard take(input), take("."), take(source) else { return nil }
             }
             guard take(","), tokens.first == request else { return nil }
         }
         guard let command else { return nil }
+        if command == "CONNECT_NETWORK" || command == "DISCONNECT_NETWORK" {
+            // Reference shape: n.notCallback=!0 then n.goformId, with
+            // isTest present or not; the plain isTest shape also proves.
+            let shapes:Set<Set<String>> = [["goformId","notCallback"],
+                                           ["goformId","isTest","notCallback"],
+                                           ["goformId","isTest"]]
+            return shapes.contains(names) ? command : nil
+        }
         var required:Set<String> = ["goformId","isTest"]
         switch command {
         case "BAND_SELECT": required.formUnion(["lte_band_mask","is_lte_band","gw_band_mask","is_gw_band"])
@@ -959,7 +977,8 @@ struct RouterCapabilities {
              modeCommand:modeCommand,modes:bearerWrapper && parsedModes.isEmpty ? NetworkMode.documented : parsedModes,
              lteCell:supports("LTE_LOCK_CELL_SET"),nrCell:supports("NR5G_LOCK_CELL_SET"),
              bridge:supports("OPERATION_MODE") && valid && bridges.count == 1 && bridges[0].bridge,
-             wan:supports("CONNECT_NETWORK"),dns:supports("APN_PROC_EX"),reboot:supports("REBOOT_DEVICE"))
+             wan:supports("CONNECT_NETWORK") && supports("DISCONNECT_NETWORK"),
+             dns:supports("APN_PROC_EX"),reboot:supports("REBOOT_DEVICE"))
     }
 }
 

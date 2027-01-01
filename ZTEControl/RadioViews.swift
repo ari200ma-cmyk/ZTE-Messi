@@ -263,6 +263,7 @@ struct NeighborControls: View {
 
     private func status(at date:Date) -> String {
         guard store.connected != nil else { return "اتصل بالراوتر لقراءة الجوار." }
+        if store.busy { return "عملية جارية الآن؛ انتظر انتهاءها لقراءة الجوار." }
         guard let reading = store.neighborReading else { return "بانتظار قراءة الجوار." }
         guard store.lastUpdate != nil, reading.isFresh(at:date) else { return "قراءة سابقة. أعد القراءة للتأكد من الجوار الحالي." }
         switch reading.state {
@@ -354,7 +355,7 @@ struct CellsView: View {
                 }
                 if visibleRows.isEmpty { Text("لا توجد بيانات مطابقة").surface() }
                 ForEach(visibleRows) { row in cellRow(row) }
-                if !store.capabilities.lteCell { Text("افحص توافق الفيرموير من وضع الشبكة لإتاحة القفل عند دعمه.").font(.caption) }
+                if !store.capabilities.lteCell { Text("لإتاحة القفل عند دعمه، افحص توافق الفيرموير من قسم «التحكم بالراوتر» في شاشة التحكم المتقدم.").font(.caption) }
             }.padding()
         }.navigationTitle("الخلايا").background(MessiDesign.canvas)
         .alert(item:$pending) { item in
@@ -426,6 +427,9 @@ struct GamingView: View {
                     Button("TCP") { selected = nil; store.runProbe(.tcp,label:label) }
                 }.buttonStyle(.bordered).disabled(!store.ready)
             }
+            if let reason = probeLockReason {
+                Text(reason).font(.caption).foregroundStyle(.orange).accessibilityIdentifier("probe-lock-reason")
+            }
             Text(store.probeKind.rawValue + " · " + stats(ProbeSummary(samples:store.probeSamples))).font(.footnote)
             if !store.probeMessage.isEmpty { Text(store.probeMessage).foregroundStyle(.orange).font(.caption) }
             if let current = store.gameRecords.first(where:{ $0.id == selected }) ?? store.gameRecords.first {
@@ -434,6 +438,15 @@ struct GamingView: View {
         }.surface(tint:MessiDesign.accent).confirmationDialog("مسح الاختبارات المحفوظة؟",isPresented:$showClear) {
             Button("مسح",role:.destructive) { store.clearGames(); selected = nil }
         }
+    }
+    private var probeLockReason: String? {
+        guard !store.ready, !store.probing else { return nil }
+        if store.connected == nil { return "اتصل بالراوتر أولًا لبدء قياس Ping/TCP." }
+        if !store.wifiAvailable { return "يلزم اتصال Wi-Fi بالراوتر لبدء قياس Ping/TCP." }
+        if let reason = store.readOnlyReason { return reason + "؛ يلزم تأكيد الجلسة لبدء القياس." }
+        if !store.targetVerified { return "لم يتأكد طراز الراوتر بعد؛ القياس مقفل حتى التأكيد." }
+        if store.busy { return "عملية جارية الآن؛ انتظر انتهاءها لبدء القياس." }
+        return "بانتظار قراءة حديثة من الراوتر لبدء قياس Ping/TCP."
     }
     private func measurementTitle(_ record:GameRecord) -> String {
         "\(record.kind.rawValue) · \(record.target) · \(record.samples.count) محاولات"

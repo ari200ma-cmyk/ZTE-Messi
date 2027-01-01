@@ -908,7 +908,18 @@ enum Credentials {
         scanTask?.cancel(); scanTask = nil; scanStartedAt = nil; scanUntil = nil; scanFinished = true
     }
     func readAdministration() async {
-        guard let current = api, foreground, wifiAvailable, !needsRecoveryProof, connected != nil, !refreshing, !busy else { return }
+        guard let current = api, foreground, wifiAvailable, !needsRecoveryProof, connected != nil, !refreshing, !busy else {
+            if connected == nil || api == nil {
+                administrationMessage = "اتصل بالراوتر أولًا لقراءة إعدادات الإدارة."
+            } else if !wifiAvailable {
+                administrationMessage = "لا توجد شبكة Wi-Fi محلية. اتصل بواي فاي الراوتر ثم أعد قراءة الإعدادات."
+            } else if needsRecoveryProof {
+                administrationMessage = "جلسة الإدارة غير مؤكدة بعد. انتظر استعادة القراءة ثم أعد قراءة الإعدادات."
+            } else if busy || refreshing {
+                administrationMessage = "عملية جارية الآن. انتظر انتهاءها ثم أعد قراءة الإعدادات."
+            }
+            return
+        }
         let original = epoch
         refreshing = true
         administrationMessage = "جارٍ قراءة إعدادات الراوتر…"
@@ -1272,12 +1283,11 @@ enum Credentials {
             advancedResult = "لم يُرسل الطلب: لا يوجد راوتر متصل. اتصل ثم أعد التأكيد."
             return
         }
-        // Mode and restart are capability-gated, and the band flow
-        // never scans on a router that reports its band masks. A
-        // confirmed tap must not die on an unscanned interface:
-        // discover first, then re-validate the confirmation.
-        if case .mode = command, capabilities.serviceRead == .pending { await discoverAdvanced() }
-        if command == .reboot, capabilities.serviceRead == .pending { await discoverAdvanced() }
+        // Every advanced command is capability-gated. A confirmed tap
+        // must not die on an unscanned interface: discover first if
+        // capabilities were never checked, then re-validate the
+        // confirmation below.
+        if capabilities.serviceRead == .pending { await discoverAdvanced() }
         if !canApply, current === api, connected?.id == router {
             // Discovery may outlast the fresh-reading window and its
             // defer restarts polling, so a poll refresh can already

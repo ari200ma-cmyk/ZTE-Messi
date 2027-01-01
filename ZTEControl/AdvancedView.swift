@@ -85,6 +85,7 @@ private struct SignalHistoryCard: View {
                 MessiSectionHeader(title:"تاريخ الإشارة",icon:"waveform.path.ecg",tint:MessiDesign.accent)
                 Spacer()
                 Button("مسح",action:reset).font(.footnote).disabled(history.isEmpty)
+                    .accessibilityLabel("مسح تاريخ الإشارة وسجل الخلايا")
             }
             if history.count < 2 {
                 Text("بانتظار قراءات متتابعة…").foregroundStyle(.secondary).font(.caption)
@@ -93,7 +94,7 @@ private struct SignalHistoryCard: View {
                 graph("SINR · dB",lte:\.lteSINR,nr:\.nrSINR)
                 HStack { Label("4G",systemImage:"circle.fill").foregroundStyle(MessiDesign.accent); Spacer(); Label("5G",systemImage:"circle.fill").foregroundStyle(MessiDesign.nr) }.font(.caption)
             }
-            Text("آخر 120 قراءة متاحة. تساعدك المقارنة أثناء تحريك الراوتر.").font(.caption).foregroundStyle(.secondary)
+            Text("آخر 120 قراءة متاحة. تساعدك المقارنة أثناء تحريك الراوتر. زر «مسح» يمسح تاريخ الإشارة وسجل الخلايا معًا.").font(.caption).foregroundStyle(.secondary)
         }.surface(tint:MessiDesign.accent)
     }
     private func graph(_ name:String,lte:KeyPath<SignalSample,Double?>,nr:KeyPath<SignalSample,Double?>) -> some View {
@@ -120,6 +121,7 @@ private struct SignalHistoryCard: View {
 
 private struct RouterAdministrationPanel: View {
     @ObservedObject var store:RouterStore
+    @State private var notice = ""
     private var report: RouterAdministration? { store.administration }
     private var status: [String:String] { store.fields }
 
@@ -128,8 +130,15 @@ private struct RouterAdministrationPanel: View {
             HStack {
                 MessiSectionHeader(title:"إدارة الراوتر",icon:"wifi.router",tint:MessiDesign.accent)
                 Spacer()
-                Button("قراءة الإعدادات") { Task { await store.readAdministration() } }
-                    .font(.footnote).frame(minHeight:44).disabled(store.busy || store.refreshing)
+                Button("قراءة الإعدادات") {
+                    if store.busy || store.refreshing {
+                        notice = "عملية جارية الآن. انتظر انتهاءها ثم أعد قراءة الإعدادات."
+                    } else {
+                        notice = ""
+                        Task { await store.readAdministration() }
+                    }
+                }
+                    .font(.footnote).frame(minHeight:44)
                     .accessibilityIdentifier("read-administration")
             }
             if let report {
@@ -137,6 +146,9 @@ private struct RouterAdministrationPanel: View {
                     Text("آخر قراءة للإدارة")
                     Text(report.time,style:.time).monospacedDigit()
                 }.font(.footnote).foregroundStyle(.secondary)
+            }
+            if !notice.isEmpty {
+                Text(notice).font(.footnote).foregroundStyle(.orange).accessibilityIdentifier("administration-notice")
             }
             if !store.administrationMessage.isEmpty {
                 Text(store.administrationMessage).font(.footnote).accessibilityIdentifier("administration-state")
@@ -193,6 +205,24 @@ private struct RouterAdministrationPanel: View {
                     .accessibilityIdentifier("open-local-router-page")
             }
         }.surface(tint:MessiDesign.accent)
+        .task(id:store.connected?.id) {
+            // Read the administration fields as soon as the panel opens
+            // instead of waiting for the manual button. Wait briefly for
+            // a running operation or session re-proof; readAdministration
+            // itself explains a Wi-Fi/session block in its message.
+            guard store.connected != nil else { return }
+            for _ in 0..<15 {
+                if Task.isCancelled || store.connected == nil { return }
+                if !store.busy && !store.refreshing && store.readOnlyReason == nil {
+                    await store.readAdministration()
+                    return
+                }
+                try? await Task.sleep(nanoseconds:2_000_000_000)
+            }
+            if store.connected != nil {
+                notice = "تعذّرت القراءة التلقائية لأن عملية أخرى جارية. اضغط «قراءة الإعدادات» بعد انتهائها."
+            }
+        }
     }
 }
 
@@ -249,7 +279,7 @@ struct AdvancedView: View {
                     }.surface()
                 } else {
                     if store.lastUpdate == nil { Label("بانتظار استعادة قراءة الراوتر",systemImage:"hourglass").surface() }
-                    if fromDeviceList { RouterAdministrationPanel(store:store) }
+                    RouterAdministrationPanel(store:store)
                     if controlsFirst { controls }
                     TrafficCard(meter:store.traffic,fresh:store.readingFresh,reset:store.resetPeaks)
                     SignalHistoryCard(history:store.signalHistory,reset:store.resetHistory)
@@ -443,7 +473,7 @@ struct AdvancedView: View {
             if cap.wan {
                 Button("اتصال بيانات الشبكة") { stage(.wan(true)) }.buttonStyle(.bordered).disabled(!store.canApply)
                 Button("قطع بيانات الشبكة") { stage(.wan(false)) }.buttonStyle(.bordered).disabled(!store.canApply)
-            }
+            } else { Text("اتصال بيانات الشبكة (WAN) غير مؤكد لهذا الفيرموير.").font(.caption).foregroundStyle(.secondary) }
             if cap.bridge {
                 DetailRow(label:"وضع WAN",value:field["opms_wan_mode"])
                 Button("تفعيل وضع الجسر") { stage(.bridge(true)) }.buttonStyle(.bordered).disabled(!store.canApply)

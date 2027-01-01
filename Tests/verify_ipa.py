@@ -38,10 +38,12 @@ with zipfile.ZipFile(path) as archive:
     for argument in (b"-sa-with-stale-lte",b"-band-fixture",b"-neighbor-fixture",b"-neighbor-scan-fixture",b"-nr-lock-fixture",b"nr-lock-switch-fixture",b"-bands-capture-grid",b"-conflict",b"-lte-plus",b"-missing-lte-band",b"-bands-capture-shortcuts",b"-ui-toolkit-large-type",b"-offline-radio",b"-wide-fixture"):
         assert argument not in code
     assert b"DO-NOT-SAVE" not in code
-report = f"""### zte Messi {version} ({build})
-- Passed project, diagnostic, protocol and 24 offline transport scenarios plus advanced model and command fixtures
-- Unsigned IPA checked for iPhoneOS, arm64, iOS 16+, app icon assets and archive integrity
-- No live device or router test
+report = f"""### zte Messi {version} ({build}) — IPA file inspection only
+- This script inspected only the IPA file passed to it; it did not run project, protocol, transport, model, command-fixture or UI tests, and it does not report their results
+- Checked: filename matches the expected review artifact name; archive integrity (`testzip`), no duplicate entries, entries confined to `Payload/ZTEControl.app/` with no `..` path components, and no provisioning/certificate/key/Swift-source entries outside `_CodeSignature/`
+- Checked `Info.plist`: bundle identifier, display name, version/build matching the source plist, `iPhoneOS` platform, iPhone device family, minimum OS 16.0, local-network usage description, executable name, and presence of `Assets.car`
+- Checked the executable: execute permission bit, arm64 Mach-O executable header, well-formed load commands with iOS as the sole build-version platform, and absence of the simulator fixture arguments and `DO-NOT-SAVE` marker listed in this script
+- No live device or router test was performed by this script
 - SHA-256 `{hashlib.sha256(path.read_bytes()).hexdigest()}`
 """
 print(report)

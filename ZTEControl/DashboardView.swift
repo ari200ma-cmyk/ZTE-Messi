@@ -4,6 +4,7 @@ struct DashboardView: View {
     @ObservedObject var store: RouterStore
     let wifiAvailable: Bool
     @AppStorage("messi.dashboard.professional") private var professional = false
+    @State private var refreshNotice = ""
     @Environment(\.dynamicTypeSize) private var typeSize
 
     private var mock: Bool { DashboardFixture.enabled }
@@ -51,8 +52,18 @@ struct DashboardView: View {
                 Menu {
                     Button("عرض مبسّط") { professional = false }
                     Button("عرض محترف") { professional = true }
-                    Button("تحديث القراءة") { Task { await store.refresh() } }
-                        .disabled(store.busy || store.connected == nil)
+                    Button("تحديث القراءة") {
+                        if store.busy || store.refreshing {
+                            refreshNotice = "عملية جارية الآن. انتظر انتهاءها ثم أعد تحديث القراءة."
+                        } else if !wifiAvailable {
+                            refreshNotice = "لا توجد شبكة Wi-Fi محلية. اتصل بواي فاي الراوتر ثم أعد تحديث القراءة."
+                        } else if store.connected == nil {
+                            refreshNotice = "اتصل بالراوتر أولًا لتحديث القراءة."
+                        } else {
+                            refreshNotice = ""
+                            Task { await store.refresh() }
+                        }
+                    }
                 } label: {
                     Image(systemName:"ellipsis.circle").frame(minWidth:44,minHeight:44)
                         .accessibilityLabel("خيارات العرض")
@@ -87,6 +98,10 @@ struct DashboardView: View {
                 }
                 Spacer(minLength:0)
                 if fresh { MessiStatusPill(text:"متصل الآن").accessibilityHidden(true) }
+            }
+            if !refreshNotice.isEmpty {
+                Text(refreshNotice).font(.caption).foregroundStyle(.orange)
+                    .accessibilityIdentifier("home-refresh-notice")
             }
             if !data.primary.isEmpty {
                 let network = data.primary.map { cell in

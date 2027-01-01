@@ -230,7 +230,7 @@ struct ContentView: View {
                             }.padding(.top, 8)
                         }.surface()
                         NavigationLink { RouterPrivacyView() } label: {
-                            Label("الخصوصية والدعم",systemImage:"hand.raised").frame(minHeight:44)
+                            Label("الخصوصية",systemImage:"hand.raised").frame(minHeight:44)
                         }.surface()
                         if !store.message.isEmpty { Text(store.message).font(.footnote).foregroundStyle(.secondary) }
                     }.padding()
@@ -703,7 +703,13 @@ struct BandView: View {
                 }.disabled(!draft.bothReady)
                 Spacer()
                 Button("استعادة المجموعة") {
-                    draft.lte = .saved(jointLTE,nr:false); draft.nr = .saved(jointNR,nr:true)
+                    let lte = BandChoice.saved(jointLTE,nr:false)
+                    let nr = BandChoice.saved(jointNR,nr:true)
+                    guard lte.valid && nr.valid else {
+                        notice = "المجموعة المحفوظة تالفة أو غير صالحة؛ لم تتغيّر مسوّدتك."
+                        return
+                    }
+                    draft.lte = lte; draft.nr = nr
                     select(draft.current)
                 }.disabled(jointLTE.isEmpty || jointNR.isEmpty)
             }.frame(minHeight:44).tint(MessiDesign.accent)
@@ -717,9 +723,8 @@ struct BandView: View {
         }.surface()
     }
     private var result: String {
-        if !notice.isEmpty && store.bandResult.isEmpty && store.combinedResult.isEmpty { return notice }
-        if !store.combinedResult.isEmpty { return store.combinedResult }
-        return store.bandResult
+        [notice,store.combinedResult.isEmpty ? store.bandResult : store.combinedResult]
+            .filter { !$0.isEmpty }.joined(separator:"\n")
     }
     private var draftStatus:String {
         let comparison = BandAudit(snapshot:snapshot,nr:draft.isNR,bands:draft.current.values,automatic:draft.current.automatic)
@@ -917,7 +922,7 @@ private struct RouterPrivacyView: View {
                 Text("مشاركة التشخيص اختيارية. يحتوي التقرير على أوقات العمليات ونتائجها ولا يتضمن عناوين الشبكة أو كلمات المرور أو معرّفات الأجهزة والشريحة.")
                 Text("لإعدادات الفيرموير والتحديث أو الصيانة، افتح لوحة الراوتر المحلية من إدارة الراوتر وراجع تعليمات مشغّل الجهاز.")
             }.padding()
-        }.navigationTitle("الخصوصية والدعم").background(MessiDesign.canvas)
+        }.navigationTitle("الخصوصية").background(MessiDesign.canvas)
     }
 }
 
@@ -945,6 +950,12 @@ struct ProfileEditor: View {
                         do {
                             let saved = try store.save(name:name,address:address,password:password,existing:profile)
                             password = ""; dismiss(); Task { await store.connect(saved) }
+                        } catch { self.error = error.localizedDescription }
+                    }.disabled(store.busy || (profile == nil && password.isEmpty))
+                    Button("حفظ فقط") {
+                        do {
+                            _ = try store.save(name:name,address:address,password:password,existing:profile)
+                            password = ""; dismiss()
                         } catch { self.error = error.localizedDescription }
                     }.disabled(store.busy || (profile == nil && password.isEmpty))
                 }

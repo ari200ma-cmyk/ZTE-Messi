@@ -361,7 +361,7 @@ actor RouterAPI {
     private var credential: String?
     private var lastIdentity = Fields()
     // Consecutive polling replies whose loginfo is not "ok". The web UI
-    // tolerates two and ends the session on the third; mirror that.
+    // tolerates three and ends the session on the fourth; mirror that.
     private var loginfoStrikes = 0
     // Automatic re-login must never fight a duplicate session, a wrong
     // password, or a login lock: each extra attempt can extend the lock.
@@ -476,10 +476,10 @@ actor RouterAPI {
         if let loginfo, loginfo == "ok" { loginfoStrikes = 0 }
         var denied = loginfo != nil && loginfo! != "ok"
         if denied && tolerateLoginfo && authenticated && http.statusCode == 200 {
-            // Polling asked for loginfo: tolerate two contrary readings,
-            // end the session on the third consecutive one.
+            // Polling asked for loginfo: tolerate three contrary readings,
+            // end the session on the fourth consecutive one.
             loginfoStrikes += 1
-            if loginfoStrikes < 3 { denied = false }
+            if loginfoStrikes < 4 { denied = false }
         }
         guard authenticated && ([401,403].contains(http.statusCode) || denied) else { return }
         // A write the router accepted (result success) landed even if the
@@ -695,7 +695,7 @@ actor RouterAPI {
         guard targetVerified else { throw RouterError.incompatibleDevice }
         let allowed = Set(RouterAdministration.keys)
         // loginfo is requested in polling only, where contrary readings
-        // are tolerated up to the web UI's three-strike counter.
+        // are tolerated up to the web UI's four-strike counter.
         let values = try await read(RouterAdministration.keys.joined(separator:","))
         return values.filter { allowed.contains($0.key) }
     }
@@ -823,7 +823,7 @@ actor RouterAPI {
             requested += ["nr5g_pci","nr5g_action_channel","nr5g_action_band","nr5g_cell_id","Z5g_CELL_ID","Z5g_rsrp"]
         }
         // Identity and radio state in one read. loginfo stays in the
-        // polling read, where its three-strike counter applies.
+        // polling read, where its four-strike counter applies.
         var keys = try await read(Self.identityFields + "," + requested.joined(separator:","))
         var current = Self.identityValues(keys)
         if Self.identityVerdict(expected:expected,observed:current) == .incomplete {
@@ -1116,7 +1116,9 @@ actor RouterAPI {
     }
     func connectWAN(_ connect:Bool) async throws {
         guard advancedCapabilities.wan else { throw RouterError.unsupported }
-        try await action(["goformId":connect ? "CONNECT_NETWORK" : "DISCONNECT_NETWORK"])
+        // The web UI sends notCallback=true with both WAN commands
+        // (n.notCallback=!0 in service.js); mirror that.
+        try await action(["goformId":connect ? "CONNECT_NETWORK" : "DISCONNECT_NETWORK","notCallback":"true"])
     }
     func setBridge(_ enabled: Bool) async throws {
         guard advancedCapabilities.bridge else { throw RouterError.unsupported }
