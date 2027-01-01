@@ -427,7 +427,10 @@ private actor AdvancedFixture {
             f["ppp_auth_mode"] = "PAP"
             f["ppp_username"] = example == "noUser" ? " " : "sample"
             f["ppp_passwd"] = example == "noPassword" ? "" : "sample-value"
-            f["pdp_type"] = "IPv4v6"
+            // Dual-stack profiles are rejected outright (IPv4 DNS only),
+            // so the IPv6-malformed cases and completeDual carry an
+            // IPv4v6 pdp_type and must send nothing; the rest are IPv4.
+            f["pdp_type"] = ["completeDual","masked6","primary6","backup6","blankAPN6","pdpUnknown","pdpNotApplicable","pdpEmpty"].contains(example) ? "IPv4v6" : "IPv4"
             f["ipv6_wan_apn"] = "test-v6"
             f["ipv6_pdp_type"] = example == "completeDual" ? "IPv4v6" : "IPv6"
             f["ipv6_ppp_auth_mode"] = "CHAP"
@@ -460,12 +463,12 @@ private actor AdvancedFixture {
         await store.applyAdvanced(.dns(dns),router:store.connected!.id,confirmedEpoch:store.epoch)
         let sent = await fixture.posts
         if example == "composite" { precondition(!store.capabilities.dns && !store.capabilities.lteCell) }
-        if example == "complete" || example == "completeDual" {
+        if example == "complete" {
             precondition(sent.compactMap{$0["apn_action"]} == ["save","set_default"])
-            precondition(sent[0]["ipv6_pdp_type"] == (example == "completeDual" ? "IPv4v6" : "IPv6"))
+            precondition(sent[0]["pdp_type"] == "IPv4" && sent[0]["pdp_type_roaming"] == nil)
             precondition(sent[0]["pdp_addr"] == "10.0.0.23" && sent[0]["pdp_select"] == "manual")
-            precondition(sent[0]["ppp_passwd"] == "sample-value" && sent[0]["ipv6_ppp_passwd"] == "sample-value6")
-            precondition(sent[0]["ipv6_prefer_dns_manual"] == "2001:db8::1" && sent[0]["ipv6_wan_apn"] == "test-v6")
+            precondition(sent[0]["ppp_passwd"] == "sample-value")
+            precondition(sent[0]["ipv6_pdp_type"] == nil && sent[0]["ipv6_wan_apn"] == nil && sent[0]["ipv6_prefer_dns_manual"] == nil)
         } else if example == "expiredBeforeActivate" {
             precondition(sent.compactMap { $0["apn_action"] } == ["save"])
             precondition(store.advancedResult.contains("ولم يتأكد تفعيله"))
@@ -481,7 +484,7 @@ private actor AdvancedFixture {
         precondition(!store.advancedResult.contains("sample-value"))
         await store.disconnect()
     }
-    print("DNS store: 14 invalid profiles blocked, three expiry boundaries passed, IPv6 and IPv4v6 preserved")
+    print("DNS store: 14 invalid profiles blocked, three expiry boundaries passed, IPv4 preserved and dual-stack rejected")
 }
 
 @MainActor func verifyStaleLTEConfirmation() async throws {
