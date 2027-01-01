@@ -269,7 +269,7 @@ struct ContentView: View {
     }
     private var sessionDuration: String? {
         guard let seconds = store.traffic.sessionSeconds else { return nil }
-        return String(format:"%d:%02d:%02d",seconds/3600,(seconds/60)%60,seconds%60)
+        return String(format:"%llu:%02llu:%02llu",seconds/3600,(seconds/60)%60,seconds%60)
     }
     private func settingStat(_ title:String,_ value:String?) -> some View {
         VStack(alignment:.leading,spacing:3) {

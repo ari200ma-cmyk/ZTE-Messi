@@ -196,7 +196,7 @@ struct DashboardView: View {
 
     private var sessionText: String? {
         guard let seconds = meter.sessionSeconds else { return nil }
-        return String(format:"%d:%02d:%02d",seconds/3600,(seconds/60)%60,seconds%60)
+        return String(format:"%llu:%02llu:%02llu",seconds/3600,(seconds/60)%60,seconds%60)
     }
     private var temperatureText: String? {
         let raw = fields["pm_modem_5g"] ?? fields["pm_sensor_mdm"]
@@ -360,11 +360,11 @@ struct DashboardView: View {
                 Button(choice.automatic ? "تلقائي ✓" : "تلقائي") {
                     setChoice(nr:nr,choice.automatic ? BandChoice() : .auto)
                 }.font(.caption.weight(.semibold)).foregroundStyle(tint).frame(minHeight:44)
-                    .accessibilityIdentifier(nr ? "home-auto-5G" : "home-auto-4G")
+                    .accessibilityIdentifier((nr ? "home-auto-5G" : "home-auto-4G") + (extras ? "-extras" : ""))
                 Button("الكل") {
                     setChoice(nr:nr,BandChoice(values:Set(probe.common + probe.extras)))
                 }.font(.caption.weight(.semibold)).foregroundStyle(tint).frame(minHeight:44)
-                    .accessibilityIdentifier(nr ? "home-all-5G" : "home-select-all")
+                    .accessibilityIdentifier((nr ? "home-all-5G" : "home-select-all") + (extras ? "-extras" : ""))
             }
             LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:8),
                                     count:typeSize.isAccessibilitySize ? 3 : 5),spacing:8) {

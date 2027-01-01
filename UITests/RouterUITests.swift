@@ -349,22 +349,15 @@ final class RouterUITests: XCTestCase {
         XCTAssertTrue(management.waitForExistence(timeout:5))
         show(app,management)
         management.tap()
-        func show(_ button:XCUIElement) {
-            for _ in 0..<14 {
-                if button.isHittable { break }
-                app.swipeUp()
-            }
-            XCTAssertTrue(button.isHittable)
-        }
         let fill = app.buttons["nr-lock-prefill"]
-        show(fill)
+        show(app,fill)
         fill.tap()
         let channel = app.textFields["nr-lock-channel"]
         XCTAssertTrue(app.staticTexts["nr-lock-current"].waitForExistence(timeout:4))
         XCTAssertEqual(channel.value as? String,"640000")
         XCTAssertFalse(channel.isEnabled)
         let change = app.buttons["nr-lock-switch-fixture"]
-        show(change)
+        show(app,change)
         change.tap()
         XCTAssertTrue(app.descendants(matching:.any)["nr-lock-changed"].waitForExistence(timeout:4))
         XCTAssertFalse(app.buttons["nr-lock-apply"].isEnabled)
