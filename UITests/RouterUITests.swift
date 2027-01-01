@@ -20,9 +20,11 @@ final class RouterUITests: XCTestCase {
         _ = XCTWaiter.wait(for:[exp],timeout:seconds)
     }
 
-    private func wait(_ element:XCUIElement,_ predicate:String,timeout:TimeInterval = 5) {
+    private func wait(_ element:XCUIElement,_ predicate:String,timeout:TimeInterval = 5,
+                      file:StaticString = #filePath,line:UInt = #line) {
         let exp = expectation(for:NSPredicate(format:predicate),evaluatedWith:element)
-        XCTAssertEqual(XCTWaiter.wait(for:[exp],timeout:timeout),.completed)
+        XCTAssertEqual(XCTWaiter.wait(for:[exp],timeout:timeout),.completed,
+                       "timed out waiting for \(predicate) on \(element)",file:file,line:line)
     }
 
     private func tapWhenHittable(_ element:XCUIElement,timeout:TimeInterval = 8) {
@@ -133,14 +135,11 @@ final class RouterUITests: XCTestCase {
             tapWhenHittable(home)
             wait(home,"isSelected == true")
         }
-        // The first Wi-Fi path update ends the waiting-for-network
-        // state and inserts a status line, shifting the board.
-        // Scrolling before it lands chases a moving link, so wait
-        // for that state to end first.
-        let status = app.staticTexts["home-status"]
-        if status.waitForExistence(timeout:8) {
-            wait(status,"NOT (label CONTAINS 'بانتظار شبكة')",timeout:15)
-        }
+        // No status gate here: without a usable Wi-Fi path the
+        // waiting-for-network label is terminal in the simulator,
+        // not a transient state, so waiting for it to end times
+        // out. A real path transition shifting the board is
+        // covered by the retry loop and the stable-frame tap.
         var tapped = false
         for _ in 0..<3 {
             if destination.exists { return }
