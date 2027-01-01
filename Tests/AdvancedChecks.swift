@@ -2,10 +2,12 @@ import Foundation
 
 @MainActor func verifyAdvancedModels() throws {
     precondition(technicalNumber(-92) == "−92" && technicalNumber(18.25) == "18.2")
-    let now = Date()
     let fields = ["network_type":"LTE","net_select":"Only_LTE","wan_active_band":"B3",
                   "wan_active_channel":"1300","lte_pci":"1e","lte_rsrp":"-94","lte_snr":"-3"]
     let measured = GameRecord(kind:.icmp,context:GameContext(fields),label:"fixture",samples:[21,nil,22])
+    // `now` must not precede the record: the probe age filter
+    // (0...3600) would reject a record dated after it.
+    let now = Date()
     let read = DashboardEvidence(fields:fields,records:[measured],connected:true,updated:now,now:now)
     precondition(read.fresh && read.primary.first?.band == "B3" && read.probe?.id == measured.id)
     precondition(read.suggestion?.contains("B3") == true)
@@ -75,7 +77,37 @@ import Foundation
     for text in ["/* goformId:'LTE_LOCK_CELL_SET' */","// goformId='LTE_LOCK_CELL_SET'","let note = 'LTE_LOCK_CELL_SET'","LTE_LOCK_CELL_SET"] {
         precondition(!RouterCapabilities.from(service:text,config:"").lteCell)
     }
-    precondition(RouterCapabilities.from(service:"function lock(){return {goformId:'LTE_LOCK_CELL_SET'}}",config:"").lteCell)
+    // A bare goformId never proves the LTE cell lock; only a wrapper
+    // forwarding both lock fields does, as in the reference service.js.
+    precondition(!RouterCapabilities.from(service:"function lock(){return {goformId:'LTE_LOCK_CELL_SET'}}",config:"").lteCell)
+    precondition(RouterCapabilities.from(service:"function lock(e){return {isTest:ci,goformId:'LTE_LOCK_CELL_SET',lte_pci_lock:e.lte_pci_lock,lte_earfcn_lock:e.lte_earfcn_lock}}",config:"").lteCell)
+    // WAN needs both commands proven; the reference builders set
+    // n.isTest=ci,n.notCallback=!0 before n.goformId.
+    let wanConnect = "function c(e,t){var n={};return n.isTest=ci,n.notCallback=!0,n.goformId='CONNECT_NETWORK',n}"
+    let wanDisconnect = "function d(e,t){var n={};return n.isTest=ci,n.notCallback=!0,n.goformId='DISCONNECT_NETWORK',n}"
+    precondition(!RouterCapabilities.from(service:wanConnect,config:"").wan)
+    precondition(!RouterCapabilities.from(service:wanDisconnect,config:"").wan)
+    precondition(RouterCapabilities.from(service:wanConnect + wanDisconnect,config:"").wan)
+    // Literal reference wrappers from the owner's service.js: static
+    // builder, success handler, ppp_status poller, callback capture,
+    // dispatcher. The complex tail must not leave WAN dead.
+    let wanRealConnect = #"function N(){function e(e,t){var n={};return n.isTest=ci,n.notCallback=!0,n.goformId="CONNECT_NETWORK",n}function t(e){"success"==e.result?(_=(new Date).getTime(),U(n)):r({result:!1})}function n(e){"ppp_connecting"==e.ppp_status?pi.connectStatus="ppp_connecting":checkConnectedStatus(e.ppp_status)?(B(n),pi.connectStatus="ppp_connected",r({result:!0,status:pi.connectStatus})):(new Date).getTime()-_<1e4?pi.connectStatus="ppp_connecting":(B(n),r({result:!1}))}var r=arguments[1],_=0;return s(arguments,{},e,t,null,!0)}"#
+    let wanRealDisconnect = #"function D(){function e(e,t){var n={};return n.isTest=ci,n.notCallback=!0,n.goformId="DISCONNECT_NETWORK",n}function t(e){"success"==e.result?(_=(new Date).getTime(),U(n)):r({result:!1})}function n(e){"ppp_disconnecting"==e.ppp_status?pi.connectStatus="ppp_disconnecting":"ppp_disconnected"==e.ppp_status?(B(n),pi.connectStatus="ppp_disconnected",r({result:!0,status:pi.connectStatus})):(new Date).getTime()-_<1e4?pi.connectStatus="ppp_connecting":(B(n),r({result:!1}))}var r=arguments[1],_=0;return s(arguments,{},e,t,null,!0)}"#
+    precondition(RouterCapabilities.from(service:wanRealConnect + wanRealDisconnect,config:"").wan)
+    precondition(!RouterCapabilities.from(service:wanRealConnect,config:"").wan)
+    precondition(!RouterCapabilities.from(service:wanRealDisconnect,config:"").wan)
+    // Swapped poller status, a second goformId in the tail, and a
+    // dispatcher that does not pass the builder prove nothing.
+    let wanSwapped = wanRealConnect.replacingOccurrences(of:"ppp_connected",with:"ppp_disconnected")
+    precondition(!RouterCapabilities.from(service:wanSwapped + wanRealDisconnect,config:"").wan)
+    let wanExtra = wanRealConnect.replacingOccurrences(of:"U(n)",with:"U(n),x.goformId='OTHER'")
+    precondition(!RouterCapabilities.from(service:wanExtra + wanRealDisconnect,config:"").wan)
+    let wanWrongDispatch = wanRealConnect.replacingOccurrences(of:"{},e,t,null",with:"{},n,t,null")
+    precondition(!RouterCapabilities.from(service:wanWrongDispatch + wanRealDisconnect,config:"").wan)
+    precondition(AdvancedCommand.wan(false).readback(["ppp_status":"ppp_disconnected"]).contains("مطابق"))
+    precondition(AdvancedCommand.wan(false).readback(["ppp_status":"ppp_disconnecting"]) == unknown)
+    precondition(!AdvancedCommand.wan(true).warning.contains("توقيع أخرى"))
+    precondition(!AdvancedCommand.mode(.lte).warning.contains("توقيع أخرى"))
     precondition(!RouterCapabilities.from(service:"obj.goformId = 'APN_PROC_EX' /* binding */;",config:"").dns)
     for expression in ["'APN_PROC_EX' + '_V2'","'APN_PROC_EX'.concat('_V2')","'APN_PROC_EX'\n+ '_V2'"] {
         precondition(!RouterCapabilities.from(service:"obj.goformId = " + expression + ";",config:"").dns)
@@ -95,9 +127,9 @@ import Foundation
     precondition(Set(cells.map(\.id)).count == 4)
     precondition(cells[0].metrics[.rssi] == -61 && cells[0].metrics[.sinr] == nil)
     precondition(cells[1].metrics[.rsrq] == -15 && cells[1].bandwidth == nil)
-    // One signal record for two secondaries matches positionally; the
-    // trailing carrier stays blank instead of blanking both.
-    precondition(cells[2].metrics[.rsrp] == -90 && cells[2].metrics[.sinr] == 9)
+    // One signal record for two secondaries cannot be attributed
+    // safely, so both stay blank rather than guessing positionally.
+    precondition(cells[2].metrics[.rsrp] == nil && cells[2].metrics[.sinr] == nil)
     precondition(cells[3].metrics[.rsrp] == nil && cells[3].metrics[.sinr] == nil)
     // Real-firmware shape from the device report: B1 + B3 CA + n77 NSA,
     // while the three configured-mode fields disagree with each other.
@@ -252,31 +284,70 @@ import Foundation
     precondition(NetworkMode.parseModes("AUTO_MODES: []").isEmpty)
     precondition(DNSChoice(primary:"1.1.1.1",secondary:"8.8.8.8",automatic:false) != nil)
     precondition(DNSChoice(primary:"1.1.1.999",secondary:"",automatic:false) == nil)
-    let apn = ["apn_mode":"manual","Current_index":"3","m_profile_name":"Operator","wan_apn":"internet",
-               "pdp_type":"IPv4v6","pdp_type_roaming":"IPv4v6","ppp_auth_mode":"none",
-               "ppp_username":"","ppp_passwd":"","ipv6_wan_apn":"internet","ipv6_pdp_type":"IPv6",
-               "ipv6_ppp_auth_mode":"none","ipv6_ppp_username":"","ipv6_ppp_passwd":"",
-               "ipv6_dns_mode":"auto","ipv6_prefer_dns_manual":"","ipv6_standby_dns_manual":""]
     let dns = DNSChoice(primary:"1.1.1.1",secondary:"",automatic:false)!
-    let change = APNChange(fields:apn,dns:dns)
-    precondition(change?.save["index"] == "3" && change?.save["pdp_type"] == "IPv4v6")
-    precondition(change?.activate["index"] == "3" && change?.save["wan_apn"] == "internet")
-    precondition(change?.save["ipv6_dns_mode"] == "auto")
-    precondition(APNChange(fields:["wan_apn":"x"],dns:dns) == nil)
-    var autoProfile = apn
-    autoProfile["apn_mode"] = "auto"
-    precondition(APNChange(fields:autoProfile,dns:dns) == nil)
-    autoProfile["apn_mode"] = nil
-    precondition(APNChange(fields:autoProfile,dns:dns) == nil)
-    autoProfile = apn
-    autoProfile["ipv6_ppp_auth_mode"] = ""
-    precondition(APNChange(fields:autoProfile,dns:dns) == nil)
-    var masked = apn
-    masked["ppp_passwd"] = "********"
-    precondition(APNChange(fields:masked,dns:dns) == nil)
-    masked = apn; masked["ipv6_ppp_passwd"] = "••••"
-    precondition(APNChange(fields:masked,dns:dns) == nil)
-    precondition(RouterCapabilities.from(service:"function build0(){return {goformId:'LTE_LOCK_CELL_SET'}}function build1(){return {goformId:'NR5G_LOCK_CELL_SET'}}function build2(){return {goformId:'OPERATION_MODE'}}",config:"AUTO_MODES: [{value:'Only_LTE'}]").nrCell)
+    let dnsFields = ["dns_mode":"auto","prefer_dns_manual":"","standby_dns_manual":"",
+                     "ipv6_dns_mode":"manual","ipv6_prefer_dns_manual":"2001:db8::1","ipv6_standby_dns_manual":""]
+    let change = DNSSetting(fields:dnsFields,dns:dns)
+    precondition(change?.body["goformId"] == "ROUTER_DNS_SETTING" && change?.body["dns_mode"] == "manual")
+    precondition(change?.body["ipv6_dns_mode"] == "manual" && change?.body["ipv6_prefer_dns_manual"] == "2001:db8::1")
+    precondition(change?.body["prefer_dns_manual"] == "1.1.1.1" && change?.body["apn_action"] == nil)
+    var bad6 = dnsFields; bad6["ipv6_prefer_dns_manual"] = ":"
+    precondition(DNSSetting(fields:bad6,dns:dns) == nil)
+    bad6 = dnsFields; bad6["ipv6_standby_dns_manual"] = "not-an-ip"
+    precondition(DNSSetting(fields:bad6,dns:dns) == nil)
+    precondition(DNSSetting(fields:["wan_apn":"x"],dns:dns) == nil)
+    let auto = DNSSetting(fields:dnsFields,dns:DNSChoice(primary:"",secondary:"",automatic:true)!)
+    precondition(auto?.body["dns_mode"] == "auto" && auto?.body["prefer_dns_manual"] == nil)
+    // Literal reference form: automatic mirrors into IPv6 and
+    // carries no addresses at all.
+    precondition(auto?.body["ipv6_dns_mode"] == "auto" && auto?.body["ipv6_prefer_dns_manual"] == nil)
+    // Manual IPv4 with IPv6 auto: the IPv4 pair must be sent, the
+    // reported IPv6 mode and pair preserved unchanged.
+    var auto6 = dnsFields
+    auto6["ipv6_dns_mode"] = "auto"; auto6["ipv6_prefer_dns_manual"] = ""; auto6["ipv6_standby_dns_manual"] = ""
+    // Manual mirrors into IPv6 too, so an empty reported IPv6 pair
+    // refuses the write instead of blanking IPv6 DNS.
+    precondition(DNSSetting(fields:auto6,dns:dns) == nil)
+    var stale6 = auto6; stale6["ipv6_prefer_dns_manual"] = "2001:db8::2"
+    precondition(DNSSetting(fields:stale6,dns:dns)?.body["ipv6_prefer_dns_manual"] == "2001:db8::2")
+    var badAuto6 = auto6; badAuto6["ipv6_standby_dns_manual"] = "not-an-ip"
+    precondition(DNSSetting(fields:badAuto6,dns:dns) == nil)
+    precondition(RouterFieldText.dnsBadge(["dns_mode":"auto","prefer_dns_manual":"1.1.1.1"]) == "DNS تلقائي")
+    precondition(RouterFieldText.dnsBadge(["dns_mode":"manual","prefer_dns_manual":""])?.contains("غير مبلّغ") == true)
+    precondition(RouterFieldText.dnsBadge(["dns_mode":"manual","prefer_dns_manual":"1.1.1.1"]) == "الحالي: 1.1.1.1")
+    precondition(RouterFieldText.dnsBadge([:]) == nil)
+    precondition(RouterFieldText.provider(["network_provider_fullname":"  ","network_provider":"STC"]) == "STC")
+    precondition(RouterFieldText.provider(["network_provider_fullname":"","network_provider":" "]) == nil)
+    precondition(RouterFieldText.temperature("45") == "45 °C")
+    precondition(RouterFieldText.temperature("hot") == nil && RouterFieldText.temperature("999") == nil)
+    precondition(RouterFieldText.temperature("") == nil && RouterFieldText.temperature(nil) == nil)
+    // The real reference wrapper proves DNS; invented shapes do not.
+    let oi = "function oi(){function e(e,t){var n={isTest:ci,goformId:'ROUTER_DNS_SETTING',dns_mode:e.dns_mode,ipv6_dns_mode:e.dns_mode};return 'manual'==e.dns_mode&&(n.prefer_dns_manual=e.prefer_dns_manual,n.standby_dns_manual=e.standby_dns_manual,n.ipv6_prefer_dns_manual=e.ipv6_prefer_dns_manual,n.ipv6_standby_dns_manual=e.ipv6_standby_dns_manual),n}function t(e){return e&&'success'==e.result?e:ui}return s(arguments,{},e,t,null,!0)}"
+    precondition(RouterCapabilities.from(service:oi,config:"").dns)
+    precondition(!RouterCapabilities.from(service:"function f(){return {goformId:'ROUTER_DNS_SETTING'}}",config:"").dns)
+    precondition(!RouterCapabilities.from(service:oi.replacingOccurrences(of:"e.standby_dns_manual",with:"e.prefer_dns_manual"),config:"").dns)
+    precondition(!RouterCapabilities.from(service:oi.replacingOccurrences(of:"'manual'",with:"'auto'"),config:"").dns)
+    // Bridge pass-through proves nothing; NR cell lock stays absent.
+    let rn = "function rn(e,n){function r(e){return t.extend({isTest:ci,goformId:'OPERATION_MODE'},e)}function _(e){return e&&'success'==e.result?e:ui}return s(arguments,{},r,_,null,!0)}"
+    precondition(!RouterCapabilities.from(service:rn,config:"var cfg={bridge:'LTE_BRIDGE'};").bridge)
+    precondition(!RouterCapabilities.from(service:rn,config:"").nrCell)
+    // Unchanged generations are never resent; unknown masks are.
+    let configured = ["lte_band_lock":"0x5","nr5g_nsa_band_lock":"77,78","net_select":"LTE_AND_5G"]
+    precondition(BandChoice(values:[1,3]).matchesConfigured(nr:false,fields:configured))
+    precondition(!BandChoice(values:[1]).matchesConfigured(nr:false,fields:configured))
+    precondition(BandChoice(values:[77,78]).matchesConfigured(nr:true,fields:configured))
+    precondition(!BandChoice(values:[77,78]).matchesConfigured(nr:true,fields:[:]))
+    precondition(!BandChoice.auto.matchesConfigured(nr:true,fields:configured))
+    precondition(RouterProtocol.unverifiedNRBands == [40])
+    precondition(!RouterCapabilities.from(service:"function build0(){return {goformId:'LTE_LOCK_CELL_SET'}}function build1(){return {goformId:'NR5G_LOCK_CELL_SET'}}function build2(){return {goformId:'OPERATION_MODE'}}",config:"AUTO_MODES: [{value:'Only_LTE'}]").nrCell)
+    precondition(RouterCapabilities.from(service:"function build1(e){return {isTest:ci,goformId:'NR5G_LOCK_CELL_SET',nr5g_cell_lock:e.nr5g_cell_lock}}",config:"").nrCell)
+    // The documented modes are earned only by the forwarding wrapper,
+    // never by the word strBearerPreference appearing elsewhere, and a
+    // bare WAN goformId without its static fields proves nothing.
+    precondition(RouterCapabilities.from(service:"var strBearerPreference=1;function a(){return {goformId:'SET_BEARER_PREFERENCE'}}",config:"").modes.isEmpty)
+    precondition(!RouterCapabilities.from(service:"function a(){return {goformId:'CONNECT_NETWORK',extra:1}}function b(){return {goformId:'DISCONNECT_NETWORK',extra:1}}",config:"").wan)
+    precondition(RouterCapabilities.from(service:"function a(){return {goformId:'CONNECT_NETWORK',isTest:ci,notCallback:true}}function b(){return {goformId:'DISCONNECT_NETWORK',isTest:ci,notCallback:true}}",config:"").wan)
+    precondition(!RouterCapabilities.from(service:"<!-- function(){function a(){return {goformId:'REBOOT_DEVICE'}}return a}",config:"").reboot)
     let request = ICMPEchoPacket.request(sequence:7,nonce:0x123456789abcdef0)
     precondition(request.count == 16 && ICMPEchoPacket.checksum(request) == 0)
     var reply = request
@@ -308,10 +379,10 @@ private actor AdvancedFixture {
         var headers = [String:String]()
         var result:[String:String] = [:]
         if url.path.hasSuffix("/js/service.js") {
-            return (Data("function build0(){return {goformId:'SET_BEARER_PREFERENCE'}}function build1(){return {goformId:'LTE_LOCK_CELL_SET'}}function build2(){return {goformId:'NR5G_LOCK_CELL_SET'}}function build3(){return {goformId:'APN_PROC_EX'}}function build4(){return {goformId:'CONNECT_NETWORK'}}function build5(){return {goformId:'OPERATION_MODE'}}function build6(){return {goformId:'REBOOT_DEVICE'}}".utf8),HTTPURLResponse(url:url,statusCode:200,httpVersion:nil,headerFields:nil)!)
+            return (Data("function build0(){return {goformId:'SET_BEARER_PREFERENCE'}}function build1(e){return {isTest:ci,goformId:'LTE_LOCK_CELL_SET',lte_pci_lock:e.lte_pci_lock,lte_earfcn_lock:e.lte_earfcn_lock}}function build2(e){return {isTest:ci,goformId:'NR5G_LOCK_CELL_SET',nr5g_cell_lock:e.nr5g_cell_lock}}function build3(e){var n={isTest:ci,goformId:'ROUTER_DNS_SETTING',dns_mode:e.dns_mode,ipv6_dns_mode:e.dns_mode};return 'manual'==e.dns_mode&&(n.prefer_dns_manual=e.prefer_dns_manual,n.standby_dns_manual=e.standby_dns_manual,n.ipv6_prefer_dns_manual=e.ipv6_prefer_dns_manual,n.ipv6_standby_dns_manual=e.ipv6_standby_dns_manual),n}function build4(e,t){var n={};return n.isTest=ci,n.notCallback=!0,n.goformId='CONNECT_NETWORK',n}function build5(e){var n={};return n.isTest=ci,n.goformId='OPERATION_MODE',n}function build6(){return {goformId:'REBOOT_DEVICE'}}function build7(e,t){var n={};return n.isTest=ci,n.notCallback=!0,n.goformId='DISCONNECT_NETWORK',n}".utf8),HTTPURLResponse(url:url,statusCode:200,httpVersion:nil,headerFields:nil)!)
         }
         if url.path.hasSuffix("/js/config/config.js") {
-            return (Data("AUTO_MODES: [{value:'Only_LTE'},{value:'WL_AND_5G'}], bridge:'LTE_BRIDGE'".utf8),HTTPURLResponse(url:url,statusCode:200,httpVersion:nil,headerFields:nil)!)
+            return (Data("AUTO_MODES: [{value:'Only_LTE'},{value:'WL_AND_5G'}]".utf8),HTTPURLResponse(url:url,statusCode:200,httpVersion:nil,headerFields:nil)!)
         }
         if cmd == "LD" { result = ["LD":"TEST-CHALLENGE"] }
         else if req.httpMethod == "POST" && String(decoding:req.httpBody ?? Data(),as:UTF8.self).contains("goformId=LOGIN") {
@@ -321,17 +392,27 @@ private actor AdvancedFixture {
             result = ["RD":"C"]
         } else if cmd.hasPrefix("hardware_version,") { result = B11.info }
         else if cmd.hasPrefix("wa_inner_version,") { tokens += 1; result = ["wa_inner_version":B11.info["wa_inner_version"]!,"cr_version":"B"] }
-        else if cmd.hasPrefix("Current_index,") {
-            result = incompleteAPN ? ["wan_apn":"internet"] : ["apn_mode":"manual","Current_index":"3","m_profile_name":"Operator","wan_apn":"internet","pdp_type":"IP","pdp_type_roaming":"IP","ppp_auth_mode":"none","ppp_username":"","ppp_passwd":""]
+        else if cmd.hasPrefix("dns_mode,") {
+            result = incompleteAPN ? ["dns_mode":"auto"] : ["dns_mode":"auto","prefer_dns_manual":"","standby_dns_manual":"","ipv6_dns_mode":"manual","ipv6_prefer_dns_manual":"2001:db8::1","ipv6_standby_dns_manual":""]
         } else if req.httpMethod == "POST" {
-            precondition(tokens == posts.count + 1)
             var c = URLComponents()
             c.percentEncodedQuery = String(decoding:req.httpBody ?? Data(),as:UTF8.self)
             let body = Dictionary(uniqueKeysWithValues:(c.queryItems ?? []).map{($0.name,$0.value ?? "")})
             precondition(body["AD"] == RouterProtocol.actionToken(inner:B11.info["wa_inner_version"]!,firmware:"B",rd:"C"))
+            // LOGOUT is session teardown sent by store.disconnect(),
+            // not a settings command: a blocked command may already
+            // have consumed a token read without posting, so the
+            // token/post pairing below does not hold for it, and it
+            // must not pollute the command post counts asserted by
+            // the scenarios. Its AD is still verified above.
+            if body["goformId"] == "LOGOUT" {
+                result = ["result":"success"]
+                return (try JSONSerialization.data(withJSONObject:result), HTTPURLResponse(url:url,statusCode:200,httpVersion:nil,headerFields:headers)!)
+            }
+            precondition(tokens == posts.count + 1)
             posts.append(body)
-            if failActivate && body["apn_action"] == "set_default" { throw URLError(.timedOut) }
-            result = ["result":failSave && body["apn_action"] == "save" ? "failure" : "success"]
+            if failActivate && body["goformId"] == "ROUTER_DNS_SETTING" { throw URLError(.timedOut) }
+            result = ["result":failSave && body["goformId"] == "ROUTER_DNS_SETTING" ? "failure" : "success"]
         } else if cmd.hasPrefix("lte_pci,") {
             result = ["network_type":"LTE","wan_active_band":"B3","loginfo":"ok","lte_rsrp":"-91"]
         }
@@ -347,7 +428,7 @@ private actor AdvancedFixture {
     _ = try await api.info()
     do { try await api.setNetworkMode(.lte); preconditionFailure("unverified command sent") } catch RouterError.unsupported {}
     let caps = try await api.discoverCapabilities()
-    precondition(caps.modes.contains(.lte) && !caps.modes.contains(.sa) && caps.lteCell && caps.nrCell && caps.dns && caps.bridge && caps.reboot)
+    precondition(caps.modes.contains(.lte) && !caps.modes.contains(.sa) && caps.lteCell && caps.nrCell && caps.wan && caps.dns && !caps.bridge && caps.reboot)
     do { try await api.setLTE([3],auto:false); preconditionFailure("unadvertised band command") } catch RouterError.unsupported {}
     do { try await api.setNetworkMode(.lte); preconditionFailure("no write authorization") } catch RouterError.staleReading {}
     let confirmed = try await api.status()
@@ -365,20 +446,17 @@ private actor AdvancedFixture {
     try await api.setDNS(dns) { true }
     try await api.connectWAN(false)
     try await api.connectWAN(true)
-    try await api.setBridge(true)
-    try await api.setBridge(false)
+    do { try await api.setBridge(true); preconditionFailure("unproven bridge sent") } catch RouterError.unsupported {}
     try await api.reboot()
     let posts = await fixture.posts
-    precondition(posts.count == 12)
+    precondition(posts.count == 9)
     precondition(posts[0]["BearerPreference"] == "Only_LTE")
     precondition(posts[1]["lte_pci_lock"] == "30" && posts[2]["lte_pci_lock"] == "0")
     precondition(posts[3]["nr5g_cell_lock"] == "31,640000,78,30")
     precondition(posts[4]["nr5g_cell_lock"] == "0,0,0,0")
-    precondition(posts[5]["apn_action"] == "save" && posts[5]["index"] == "3")
-    precondition(posts[6]["apn_action"] == "set_default" && posts[6]["index"] == "3")
-    precondition(posts[7]["wan_call_action"] == "disconnect" && posts[8]["wan_call_action"] == "connect")
-    precondition(posts[9]["opMode"] == "LTE_BRIDGE" && posts[10]["opMode"] == "PPP")
-    precondition(posts[11]["goformId"] == "REBOOT_DEVICE")
+    precondition(posts[5]["goformId"] == "ROUTER_DNS_SETTING" && posts[5]["prefer_dns_manual"] == "1.1.1.1" && posts[5]["ipv6_prefer_dns_manual"] == "2001:db8::1" && posts[5]["apn_action"] == nil)
+    precondition(posts[6]["goformId"] == "DISCONNECT_NETWORK" && posts[7]["goformId"] == "CONNECT_NETWORK" && posts[6]["wan_call_action"] == nil && posts[7]["wan_call_action"] == nil && posts[6]["notCallback"] == "true" && posts[7]["notCallback"] == "true")
+    precondition(posts[8]["goformId"] == "REBOOT_DEVICE")
     await api.disconnect()
     for i in 0...3 {
         let f = AdvancedFixture(failSave:i == 0,incompleteAPN:i == 1,failActivate:i == 3)
@@ -391,57 +469,34 @@ private actor AdvancedFixture {
         await a.authorize(reading:Date(),context:confirmed) { true }
         do { try await a.setDNS(dns) { i != 2 }; preconditionFailure("unexpected DNS success") } catch {}
         let count = await f.posts.count
-        precondition(count == (i == 0 ? 1 : i == 3 ? 2 : 0))
+        precondition(count == (i == 0 || i == 3 ? 1 : 0))
         await a.disconnect()
     }
-    print("Advanced transport checks passed (12 accepted command fixtures and 4 blocked or partial DNS flows)")
+    print("Advanced transport checks passed (9 accepted command fixtures, bridge blocked, 4 blocked or failed DNS flows)")
 }
 
 @MainActor func verifyProfileSafety() async throws {
-    let malformed = ["missing","invalid","noUser","noPassword","masked6","primary6","backup6","blankAPN","blankName","badAPN","blankAPN6","pdpUnknown","pdpNotApplicable","pdpEmpty"]
-    for example in malformed + ["complete","completeDual","expiredProfile","expiredBeforeSave","expiredBeforeActivate","composite"] {
+    // DNS is one ROUTER_DNS_SETTING post preserving the reported IPv6
+    // pair; malformed IPv6 values and session expiry block it entirely.
+    for example in ["complete","primary6","backup6","expiredProfile","expiredBeforePost","composite"] {
         let fixture = AdvancedFixture()
         let api = try RouterAPI(address:"192.168.0.1")
         await api.simulate { req in
             let reply = try await fixture.respond(req)
             if example == "composite", req.url?.path.hasSuffix("/js/service.js") == true {
-                return (Data("obj.goformId = 'APN_PROC_EX' /* joined */ + '_V2'; obj.goformId = 'LTE_LOCK_CELL_SET' + '_EX';".utf8),reply.1)
+                return (Data("obj.goformId = 'ROUTER_DNS_SETTING' /* joined */ + '_V2'; obj.goformId = 'LTE_LOCK_CELL_SET' + '_EX';".utf8),reply.1)
             }
             let cmd = URLComponents(url:req.url!,resolvingAgainstBaseURL:false)?.queryItems?.first(where:{ $0.name == "cmd" })?.value ?? ""
-            if cmd.hasPrefix("wa_inner_version,") {
-                let posts = await fixture.posts.count
-                if example == "expiredBeforeSave" || (example == "expiredBeforeActivate" && posts == 1) {
-                    var message = try JSONDecoder().decode([String:String].self,from:reply.0)
-                    message["loginfo"] = " NO "
-                    return (try JSONEncoder().encode(message),reply.1)
-                }
+            if cmd.hasPrefix("wa_inner_version,"), example == "expiredBeforePost" {
+                var message = try JSONDecoder().decode([String:String].self,from:reply.0)
+                message["loginfo"] = " NO "
+                return (try JSONEncoder().encode(message),reply.1)
             }
-            guard cmd.hasPrefix("Current_index,") else { return reply }
+            guard cmd.hasPrefix("dns_mode,") else { return reply }
             var f = try JSONDecoder().decode([String:String].self,from:reply.0)
-            f["pdp_select"] = "manual"
-            if example != "missing" { f["pdp_addr"] = example == "invalid" ? "1.1.1.300" : "10.0.0.23" }
-            f["ppp_auth_mode"] = "PAP"
-            f["ppp_username"] = example == "noUser" ? " " : "sample"
-            f["ppp_passwd"] = example == "noPassword" ? "" : "sample-value"
-            f["pdp_type"] = "IPv4v6"
-            f["ipv6_wan_apn"] = "test-v6"
-            f["ipv6_pdp_type"] = example == "completeDual" ? "IPv4v6" : "IPv6"
-            f["ipv6_ppp_auth_mode"] = "CHAP"
-            f["ipv6_ppp_username"] = "sample6"
-            f["ipv6_ppp_passwd"] = example == "masked6" ? "****" : "sample-value6"
-            f["ipv6_dns_mode"] = "manual"
-            f["ipv6_prefer_dns_manual"] = "2001:db8::1"
-            f["ipv6_standby_dns_manual"] = ""
             switch example {
             case "primary6": f["ipv6_prefer_dns_manual"] = ":"
             case "backup6": f["ipv6_standby_dns_manual"] = "not-an-ip"
-            case "blankAPN": f["wan_apn"] = "  "
-            case "blankName": f["m_profile_name"] = "  "
-            case "badAPN": f["wan_apn"] = "bad/name"
-            case "blankAPN6": f["ipv6_wan_apn"] = "  "
-            case "pdpUnknown": f["ipv6_pdp_type"] = "unknown"
-            case "pdpNotApplicable": f["ipv6_pdp_type"] = "N/A"
-            case "pdpEmpty": f["ipv6_pdp_type"] = ""
             case "expiredProfile": f["loginfo"] = " NO "
             default: break
             }
@@ -456,28 +511,19 @@ private actor AdvancedFixture {
         await store.applyAdvanced(.dns(dns),router:store.connected!.id,confirmedEpoch:store.epoch)
         let sent = await fixture.posts
         if example == "composite" { precondition(!store.capabilities.dns && !store.capabilities.lteCell) }
-        if example == "complete" || example == "completeDual" {
-            precondition(sent.compactMap{$0["apn_action"]} == ["save","set_default"])
-            precondition(sent[0]["ipv6_pdp_type"] == (example == "completeDual" ? "IPv4v6" : "IPv6"))
-            precondition(sent[0]["pdp_addr"] == "10.0.0.23" && sent[0]["pdp_select"] == "manual")
-            precondition(sent[0]["ppp_passwd"] == "sample-value" && sent[0]["ipv6_ppp_passwd"] == "sample-value6")
-            precondition(sent[0]["ipv6_prefer_dns_manual"] == "2001:db8::1" && sent[0]["ipv6_wan_apn"] == "test-v6")
-        } else if example == "expiredBeforeActivate" {
-            precondition(sent.compactMap { $0["apn_action"] } == ["save"])
-            precondition(store.advancedResult.contains("ولم يتأكد تفعيله"))
-        } else { precondition(sent.isEmpty,"unsafe profile: \(example)") }
+        if example == "complete" {
+            precondition(sent.count == 1 && sent[0]["goformId"] == "ROUTER_DNS_SETTING")
+            precondition(sent[0]["prefer_dns_manual"] == "1.1.1.1" && sent[0]["ipv6_prefer_dns_manual"] == "2001:db8::1")
+            precondition(sent[0]["apn_action"] == nil && sent[0]["ppp_passwd"] == nil)
+        } else { precondition(sent.isEmpty,"unsafe DNS flow: \(example)") }
         if example.hasPrefix("expired") {
-            // The denial ended that session; recovery re-logged in and
-            // re-proved identity, so a fresh status read works and no
-            // staged command was replayed (posts checked above).
             _ = try await api.status()
             let recoveredSession = await api.hasSession()
             precondition(recoveredSession)
         }
-        precondition(!store.advancedResult.contains("sample-value"))
         await store.disconnect()
     }
-    print("DNS store: 14 invalid profiles blocked, three expiry boundaries passed, IPv6 and IPv4v6 preserved")
+    print("DNS store: single direct post, IPv6 preserved, malformed IPv6 and expiry blocked")
 }
 
 @MainActor func verifyStaleLTEConfirmation() async throws {
@@ -519,6 +565,30 @@ private func verifyNeighborReadings() {
     precondition(NeighborCell(pci:0,channel:5009,rsrp:nil,rsrq:nil)?.band == nil)
     precondition(NeighborCell(pci:0,channel:262143,rsrp:nil,rsrq:nil)?.band == nil)
     precondition(!RadioNumber.ltePCIIsUnambiguous("30") && RadioNumber.ltePCIIsUnambiguous("0x30"))
+    // PCI radix ambiguity blocks locking only: measurements stay visible.
+    let ambiguous = NeighborCell.parse("500,160,-12,-94")
+    precondition(ambiguous.count == 1 && ambiguous[0].pciRadixAmbiguous && !ambiguous[0].hasUnverifiedFormat)
+    precondition(!ambiguous[0].isLockable)
+    precondition(CellRow.nearby(ambiguous)[0].metrics[.rsrp] == -94
+                 && CellRow.nearby(ambiguous)[0].metrics[.rsrq] == -12)
+    let unambiguous = NeighborCell.parse("500,a0,-12,-94")
+    precondition(unambiguous.count == 1 && !unambiguous[0].pciRadixAmbiguous
+                 && !unambiguous[0].hasUnverifiedFormat && unambiguous[0].isLockable)
+    // Ambiguity plus a broken wire format keeps both flags and suppresses metrics.
+    let bothFlags = NeighborCell.parse("500,160,-12,-94,NR")
+    precondition(bothFlags.count == 1 && bothFlags[0].pciRadixAmbiguous && bothFlags[0].hasUnverifiedFormat)
+    precondition(!bothFlags[0].isLockable && CellRow.nearby(bothFlags)[0].metrics.isEmpty)
+    // Duplicate rows for one identity merge each flag with OR, in either order.
+    for raw in ["500,a0,-10,-90;500,160,-11,-91", "500,160,-10,-90;500,a0,-11,-91"] {
+        let merged = NeighborCell.parse(raw)
+        precondition(merged.count == 1 && merged[0].pciRadixAmbiguous && !merged[0].hasUnverifiedFormat)
+        precondition(!merged[0].isLockable && CellRow.nearby(merged)[0].metrics[.rsrp] == -91)
+    }
+    for raw in ["500,a0,-10,-90;500,a0,-11,-91,NR", "500,a0,-10,-90,NR;500,a0,-11,-91"] {
+        let merged = NeighborCell.parse(raw)
+        precondition(merged.count == 1 && !merged[0].pciRadixAmbiguous && merged[0].hasUnverifiedFormat)
+        precondition(!merged[0].isLockable && CellRow.nearby(merged)[0].metrics.isEmpty)
+    }
     precondition(NeighborCell.parse("1300,504,-10,-85;1300,+12,-9,-86").isEmpty)
     let now = Date(timeIntervalSince1970:1_700_000_000)
     let serving = ["network_type":"LTE","lte_pci":"1e","wan_active_channel":"1300"]
@@ -599,7 +669,7 @@ private actor ReviewWire {
     let mode = "var mode={goformId:'SET_BEARER_PREFERENCE'};"
     let list = "var c={AUTO_MODES:[{value:'Only_LTE'}]};"
     let dns = AdvancedCommand.dns(DNSChoice(primary:"1.1.1.1",secondary:"",automatic:false)!)
-    let bridge = "var a={goformId:'OPERATION_MODE'};"
+    let bridge = "function f(e){return {isTest:ci,goformId:'OPERATION_MODE',opMode:e.opMode,ethernet_port_specified:e.ethernet_port_specified}}"
     let native = B11.prefix + B11.service
     let epochs = ["auto403","autoJSON","logoutService","logoutConfig","keys403","keysNo"]
     var cases:[(String,String,String,AdvancedCommand?,Int)] = [
@@ -628,10 +698,11 @@ private actor ReviewWire {
         ("dns-id","var $goformId='APN_PROC_EX';","",dns,0),
         ("dns-local","function display(){var goformId='APN_PROC_EX';return 0}","",dns,0),
         ("dns-overwrite","function f(){var x={};x.goformId='APN_PROC_EX';x.goformId='OTHER';return x}","",dns,0),
-        ("dns-real","var apn={goformId:'APN_PROC_EX'};","",dns,2),
+        ("dns-real","function oi(){function e(e,t){var n={isTest:ci,goformId:'ROUTER_DNS_SETTING',dns_mode:e.dns_mode,ipv6_dns_mode:e.dns_mode};return 'manual'==e.dns_mode&&(n.prefer_dns_manual=e.prefer_dns_manual,n.standby_dns_manual=e.standby_dns_manual,n.ipv6_prefer_dns_manual=e.ipv6_prefer_dns_manual,n.ipv6_standby_dns_manual=e.ipv6_standby_dns_manual),n}function t(e){return e&&'success'==e.result?e:ui}return s(arguments,{},e,t,null,!0)}","",dns,1),
+        ("dns-invented","function f(e){return {isTest:ci,goformId:'APN_PROC_EX',apn_action:e.apn_action,apn_mode:e.apn_mode,pdp_type:e.pdp_type,index:e.index}}","",dns,0),
         ("bridge-off",bridge,"var cfg={LTE_BRIDGE:false};",.bridge(true),0),
         ("bridge-name",bridge,"var cfg={mode:'NO_LTE_BRIDGE'};",.bridge(true),0),
-        ("bridge-on",bridge,"var cfg={bridge:'LTE_BRIDGE'};",.bridge(true),1)
+        ("bridge-on",bridge,"var cfg={bridge:'LTE_BRIDGE'};",.bridge(true),0)
     ]
     for name in epochs { cases.append((name,native,"",name.hasPrefix("auto") ? nil : .reboot,0)) }
     for (index,gap) in [" \n"," /*\nbreak*/ "," \r"," \u{2028}"," /*\u{2029}*/ "].enumerated() {
@@ -652,6 +723,7 @@ private actor ReviewWire {
         // itself, so no reboot capability was ever proven there; only a
         // capability discovery completed (keys*) must survive recovery.
         let rebootKnown = store.capabilities.reboot
+        let pathsBeforeConfirm = await wire.paths.count
         func confirm() async {
             if let command { await store.applyAdvanced(command,router:id,confirmedEpoch:epoch) }
             else {
@@ -681,7 +753,17 @@ private actor ReviewWire {
         let posts = await wire.backend.posts, paths = await wire.paths
         if paths.contains("/js/config/old/config.js") ||
             (name.hasPrefix("device-") && !paths.contains("/js/config/new/config.js")) { failures.append(name+"-path") }
-        if epochs.contains(name) && paths.contains("/js/main.js") { failures.append(name+"-continued") }
+        // No epoch case may continue to entry bundles after the
+        // session loss. keys* lose it at the command token read,
+        // after a legitimate discovery scan of the incomplete
+        // native fixture already read main.js, so only paths read
+        // after discovery count here; auto*/logout* lose it during
+        // discovery and must never reach main.js at all.
+        if epochs.contains(name) &&
+            (paths.dropFirst(pathsBeforeConfirm).contains("/js/main.js") ||
+             (name != "keys403" && name != "keysNo" && paths.contains("/js/main.js"))) {
+            failures.append(name+"-continued")
+        }
         if posts.count != expected { failures.append(name+"=\(posts.count)") }
         if name == "keysNo" {
             let replacement = try RouterAPI(address:"192.168.0.1")
@@ -697,7 +779,7 @@ private actor ReviewWire {
             let count = await fresh.backend.posts.count
             precondition(count == 0)
         }
-        if name == "dns-real" { precondition(posts.compactMap { $0["apn_action"] } == ["save","set_default"]) }
+        if name == "dns-real" { precondition(posts.compactMap { $0["goformId"] } == ["ROUTER_DNS_SETTING"]) }
         await store.disconnect()
     }
     let transitions = ["dual","reversed","cross","hidden","stable","wrong-mode","reverse-cross","unknown-source"]
@@ -775,8 +857,8 @@ private actor ReviewWire {
     let dns = AdvancedCommand.dns(DNSChoice(primary:"1.1.1.1",secondary:"",automatic:false)!)
     let native = B11.prefix + B11.service
     let mode = "var mode={goformId:'SET_BEARER_PREFERENCE'};"
-    let bridge = "var a={goformId:'OPERATION_MODE'};"
-    let apn = "var apn={goformId:'APN_PROC_EX'};"
+    let bridge = "function f(e){return {isTest:ci,goformId:'OPERATION_MODE',opMode:e.opMode,ethernet_port_specified:e.ethernet_port_specified}}"
+    let apn = "function oi(){function e(e,t){var n={isTest:ci,goformId:'ROUTER_DNS_SETTING',dns_mode:e.dns_mode,ipv6_dns_mode:e.dns_mode};return 'manual'==e.dns_mode&&(n.prefer_dns_manual=e.prefer_dns_manual,n.standby_dns_manual=e.standby_dns_manual,n.ipv6_prefer_dns_manual=e.ipv6_prefer_dns_manual,n.ipv6_standby_dns_manual=e.ipv6_standby_dns_manual),n}function t(e){return e&&'success'==e.result?e:ui}return s(arguments,{},e,t,null,!0)}"
     // Simulate the store re-reading identity after transient telemetry failures
     // cleared details, while the transport still holds its first verified pin.
     let rebound = try RouterAPI(address:"192.168.0.1"), store = RouterStore(), wire = AdvancedFixture()
@@ -818,9 +900,9 @@ private actor ReviewWire {
         ("bridge",bridge,"var cfg={bridge:'LTE_BRIDGE'};cfg.bridge=false;",.bridge(true),0),
         ("shadow",bridge,"var bridge=false;var cfg={bridge:'LTE_BRIDGE',bridge};",.bridge(true),0),
         ("restartModel",native,"",.reboot,0),("restartVersion",native,"",.reboot,0),
-        ("first",apn,"",dns,0),("second",apn,"",dns,1),("stableDNS",apn,"",dns,2),
+        ("first",apn,"",dns,0),("second",apn,"",dns,1),("stableDNS",apn,"",dns,1),
         ("NRlate",native,"",nil,1),("NRstale",native,"",nil,0),
-        ("NRmask",native,"",nil,0),("LTEmask",native,"",nil,0),("secondLateWithinWindow",apn,"",dns,2),
+        ("NRmask",native,"",nil,0),("LTEmask",native,"",nil,0),("secondLateWithinWindow",apn,"",dns,1),
         ("expired",native,"",nil,0),("denied",native,"",nil,0)
     ]
     for (name,service,config,command,expected) in cases {
@@ -871,16 +953,16 @@ private actor ReviewWire {
                 await store.apply(BandRequest(router:id,draft:draft,both:false,epoch:epoch))
             }
             if name == "NRlate" { precondition(store.bandResult.contains("قبل الراوتر الطلب")) }
-            if ["first","second","restartModel","restartVersion"].contains(name) {
+            if ["first","restartModel","restartVersion"].contains(name) {
                 precondition(store.connected == nil && store.epoch != epoch,name)
             }
         }
         let posts = await wire.backend.posts, paths = await wire.paths
         precondition(!paths.contains("/js/config/old/config.js") && posts.count == expected,name)
-        if name == "second" { precondition(posts.first?["apn_action"] == "save") }
+        if name == "second" { precondition(posts.first?["goformId"] == "ROUTER_DNS_SETTING") }
         // The 1.6s token delay after an 8s-old reading stays inside
-        // the 30s authorization window, so save and activate both post.
-        if name == "secondLateWithinWindow" { precondition(posts.compactMap { $0["apn_action"] } == ["save","set_default"]) }
+        // the 30s authorization window, so the single DNS post lands.
+        if name == "secondLateWithinWindow" { precondition(posts.compactMap { $0["goformId"] } == ["ROUTER_DNS_SETTING"]) }
         await store.disconnect()
     }
 }
@@ -907,14 +989,14 @@ private actor NRReviewReads {
             guard cmd.hasPrefix("lte_pci,") else { return reply }
             let number = await reads.next()
             var fields = ["network_type":"ENDC","net_select":"LTE_AND_5G","nr5g_action_band":"n78",
-                          "nr5g_pci":"26","nr5g_action_channel":"640000","Z5g_rsrp":"-98","nr5g_cell_id":"1af"]
+                          "nr5g_pci":"0x26","nr5g_action_channel":"640000","Z5g_rsrp":"-98","nr5g_cell_id":"1af"]
             if number > 1 {
                 switch test {
                 case "manual","changed","refreshing":
                     if test == "refreshing" { try await Task.sleep(for:.milliseconds(100)) }
-                    fields["nr5g_pci"] = "28"; fields["nr5g_action_channel"] = "642000"
+                    fields["nr5g_pci"] = "0x28"; fields["nr5g_action_channel"] = "642000"
                 case "absent": fields["network_type"] = "LTE"
-                case "pci": fields["nr5g_pci"] = "28"
+                case "pci": fields["nr5g_pci"] = "0x28"
                 case "channel": fields["nr5g_action_channel"] = "642000"
                 case "band": fields["nr5g_action_band"] = "n77"
                 case "cellID": fields["nr5g_cell_id"] = "1b0"
@@ -983,12 +1065,19 @@ func verifyNeighborHistoryQuality() {
     log.record(sample(invalid,0))
     let first = log.entry(for:"500-160")!
     precondition(!first.cell.isLockable && first.bestRSRP == nil && first.bestRSRQ == nil)
+    precondition(first.cell.hasUnverifiedFormat && first.cell.pciRadixAmbiguous)
     precondition(CellRow.nearby([first.cell])[0].metrics.isEmpty)
+    // Ambiguous PCI with a valid format still enters the best signal.
     log.record(sample("500,160,-9,-98,14",1))
+    let ambiguousBest = log.entry(for:first.id)!
+    precondition(!ambiguousBest.cell.isLockable && ambiguousBest.cell.pciRadixAmbiguous
+                 && !ambiguousBest.cell.hasUnverifiedFormat)
+    precondition(ambiguousBest.bestRSRP == -98 && ambiguousBest.bestRSRQ == -9)
+    precondition(CellRow.nearby([ambiguousBest.cell])[0].metrics[.rsrp] == -98)
     log.record(sample(invalid,2))
     let blocked = log.entry(for:first.id)!
     precondition(!blocked.cell.isLockable && blocked.bestRSRP == -98 && blocked.bestRSRQ == -9)
-    log.record(sample("500,160,-11,-100,13",3))
+    log.record(sample("500,a0,-11,-100,13",3))
     let latest = log.entry(for:first.id)!
     precondition(latest.first == start && latest.last == start.addingTimeInterval(3) && latest.cell.isLockable)
     precondition(latest.bestRSRP == -98 && latest.bestRSRQ == -9)
@@ -1023,7 +1112,7 @@ func verifyNeighborHistoryQuality() {
                 await store.observeWiFi(.unavailable)
                 return (Data(#"{"wan_apn":"should-not-publish"}"#.utf8),reply.1)
             }
-            if await wire.posts.count == 2 {
+            if await wire.posts.count == 1 {
                 if cmd.hasPrefix("hardware_version,") && test == "activationReplaced" {
                     return (Data(#"{"model_name":"MC888"}"#.utf8),reply.1)
                 }
@@ -1060,13 +1149,13 @@ func verifyNeighborHistoryQuality() {
         // the original confirmation below must still not write.
         // adminExpired recovers by re-login (connected, read-only until
         // re-proof); replaced identity and Wi-Fi loss still disconnect.
-        let passed = posts == (isDNS ? 2 : 0) && store.canApply == unknown && store.epoch != original &&
+        let passed = posts == (isDNS ? 1 : 0) && store.canApply == unknown && store.epoch != original &&
             store.administration == nil && (unknown ? store.connected != nil && store.lastUpdate != nil :
                 test == "adminExpired" ? store.connected != nil && store.fields.isEmpty :
                 store.connected == nil && store.fields.isEmpty)
         print("ADMIN",test,"POST",posts,"ready",store.canApply,"sameEpoch",store.epoch == original,"band",store.fields["wan_active_band"] ?? "-","pass",passed)
         precondition(passed,test)
-        if unknown { precondition(store.advancedResult.contains("APN")) }
+        if unknown { precondition(!store.advancedResult.isEmpty) }
         await store.applyAdvanced(.reboot,router:id,confirmedEpoch:original)
         let after = await wire.posts.count
         precondition(after == posts)
@@ -1074,7 +1163,7 @@ func verifyNeighborHistoryQuality() {
     }
 }
 
-// A dispatched non-idempotent command (reboot, APN save/activate) must
+// A dispatched non-idempotent command (reboot) must
 // never be resent after the session drops: exactly one POST, no
 // re-login, and a sent-but-unconfirmed error.
 private actor DispatchWire {
@@ -1089,7 +1178,7 @@ private actor DispatchWire {
             c.percentEncodedQuery = String(decoding:req.httpBody ?? Data(),as:UTF8.self)
             let body = Dictionary(uniqueKeysWithValues:(c.queryItems ?? []).map{($0.name,$0.value ?? "")})
             if body["goformId"] == "LOGIN" { logins += 1; return try await backend.respond(req) }
-            posts.append(body["apn_action"] ?? body["goformId"] ?? "?")
+            posts.append(body["goformId"] ?? "?")
             if posts.count == denyOnPost {
                 return (Data(#"{"loginfo":"no"}"#.utf8),
                         HTTPURLResponse(url:req.url!,statusCode:200,httpVersion:nil,headerFields:nil)!)
@@ -1103,9 +1192,7 @@ private actor DispatchWire {
 
 @MainActor func verifyNonIdempotentDispatch() async throws {
     let dns = DNSChoice(primary:"1.1.1.1",secondary:"",automatic:false)!
-    for (name,denyOnPost,expected) in [("reboot",1,["REBOOT_DEVICE"]),
-                                       ("apnSave",1,["save"]),
-                                       ("apnActivate",2,["save","set_default"])] {
+    for (name,denyOnPost,expected) in [("reboot",1,["REBOOT_DEVICE"])] {
         let wire = DispatchWire(denyOnPost:denyOnPost)
         let api = try RouterAPI(address:"192.168.0.1")
         await api.simulate { try await wire.respond($0) }
@@ -1132,7 +1219,7 @@ private actor DispatchWire {
         precondition(posts == expected && logins == 1,"\(name) posts=\(posts) logins=\(logins)")
         await api.disconnect()
     }
-    print("Non-idempotent dispatch: reboot/APN sent once, never resent after session drop")
+    print("Non-idempotent dispatch: reboot sent once, never resent after session drop")
 }
 
 // A transiently missing identity field is incomplete, not a different

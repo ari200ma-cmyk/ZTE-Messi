@@ -64,6 +64,15 @@ private actor Fixture {
                 let expectedAD = fail == 23
                     ? "AD=" + RouterProtocol.actionToken(inner:"A",firmware:"",rd:"C")
                     : "AD=8355574ccfa306137c31960060c24c96"
+                // LOGOUT is session teardown from store.disconnect(),
+                // not a band command: verify its AD, but keep it out
+                // of the token/post pairing and post counts.
+                if body.contains("goformId=LOGOUT") {
+                    precondition(body.contains(expectedAD))
+                    reply = ["result":"success"]
+                    return (try JSONSerialization.data(withJSONObject:reply),
+                            HTTPURLResponse(url:url,statusCode:200,httpVersion:"HTTP/1.1",headerFields:headers)!)
+                }
                 precondition(tokens == posts.count + 1 && body.contains(expectedAD),
                              "AD sequence fail=\(fail) post=\(posts.count)")
                 precondition((body.contains("goformId=BAND_SELECT") && body.contains("lte_band_mask=0x4")) ||
@@ -131,7 +140,7 @@ private actor Fixture {
                 precondition(store.canApply)
             } else {
                 // Contrary loginfo readings are tolerated up to the web
-                // UI's three-strike counter, then the session ends and
+                // UI's four-strike counter, then the session ends and
                 // capped recovery eventually gives up: the connection
                 // must end, not loop forever.
                 precondition(store.connected != nil && !store.canApply)
@@ -230,12 +239,14 @@ private actor Fixture {
 private actor RestoreWire {
     let omitProof:Bool
     let rejectNR:Bool
-    init(omitProof:Bool = false, rejectNR:Bool = false) {
+    init(omitProof:Bool = false, rejectNR:Bool = false,lte:String = "0x1",nr:String = "78") {
         self.omitProof = omitProof
         self.rejectNR = rejectNR
+        self.lte = lte
+        self.nr = nr
     }
-    var lte = "0x1"
-    var nr = "78"
+    var lte: String
+    var nr: String
     var writes = [String]()
     let boot = Fixture(0)
     func respond(_ req:URLRequest) async throws -> (Data,URLResponse) {
@@ -304,6 +315,25 @@ private actor RestoreWire {
         let count = await wire.writes.count
         precondition(count == interrupted && store.auditLTE == nil && store.auditNR == nil && store.previous == nil)
         if wifiLoss { precondition(store.connected == nil && !store.polling) }
+        await store.disconnect()
+    }
+    // Reset never resends a generation already on the automatic mask.
+    let lteAuto = try RouterProtocol.lteMask([],auto:true)
+    let nrAuto = try RouterProtocol.nrMask([],auto:true)
+    for (lte,nr,expected) in [(lteAuto,nrAuto,[String]()),(lteAuto,"78",["5G=" + nrAuto]),
+                              ("0x1",nrAuto,["4G=" + lteAuto])] {
+        let wire = RestoreWire(lte:lte,nr:nr), store = RouterStore(), api = try RouterAPI(address:"192.168.0.1")
+        await api.simulate { try await wire.respond($0) }
+        try await api.login(password:"test-password")
+        let info = try await api.info(), fields = try await api.status()
+        store.useSimulation(api,info:info,snapshot:fields)
+        await store.applyAdvanced(.resetBands,router:store.connected!.id,confirmedEpoch:store.epoch)
+        let writes = await wire.writes
+        precondition(writes == expected,"reset resent a configured generation: \(writes)")
+        if expected.isEmpty {
+            precondition(store.advancedResult.contains("لم يُرسل أي أمر"))
+            precondition(store.auditLTE == nil && store.auditNR == nil && store.previous == nil)
+        }
         await store.disconnect()
     }
     print("Store: independent restore in both orders and background and Wi-Fi interruptions at each reset POST passed")
@@ -379,6 +409,8 @@ private actor BandDiscoveryFixture {
         }
         if cmd.hasPrefix("wa_inner_version,") { return try json(["wa_inner_version":"A","cr_version":"B"]) }
         let body = String(decoding:request.httpBody ?? Data(),as:UTF8.self)
+        // Session teardown from store.disconnect(), not a band write.
+        if body.contains("goformId=LOGOUT") { return try json(["result":"success"]) }
         precondition(request.httpMethod == "POST" && body.contains("goformId=BAND_SELECT") && body.contains("lte_band_mask=0x4"))
         posts += 1
         return try json(["result":"success"])
@@ -479,7 +511,7 @@ private actor RestartFixture {
         var headers:[String:String] = [:]
         var status = 200
         if url.path.hasPrefix("/js/") {
-            let source = url.path == "/js/service.js" ? "function restart(){return {goformId:'REBOOT_DEVICE'}}function lock(){return {goformId:'LTE_LOCK_CELL_SET'}}" : ""
+            let source = url.path == "/js/service.js" ? "function restart(){return {goformId:'REBOOT_DEVICE'}}function lock(e){return {isTest:ci,goformId:'LTE_LOCK_CELL_SET',lte_pci_lock:e.lte_pci_lock,lte_earfcn_lock:e.lte_earfcn_lock}}" : ""
             return (Data(source.utf8),HTTPURLResponse(url:url,statusCode:200,httpVersion:nil,headerFields:nil)!)
         }
         if cmd == "LD" {
@@ -515,7 +547,10 @@ private actor RestartFixture {
         } else {
             precondition(req.httpMethod == "POST")
             let body = String(decoding:req.httpBody ?? Data(),as:UTF8.self)
-            if body.contains("goformId=LTE_LOCK_CELL_SET") {
+            if body.contains("goformId=LOGOUT") {
+                // Session teardown from store.disconnect().
+                reply = ["result":"success"]
+            } else if body.contains("goformId=LTE_LOCK_CELL_SET") {
                 precondition(body.contains("lte_pci_lock=160") && body.contains("lte_earfcn_lock=500"))
                 lockPosts += 1
                 reply = ["result":"success"]
@@ -611,13 +646,14 @@ private actor RestartFixture {
     let cases: [(name:String,scan:String?,latest:String,allowed:Bool)] = [
         ("contradictory fifth field",nil,"500,160,-12,-95,NR",false),
         ("extra columns",nil,"500,160,-12,-95,broken,unknown",false),
-        ("numeric fifth field",nil,"500,160,-12,-95,19",true),
-        ("documented four columns",nil,"500,160,-12,-95",true),
+        ("numeric fifth field",nil,"500,a0,-12,-95,19",true),
+        ("documented four columns",nil,"500,a0,-12,-95",true),
         ("empty fifth field",nil,"500,160,-12,-95,",false),
         ("non-finite fifth field",nil,"500,160,-12,-95,NaN",false),
-        ("invalid scan row, valid latest","500,160,broken,unknown","500,160,-11,-94",false),
-        ("valid scan row, invalid latest","500,160,-11,-94","500,160,broken,unknown",false),
-        ("valid scan row and valid latest","500,160,-11,-94","500,160,-12,-95,19",true)
+        ("invalid scan row, valid latest","500,160,broken,unknown","500,a0,-11,-94",false),
+        ("valid scan row, invalid latest","500,a0,-11,-94","500,160,broken,unknown",false),
+        ("valid scan row and valid latest","500,a0,-11,-94","500,a0,-12,-95,19",true),
+        ("ambiguous PCI, valid format",nil,"500,160,-12,-95,19",false)
     ]
     var mismatches = [String]()
     for sample in cases {
@@ -817,6 +853,12 @@ private actor B11Wire {
             precondition(p["isTest"] == "false" &&
                              p["AD"] == RouterProtocol.actionToken(inner:B11.info["wa_inner_version"]!,firmware:"B",rd:"C"))
             switch p["goformId"] {
+            case "LOGOUT":
+                // Session teardown from store.disconnect(), not a
+                // settings write: AD/isTest verified above, and it
+                // must not enter the writes asserted by scenarios.
+                precondition(p.count == 3)
+                return try json(["result":"success"])
             case "REBOOT_DEVICE":
                 precondition(p.count == 3)
                 writes.append("restart")
@@ -1092,7 +1134,7 @@ private actor WiFiFixture {
         func waitForRead() async throws {
             // A denied loginfo read interrupts trust (epoch moves,
             // fields cleared) without publishing or counting a failed
-            // read, and the three-strike session end needs two more
+            // read, and the four-strike session end needs three more
             // 3s polls; return on that first interruption so the
             // manual refresh loop below drives recovery instead of
             // timing out here at 5s.
@@ -1147,7 +1189,7 @@ private actor WiFiFixture {
             else { store.observeWiFi(.usable(home)) }
             try await waitForRead()
             if name == "denied" {
-                // Three contrary loginfo readings end each session;
+                // Four contrary loginfo readings end each session;
                 // capped recovery must eventually disconnect.
                 for _ in 0..<20 where store.connected != nil { await store.refresh() }
             }
@@ -1484,7 +1526,7 @@ private actor LoginWire {
         catch RouterError.loginLocked { precondition(name == "locked") }
         let logins = await wire.logins, lockReads = await wire.lockReads
         precondition(logins == 2,"\(name) logins=\(logins)")
-        precondition(lockReads == (name == "duplicate" ? 0 : 1),"\(name) lockReads=\(lockReads)")
+        precondition(lockReads == (name == "locked" ? 1 : 0),"\(name) lockReads=\(lockReads)")
         await api.disconnect()
     }
     print("LOGIN POST result codes 4/2/3/5 and automatic re-login blocks passed")

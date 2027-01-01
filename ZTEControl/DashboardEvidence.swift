@@ -1,7 +1,7 @@
 import Foundation
 
 enum MessiTab: Int {
-    case home = 0, diagnostics = 1, settings = 2, cells = 3, bands = 4
+    case home = 0, cells = 1, services = 2, settings = 3
 }
 
 struct DashboardEvidence {
@@ -20,11 +20,11 @@ struct DashboardEvidence {
         }
         primary = MeasuredCell.current(fields).filter { $0.active && !$0.secondary }
         if let context = GameContext(fields) {
-            probe = records.filter { $0.context == context && !$0.samples.isEmpty }.max { $0.date < $1.date }
+            probe = records.filter { $0.context == context && !$0.samples.isEmpty && (0...3600).contains(now.timeIntervalSince($0.date)) }.max { $0.date < $1.date }
         } else {
             probe = nil
         }
-        if let cell = primary.first(where:{ ($0.metrics[.sinr] ?? 0) < 0 }),
+        if let cell = primary.first(where:{ ($0.metrics[.sinr] ?? 0) <= -0.05 }),
            let value = cell.metrics[.sinr] {
             let name = cell.band ?? (cell.nr ? "5G" : "4G")
             let measured = technicalNumber(value)

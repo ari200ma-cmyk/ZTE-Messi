@@ -1,5 +1,8 @@
 # ZTE Messi quality-tools development plan
 
+> خطة تاريخية (2026-12-26): لم يُنفذ بند CI الخاص بـSwiftLint/Actionlint؛ البوابات الحالية موثقة في README.
+
+
 Goal: isolate quality checks and read-only MC801A diagnostics from the released v0.4.0.
 - No change to router commands, security constraints, stored passwords, or released package.
 - Add network path and task timing diagnostics without logging URLs, tokens, password, or payloads.

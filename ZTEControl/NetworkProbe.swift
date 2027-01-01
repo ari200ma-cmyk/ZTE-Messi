@@ -89,10 +89,10 @@ extension NetworkProbe {
             let queue = DispatchQueue(label:"zte.echo.wifi")
             let wait = InterfaceWaiter(monitor:monitor,continuation:continuation)
             monitor.pathUpdateHandler = { path in
+                // An initially unsatisfied path is not a verdict:
+                // keep waiting until Wi-Fi appears or the timeout.
                 guard path.status == .satisfied, path.usesInterfaceType(.wifi),
-                      let iface = path.availableInterfaces.first(where:{$0.type == .wifi}) else {
-                    wait.finish(nil); return
-                }
+                      let iface = path.availableInterfaces.first(where:{$0.type == .wifi}) else { return }
                 let index = iface.name.withCString { if_nametoindex($0) }
                 wait.finish(index == 0 ? nil : index)
             }

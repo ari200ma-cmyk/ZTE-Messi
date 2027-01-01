@@ -4,6 +4,7 @@ cd "$(dirname "$0")/.."
 case "${1:-}" in
     --artifact-path) exec python3 Tests/artifact_path.py ;;
     --static-only|--verify-only|"")
+        python3 -c "import pathlib; [compile(p.read_text(),str(p),'exec') for p in sorted(pathlib.Path('Tests').glob('*.py'))]"
         python3 Tests/verify_quality_tools.py
         python3 Tests/verify_project.py
         python3 Tests/verify_review.py

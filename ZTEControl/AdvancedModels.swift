@@ -21,6 +21,32 @@ enum RadioNumber {
     }
 }
 
+/// Honest display text for raw router fields: an empty operator is
+/// absent, and a non-numeric temperature field is not a temperature.
+enum RouterFieldText {
+    static func provider(_ fields:[String:String]) -> String? {
+        [fields["network_provider_fullname"],fields["network_provider"]]
+            .compactMap { $0?.trimmingCharacters(in:.whitespacesAndNewlines) }
+            .first { !$0.isEmpty }
+    }
+    static func temperature(_ raw:String?) -> String? {
+        RadioNumber.double(raw,range:-20...120).map { technicalNumber($0) + " °C" }
+    }
+    static func duration(_ seconds:UInt64?) -> String? {
+        seconds.map { String(format:"%llu:%02llu:%02llu",$0/3600,($0/60)%60,$0%60) }
+    }
+    static func dnsBadge(_ fields:[String:String]) -> String? {
+        switch fields["dns_mode"]?.trimmingCharacters(in:.whitespacesAndNewlines).lowercased() {
+        case "auto": return "DNS تلقائي"
+        case "manual":
+            let primary = fields["prefer_dns_manual"]?.trimmingCharacters(in:.whitespacesAndNewlines) ?? ""
+            return DNSChoice(primary:primary,secondary:"",automatic:false) == nil
+                ? "DNS يدوي · العنوان غير مبلّغ" : "الحالي: " + primary
+        default: return nil
+        }
+    }
+}
+
 struct TrafficMeter {
     private var previous: (date: Date, rx: UInt64?, tx: UInt64?)?
     private(set) var down: Double?
@@ -39,7 +65,7 @@ struct TrafficMeter {
         monthlyRX = RadioNumber.uint(f["monthly_rx_bytes"])
         monthlyTX = RadioNumber.uint(f["monthly_tx_bytes"])
         let seconds = RadioNumber.uint(f["realtime_time"])
-        if let seconds, let old = sessionSeconds, seconds < old { pause() }
+        if let seconds, let old = sessionSeconds, seconds < old { pause(); resetPeak() }
         sessionSeconds = seconds
         down = nil; up = nil
         if let old = previous {
@@ -114,7 +140,14 @@ struct NeighborCell: Identifiable, Equatable {
     let rsrp: Double?
     let rsrq: Double?
     let hasUnverifiedFormat: Bool
-    var isLockable: Bool { !hasUnverifiedFormat && band != nil && (rsrp != nil || rsrq != nil) }
+    // PCI radix ambiguity (decimal vs hex reading) only blocks locking:
+    // the measurements themselves are still reported and still count
+    // toward the best signal. It is kept separate from the wire-format
+    // flag, which does suppress measurements.
+    let pciRadixAmbiguous: Bool
+    var isLockable: Bool {
+        !hasUnverifiedFormat && !pciRadixAmbiguous && band != nil && (rsrp != nil || rsrq != nil)
+    }
     var id: String { "\(channel)-\(pci)" }
     // 3GPP TS 36.101, table 5.7.3-1. Downlink EARFCN only.
     private static let downlink: [(band:Int, range:ClosedRange<Int>)] = [
@@ -135,10 +168,12 @@ struct NeighborCell: Identifiable, Equatable {
         Self.downlink.first { $0.range.contains(channel) }.map { "B\($0.band)" }
     }
 
-    init?(pci: Int, channel: Int, rsrp: Double?, rsrq: Double?, hasUnverifiedFormat:Bool = false) {
+    init?(pci: Int, channel: Int, rsrp: Double?, rsrq: Double?, hasUnverifiedFormat:Bool = false,
+          pciRadixAmbiguous:Bool = false) {
         guard (0...503).contains(pci), (0...262143).contains(channel) else { return nil }
         self.pci = pci; self.channel = channel; self.rsrp = rsrp; self.rsrq = rsrq
         self.hasUnverifiedFormat = hasUnverifiedFormat
+        self.pciRadixAmbiguous = pciRadixAmbiguous
     }
     static func parse(_ raw: String?) -> [Self] {
         guard let raw else { return [] }
@@ -153,10 +188,19 @@ struct NeighborCell: Identifiable, Equatable {
             let knownLayout = p.count == 4 || (p.count == 5 &&
                 p[4].range(of:#"\A-?[0-9]+(?:\.[0-9]+)?\z"#,options:.regularExpression) != nil &&
                 Double(p[4])?.isFinite == true)
+            // ngbr_cell_info is absent from service.js, so its PCI
+            // radix is unproven: a value whose decimal and hex
+            // readings differ (30 vs 0x30=48) must not be lockable.
+            // That ambiguity is not a wire-format failure, so it does
+            // not suppress the measurements or the best signal.
             let unverified = !knownLayout || (!p[3].isEmpty && rsrp == nil) || (!p[2].isEmpty && rsrq == nil)
+            let ambiguous = !RadioNumber.ltePCIIsUnambiguous(p[1])
             let id = "\(channel)-\(pci)"
+            // Duplicate rows for one identity merge conservatively:
+            // either flag on any row stays set (OR).
             guard let cell = Self(pci:pci,channel:channel,rsrp:rsrp,rsrq:rsrq,
-                                  hasUnverifiedFormat:unverified || cells[id]?.hasUnverifiedFormat == true) else { continue }
+                                  hasUnverifiedFormat:unverified || cells[id]?.hasUnverifiedFormat == true,
+                                  pciRadixAmbiguous:ambiguous || cells[id]?.pciRadixAmbiguous == true) else { continue }
             cells[id] = cell
         }
         return sort(Array(cells.values))
@@ -546,9 +590,41 @@ private struct FirmwareLiteral {
             guard fields.count == 1 || (fields.count == 3 && fields["isTest"]?.number == "ci" &&
                   forwarded("BearerPreference",from:"strBearerPreference")) else { return nil }
         case "LTE_LOCK_CELL_SET":
-            guard fields.count == 1 || (fields.count == 4 && fields["isTest"]?.number == "ci" &&
-                  forwarded("lte_pci_lock") && forwarded("lte_earfcn_lock")) else { return nil }
-        default: guard fields.count == 1 else { return nil }
+            // Like NR below, only a wrapper forwarding both lock fields
+            // proves it; a bare goformId never does.
+            guard fields.count == 4 && fields["isTest"]?.number == "ci" &&
+                  forwarded("lte_pci_lock") && forwarded("lte_earfcn_lock") else { return nil }
+        case "NR5G_LOCK_CELL_SET":
+            // Unproven on this firmware: only a wrapper forwarding the
+            // exact lock field proves it; a bare goformId never does.
+            guard fields.count == 3 && fields["isTest"]?.number == "ci" &&
+                  forwarded("nr5g_cell_lock") else { return nil }
+        // OPERATION_MODE (bridge) and APN_PROC_EX deliberately have no
+        // accepted shape here: on this firmware the former is a generic
+        // pass-through with no proven bridge vocabulary, and the latter
+        // is conditional on a config flag we cannot read. Invented
+        // field shapes must never prove either capability.
+        case "CONNECT_NETWORK","DISCONNECT_NETWORK":
+            // Same static shapes the assignments form proves; the
+            // notCallback value the app sends must be in the shape.
+            let keys = Set(fields.keys)
+            let shapes:Set<Set<String>> = [["goformId"],["goformId","isTest"],
+                                           ["goformId","notCallback"],
+                                           ["goformId","isTest","notCallback"]]
+            guard shapes.contains(keys),
+                  fields["isTest"] == nil || fields["isTest"]?.number == "ci",
+                  fields["notCallback"] == nil || fields["notCallback"]?.number == "true"
+            else { return nil }
+        default:
+            // A bare goformId proves only reboot, whose whole wire
+            // form is that field. Every other command carries fields
+            // this shape does not prove.
+            guard fields.count == 1, command == "REBOOT_DEVICE" else { return nil }
+        }
+        // The documented-values fallback is earned only by the real
+        // forwarding shape, never by the word appearing elsewhere.
+        if command == "SET_BEARER_PREFERENCE", fields.count == 3 {
+            return command + "#forwarded"
         }
         return command
     }
@@ -559,7 +635,10 @@ private struct FirmwareLiteral {
         return name
     }
     private mutating func assignments(input:String?,arguments:[String]) -> String? {
-        guard let input, take("var"), let request = variable(), !arguments.contains(request),
+        // A builder with no argument can still prove a command whose
+        // fields are all static (the WAN builders below); forwarding a
+        // field still requires the input argument to forward from.
+        guard take("var"), let request = variable(), !arguments.contains(request),
               take("="), take("{"), take("}"), take(";"), take("return") else { return nil }
         var names = Set<String>()
         var command:String?
@@ -568,27 +647,80 @@ private struct FirmwareLiteral {
             guard take("."), let key = variable(), names.insert(key).inserted, take("=") else { return nil }
             switch key {
             case "isTest": guard take("ci") else { return nil }
+            case "notCallback":
+                // The reference WAN builders set n.notCallback=!0
+                // before n.goformId; only that exact value is static.
+                guard take("!"), take("0") else { return nil }
             case "goformId":
                 guard let raw = tokens.popFirst(), let value = string(raw), !value.isEmpty else { return nil }
                 command = value
             default:
                 // The MC801A bearer wrapper renames its input field:
                 // n.BearerPreference=e.strBearerPreference.
+                guard let input else { return nil }
                 let source = key == "BearerPreference" ? "strBearerPreference" : key
                 guard take(input), take("."), take(source) else { return nil }
             }
             guard take(","), tokens.first == request else { return nil }
         }
         guard let command else { return nil }
+        if command == "CONNECT_NETWORK" || command == "DISCONNECT_NETWORK" {
+            // Reference shape: n.notCallback=!0 then n.goformId, with
+            // isTest present or not; the plain isTest shape also proves.
+            let shapes:Set<Set<String>> = [["goformId","notCallback"],
+                                           ["goformId","isTest","notCallback"],
+                                           ["goformId","isTest"]]
+            return shapes.contains(names) ? command : nil
+        }
         var required:Set<String> = ["goformId","isTest"]
         switch command {
         case "BAND_SELECT": required.formUnion(["lte_band_mask","is_lte_band","gw_band_mask","is_gw_band"])
         case "WAN_PERFORM_NR5G_BAND_LOCK": required.insert("nr5g_band_mask")
         case "SET_BEARER_PREFERENCE": required.insert("BearerPreference")
         case "LTE_LOCK_CELL_SET": required.formUnion(["lte_pci_lock","lte_earfcn_lock"])
+        case "NR5G_LOCK_CELL_SET": required.insert("nr5g_cell_lock")
+        case "ROUTER_DNS_SETTING","APN_PROC_EX":
+            // Field-carrying commands a bare assignment shape cannot
+            // prove. OPERATION_MODE stays: it is only a proven
+            // pass-through and bridge is hard-blocked in from().
+            return nil
         default: break
         }
-        return names == required ? command : nil
+        guard names == required else { return nil }
+        return command == "SET_BEARER_PREFERENCE" ? command + "#forwarded" : command
+    }
+    // The reference DNS builder (setDnsSettings in service.js) is the
+    // one conditional shape we accept, token for token:
+    //   var n={isTest:ci,goformId:"ROUTER_DNS_SETTING",dns_mode:e.dns_mode,
+    //     ipv6_dns_mode:e.dns_mode};
+    //   return"manual"==e.dns_mode&&(n.prefer_dns_manual=e.prefer_dns_manual,
+    //     n.standby_dns_manual=e.standby_dns_manual,
+    //     n.ipv6_prefer_dns_manual=e.ipv6_prefer_dns_manual,
+    //     n.ipv6_standby_dns_manual=e.ipv6_standby_dns_manual),n
+    // Any deviation (extra field, swapped source, different guard)
+    // fails and the caller restores the token stream.
+    private mutating func dnsSettingBuilder(input:String?,arguments:[String]) -> String? {
+        guard let input, take("var"), let request = variable(),
+              !arguments.contains(request), request != input, take("="), take("{") else { return nil }
+        func field(_ key:String,_ source:String) -> Bool {
+            take(key) && take(":") && take(input) && take(".") && take(source)
+        }
+        guard take("isTest"), take(":"), take("ci"), take(","),
+              take("goformId"), take(":"),
+              let raw = tokens.popFirst(), string(raw) == "ROUTER_DNS_SETTING", take(","),
+              field("dns_mode","dns_mode"), take(","),
+              field("ipv6_dns_mode","dns_mode"), take("}"), take(";"),
+              take("return"), let guardRaw = tokens.popFirst(), string(guardRaw) == "manual",
+              take("="), take("="), take(input), take("."), take("dns_mode"),
+              take("&"), take("&"), take("(") else { return nil }
+        for (index,key) in ["prefer_dns_manual","standby_dns_manual",
+                            "ipv6_prefer_dns_manual","ipv6_standby_dns_manual"].enumerated() {
+            if index > 0 { guard take(",") else { return nil } }
+            guard take(request), take("."), take(key), take("="),
+                  take(input), take("."), take(key) else { return nil }
+        }
+        guard take(")"), take(","), take(request) else { return nil }
+        return "ROUTER_DNS_SETTING"
     }
     private mutating func builder() -> (name:String,command:String)? {
         guard take("function"), let name = variable(), take("(") else { return nil }
@@ -601,8 +733,16 @@ private struct FirmwareLiteral {
             guard take(")") else { return nil }
         }
         guard take("{") else { return nil }
-        let command = take("return") ? returnedCommand(input:arguments.first)
-            : assignments(input:arguments.first,arguments:arguments)
+        let command: String?
+        if take("return") {
+            command = returnedCommand(input:arguments.first)
+        } else {
+            let saved = tokens
+            command = dnsSettingBuilder(input:arguments.first,arguments:arguments) ?? {
+                tokens = saved
+                return assignments(input:arguments.first,arguments:arguments)
+            }()
+        }
         _ = take(";")
         guard let command, take("}") else { return nil }
         return (name,command)
@@ -618,10 +758,56 @@ private struct FirmwareLiteral {
         }
         return commands
     }
+    // The real WAN wrappers in the reference service.js are not the
+    // simple builder+handler shape: after the static builder they
+    // declare a success handler and a ppp_status poller, capture the
+    // callback, then dispatch. Teach that exact tail, tied to the
+    // command: CONNECT polls for ppp_connected, DISCONNECT for
+    // ppp_disconnected. A swapped status, another goformId, a nested
+    // declaration or a different dispatcher proves nothing.
+    private mutating func wanTail(builder:String,command:String) -> Bool {
+        func declaration() -> (name:String,body:[String])? {
+            guard take("function"), let name = variable(), take("("),
+                  variable() != nil, take(")"), take("{") else { return nil }
+            var body = [String](), depth = 1
+            while let token = tokens.popFirst() {
+                if token == "{" { depth += 1 }
+                if token == "}" { depth -= 1; if depth == 0 { return (name,body) } }
+                body.append(token)
+            }
+            return nil
+        }
+        _ = take(";")
+        guard let handler = declaration(), let poller = declaration(),
+              Set([builder,handler.name,poller.name,"s","arguments"]).count == 5,
+              !handler.body.contains("goformId"), !poller.body.contains("goformId"),
+              !handler.body.contains("function"), !poller.body.contains("function"),
+              handler.body.contains("'success'") || handler.body.contains("\"success\""),
+              poller.body.contains("ppp_status") else { return false }
+        let expected = command == "CONNECT_NETWORK" ? "ppp_connected" : "ppp_disconnected"
+        guard poller.body.contains("'" + expected + "'") || poller.body.contains("\"" + expected + "\"")
+        else { return false }
+        _ = take(";")
+        guard take("var"), let callback = variable(), take("="), take("arguments"),
+              take("["), take("1"), take("]"), take(","), let timer = variable(),
+              take("="), take("0"), take(";"),
+              Set([builder,handler.name,poller.name,callback,timer,"s","arguments"]).count == 7,
+              take("return"), take("s"), take("("), take("arguments"), take(","),
+              take("{"), take("}"), take(","), take(builder), take(","),
+              take(handler.name), take(","), take("null"), take(","), take("!"),
+              take("0"), take(")") else { return false }
+        _ = take(";")
+        return take("}") && tokens.isEmpty
+    }
     mutating func wrapper() -> String? {
         guard take("function") else { return nil }
         if tokens.first != "(" && variable() == nil { return nil }
         guard take("("), take(")"), take("{"), let request = builder() else { return nil }
+        if ["CONNECT_NETWORK","DISCONNECT_NETWORK"].contains(request.command) {
+            let saved = tokens
+            if wanTail(builder:request.name,command:request.command) { return request.command }
+            tokens = saved
+        }
         _ = take(";")
         if take("return") {
             // A module exporting its sole literal builder.
@@ -786,7 +972,13 @@ struct RouterCapabilities {
                 let start = i, b = bytes[i]
                 let next:UInt8 = i+1 < bytes.count ? bytes[i+1] : 0
                 if b <= 32 { i += 1; continue }
-                if b == 47 && next == 47 {
+                if b == 60 && next == 33 && i+3 < bytes.count
+                    && bytes[i+2] == 45 && bytes[i+3] == 45 {
+                    // Classic-script HTML comment: to end of line.
+                    i += 4
+                    while i < bytes.count && bytes[i] != 10 && bytes[i] != 13 { i += 1 }
+                    mask(from:start,comment:true)
+                } else if b == 47 && next == 47 {
                     i += 2
                     while i < bytes.count && bytes[i] != 10 && bytes[i] != 13 { i += 1 }
                     mask(from:start,comment:true)
@@ -854,11 +1046,15 @@ struct RouterCapabilities {
         let quoted = #"['"](/?js/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+\.js)['"]"#
         guard let regex = try? NSRegularExpression(pattern:quoted) else { return [] }
         guard let safe = code(source,keepPaths:true) else { return [] }
-        return regex.matches(in:safe,range:NSRange(safe.startIndex...,in:safe)).compactMap {
-            guard let range = Range($0.range(at:1),in:safe) else { return nil }
-            let path = String(safe[range])
-            return path.hasPrefix("/") ? String(path.dropFirst()) : path
+        var seen = Set<String>(), result = [String]()
+        for match in regex.matches(in:safe,range:NSRange(safe.startIndex...,in:safe)) {
+            guard let range = Range(match.range(at:1),in:safe) else { continue }
+            let raw = String(safe[range])
+            let path = raw.hasPrefix("/") ? String(raw.dropFirst()) : raw
+            if seen.insert(path).inserted { result.append(path) }
+            if result.count >= 32 { break }
         }
+        return result
     }
 
     private static func commands(in source:String) -> Set<String> {
@@ -906,7 +1102,7 @@ struct RouterCapabilities {
            source.range(of:#"\A\s*(var|const|let)\s+[A-Za-z_$][\w$]*\s*=\s*\{[^{};]*\}\s*;?\s*\z"#,options:.regularExpression) != nil,
            var parser = FirmwareLiteral(source), let fields = parser.document(), fields.count == 1,
            let command = fields["goformId"]?.text,
-           ["SET_BEARER_PREFERENCE","OPERATION_MODE","APN_PROC_EX"].contains(command) {
+           ["SET_BEARER_PREFERENCE"].contains(command) {
             result.insert(command)
         }
         return result
@@ -922,10 +1118,10 @@ struct RouterCapabilities {
         let parsed = sources.count == modules.count + 1 && scanned.count == documents.count
         let valid = configs.count == documents.count
         let modes = configs.filter { $0.fields["AUTO_MODES"] != nil }
-        let bridges = configs.filter { $0.fields["bridge"] != nil || $0.fields["LTE_BRIDGE"] != nil }
         let commands = Set(sources.flatMap { Self.commands(in:$0) })
         func supports(_ command:String) -> Bool { commands.contains(command) }
         let modeCommand = supports("SET_BEARER_PREFERENCE")
+            || supports("SET_BEARER_PREFERENCE#forwarded")
         // A proven SET_BEARER_PREFERENCE wrapper is evidence enough for
         // the documented MC801A bearer values (WL_AND_5G, LTE_AND_5G,
         // Only_LTE) when the config list cannot be parsed; a parsed
@@ -936,14 +1132,19 @@ struct RouterCapabilities {
         // strBearerPreference, as in this model's service.js) earns
         // the documented-values fallback; a bare declarative literal
         // with an ambiguous config list stays blocked.
-        let bearerWrapper = modeCommand && sources.contains { $0.contains("strBearerPreference") }
+        let bearerWrapper = supports("SET_BEARER_PREFERENCE#forwarded")
+            && modes.isEmpty && valid
         return Self(serviceRead:service.isEmpty ? .missing : (primary == nil ? .malformed : .read),
              lteBands:supports("BAND_SELECT"),
              nrBands:supports("WAN_PERFORM_NR5G_BAND_LOCK"),inspected:complete && parsed && !service.isEmpty,
              modeCommand:modeCommand,modes:bearerWrapper && parsedModes.isEmpty ? NetworkMode.documented : parsedModes,
              lteCell:supports("LTE_LOCK_CELL_SET"),nrCell:supports("NR5G_LOCK_CELL_SET"),
-             bridge:supports("OPERATION_MODE") && valid && bridges.count == 1 && bridges[0].bridge,
-             wan:supports("CONNECT_NETWORK"),dns:supports("APN_PROC_EX"),reboot:supports("REBOOT_DEVICE"))
+             // Bridge stays blocked: OPERATION_MODE is only a generic
+             // pass-through in the reference, with no proven bridge
+             // vocabulary (no opMode/LTE_BRIDGE anywhere in service.js).
+             bridge:false,
+             wan:supports("CONNECT_NETWORK") && supports("DISCONNECT_NETWORK"),
+             dns:supports("ROUTER_DNS_SETTING"),reboot:supports("REBOOT_DEVICE"))
     }
 }
 
@@ -958,94 +1159,92 @@ struct DNSChoice: Equatable {
     }
     static func validIPv4(_ value:String) -> Bool {
         var address = in_addr()
-        return !value.utf8.contains(0) && value != "0.0.0.0" && value != "255.255.255.255" &&
-            value.withCString { inet_pton(AF_INET,$0,&address) } == 1
+        guard !value.utf8.contains(0),
+              value.withCString({ inet_pton(AF_INET,$0,&address) }) == 1 else { return false }
+        // 0/8, multicast 224/4 and reserved space above it can never
+        // be a DNS server; sending one breaks name resolution for
+        // every client until the setting is repaired.
+        let first = UInt32(bigEndian: address.s_addr) >> 24
+        return first != 0 && first < 224
     }
 }
 
-struct APNChange {
-    static let fields = "Current_index,m_profile_name,profile_name,apn_mode,pdp_type,pdp_type_roaming,wan_apn,wan_dial,apn_select,pdp_select,pdp_addr,ppp_auth_mode,ppp_username,ppp_passwd,ipv6_wan_apn,ipv6_pdp_type,ipv6_ppp_auth_mode,ipv6_ppp_username,ipv6_ppp_passwd,ipv6_dns_mode,ipv6_prefer_dns_manual,ipv6_standby_dns_manual,dns_mode,prefer_dns_manual,standby_dns_manual"
-    let save: [String:String]
-    let activate: [String:String]
+// The reference DNS command (setDnsSettings in service.js) is a single
+// unconditional ROUTER_DNS_SETTING write. It mirrors dns_mode into
+// ipv6_dns_mode and, only in manual mode, carries the four manual
+// addresses. The IPv6 pair is read back first and resent unchanged:
+// inventing or blanking it could silently change IPv6 DNS.
+struct DNSSetting {
+    static let fields = "dns_mode,prefer_dns_manual,standby_dns_manual,ipv6_dns_mode,ipv6_prefer_dns_manual,ipv6_standby_dns_manual"
+    let body: [String:String]
     private static func validIPv6(_ value:String) -> Bool {
         var address = in6_addr()
         return !value.utf8.contains(0) && value.withCString { inet_pton(AF_INET6,$0,&address) } == 1
     }
-    private static func validAPN(_ apn:String) -> Bool {
-        guard !apn.isEmpty else { return false }
-        return apn.split(separator:".",omittingEmptySubsequences:false).allSatisfy { label in
-            !label.isEmpty && label.utf8.count <= 63 && label.first != "-" && label.last != "-" &&
-            label.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }
-        }
-    }
-    private static func masked(_ value:String) -> Bool {
-        !value.isEmpty && value.allSatisfy { $0 == "*" || $0 == "•" || $0 == "●" }
-    }
-    private static func credentials(_ mode:String,_ user:String,_ password:String) -> Bool {
-        let user = user.trimmingCharacters(in:.whitespacesAndNewlines)
-        let password = password.trimmingCharacters(in:.whitespacesAndNewlines)
-        guard !masked(user), !masked(password) else { return false }
-        switch mode.lowercased() {
-        case "none": return true
-        case "pap","chap","pap_chap","pap_or_chap","auto": return !user.isEmpty && !password.isEmpty
-        default: return false
-        }
-    }
     init?(fields f: [String:String],dns:DNSChoice) {
-        switch f["pdp_select"]?.lowercased() {
-        case "manual","static":
-            guard let address = f["pdp_addr"], DNSChoice.validIPv4(address) else { return nil }
-        case nil,"","auto","dynamic": break
-        default: return nil
+        let mode = dns.automatic ? "auto" : "manual"
+        // Literal reference form: the builder mirrors dns_mode into
+        // ipv6_dns_mode unconditionally. Any other pairing is a body
+        // the reference never produces and the firmware is not proven
+        // to accept. The reported IPv6 mode must still be known so
+        // the confirmation can state what will change.
+        let mode6 = f["ipv6_dns_mode"]?.trimmingCharacters(in:.whitespacesAndNewlines).lowercased()
+        guard mode6 == nil || ["auto","manual"].contains(mode6!) else { return nil }
+        var body = ["goformId":"ROUTER_DNS_SETTING","dns_mode":mode,"ipv6_dns_mode":mode]
+        if !dns.automatic {
+            // Manual IPv4 always carries its pair, as in the
+            // reference builder. Gating it on the IPv6 mode dropped
+            // the user's IPv4 addresses whenever IPv6 was auto,
+            // while still reporting success. The reported IPv6
+            // pair is resent unchanged in the same write, so it
+            // must be known and valid first; an unreported pair
+            // refuses the write instead of blanking IPv6 DNS.
+            guard let rawPrimary6 = f["ipv6_prefer_dns_manual"],
+                  let rawSecondary6 = f["ipv6_standby_dns_manual"]
+            else { return nil }
+            let primary6 = rawPrimary6.trimmingCharacters(in:.whitespacesAndNewlines)
+            let secondary6 = rawSecondary6.trimmingCharacters(in:.whitespacesAndNewlines)
+            guard primary6.isEmpty || Self.validIPv6(primary6),
+                  secondary6.isEmpty || Self.validIPv6(secondary6),
+                  !(primary6.isEmpty && secondary6.isEmpty)
+            else { return nil }
+            body["prefer_dns_manual"] = dns.primary
+            body["standby_dns_manual"] = dns.secondary
+            body["ipv6_prefer_dns_manual"] = primary6
+            body["ipv6_standby_dns_manual"] = secondary6
         }
-        guard f["apn_mode"]?.lowercased() == "manual", let rawIndex = f["Current_index"], let index = Int(rawIndex), (0...32).contains(index),
-              let name = [f["m_profile_name"],f["profile_name"]].compactMap({$0}).first(where:{
-                  !$0.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty && $0.rangeOfCharacter(from:.controlCharacters) == nil
-              }),
-              let pdp = f["pdp_type"], ["IP","IPv4","IPv4v6","IPV4V6"].contains(pdp),
-              let roaming = f["pdp_type_roaming"], ["IP","IPv4","IPv6","IPv4v6","IPV4V6"].contains(roaming),
-              let apn = f["wan_apn"], Self.validAPN(apn),
-              let auth = f["ppp_auth_mode"], !auth.isEmpty, let username = f["ppp_username"], let password = f["ppp_passwd"],
-              Self.credentials(auth,username,password) else { return nil }
-        let dual = pdp.uppercased() == "IPV4V6" || roaming.uppercased().contains("V6") || f["ipv6_wan_apn"]?.isEmpty == false
-        let v6Keys = ["ipv6_wan_apn","ipv6_pdp_type","ipv6_ppp_auth_mode","ipv6_ppp_username","ipv6_ppp_passwd","ipv6_dns_mode","ipv6_prefer_dns_manual","ipv6_standby_dns_manual"]
-        if dual {
-            guard v6Keys.allSatisfy({ f[$0] != nil }),
-                  let pdp6 = f["ipv6_pdp_type"], ["IPV6","IPV4V6"].contains(pdp6.uppercased()),
-                  ["ipv6_wan_apn","ipv6_ppp_auth_mode","ipv6_dns_mode"].allSatisfy({
-                    f[$0]?.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty == false
-                  }), let u = f["ipv6_ppp_username"], let p = f["ipv6_ppp_passwd"],
-                  Self.credentials(f["ipv6_ppp_auth_mode"] ?? "",u,p) else { return nil }
-            guard let apn6 = f["ipv6_wan_apn"], Self.validAPN(apn6),
-                  let primary = f["ipv6_prefer_dns_manual"], let secondary = f["ipv6_standby_dns_manual"],
-                  let mode = f["ipv6_dns_mode"]?.lowercased(), ["auto","manual"].contains(mode),
-                  (mode == "auto" && primary.isEmpty) || Self.validIPv6(primary),
-                  secondary.isEmpty || Self.validIPv6(secondary) else { return nil }
-        }
-        var body = ["goformId":"APN_PROC_EX","apn_action":"save","apn_mode":"manual","profile_name":name,
-                    "pdp_type":pdp,"pdp_type_roaming":roaming,"wan_apn":apn,"index":String(index),
-                    "dns_mode":dns.automatic ? "auto" : "manual","prefer_dns_manual":dns.primary,"standby_dns_manual":dns.secondary]
-        for key in ["wan_dial","apn_select","pdp_select","pdp_addr","ppp_auth_mode","ppp_username","ppp_passwd"] + (dual ? v6Keys : []) {
-            if let value = f[key] { body[key] = value }
-        }
-        save = body
-        activate = ["goformId":"APN_PROC_EX","apn_action":"set_default","set_default_flag":"1","apn_mode":"manual",
-                    "pdp_type":pdp,"pdp_type_roaming":roaming,"index":String(index)]
+        // Automatic sends no addresses at all, exactly as the
+        // reference builder does; IPv6 follows IPv4 to automatic.
+        self.body = body
     }
 }
 struct ProbeSummary {
     let samples: [Double?]
+    // Records decoded from storage are not trusted: impossible
+    // samples (negative, non-finite, huge) become gaps so they
+    // cannot produce inf or negative averages.
+    private var cleaned: [Double?] {
+        samples.prefix(50).map { value in
+            guard let value, value.isFinite, (0...10_000).contains(value) else { return nil }
+            return value
+        }
+    }
     var average: Double? {
-        let valid = samples.compactMap { $0 }
+        let valid = cleaned.compactMap { $0 }
         return valid.isEmpty ? nil : valid.reduce(0,+)/Double(valid.count)
     }
     var jitter: Double? {
-        let valid = samples.compactMap { $0 }
-        guard valid.count > 1 else { return nil }
-        return zip(valid.dropFirst(),valid).map { abs($0.0-$0.1) }.reduce(0,+)/Double(valid.count-1)
+        // Only temporally adjacent replies count; a timeout between
+        // two replies is a gap, not a jitter step.
+        var diffs = [Double]()
+        for (a,b) in zip(cleaned,cleaned.dropFirst()) {
+            if let a, let b { diffs.append(abs(b-a)) }
+        }
+        guard !diffs.isEmpty else { return nil }
+        return diffs.reduce(0,+)/Double(diffs.count)
     }
     var failurePercent: Double? {
-        samples.isEmpty ? nil : 100*Double(samples.filter{$0 == nil}.count)/Double(samples.count)
+        cleaned.isEmpty ? nil : 100*Double(cleaned.filter{$0 == nil}.count)/Double(cleaned.count)
     }
 }
 
@@ -1083,13 +1282,13 @@ enum AdvancedCommand: Equatable, Identifiable {
         case .nrCell(let pci,let channel,let band,let scs,let clear):
             return (clear ? "" : "PCI \(pci) · ARFCN \(channel) · n\(band) · SCS \(scs)\n") + "قد يؤدي قفل الخلية إلى انقطاع الاتصال. تأكد من القيم ودعم إصدار الفيرموير."
         case .dns(let dns):
-            return (dns.automatic ? "DNS التلقائي" : dns.primary + (dns.secondary.isEmpty ? "" : " / " + dns.secondary)) + "\nيتطلب ملف APN يدويًا مكتملًا. لن يُحوّل التطبيق ملفًا تلقائيًا. قد ينقطع الإنترنت."
+            return (dns.automatic ? "DNS التلقائي" : dns.primary + (dns.secondary.isEmpty ? "" : " / " + dns.secondary)) + "\nيُرسل بأمر DNS المباشر المثبت في واجهة الراوتر. وضع IPv6 يتبع اختيارك كما في واجهة الراوتر: اليدوي يُبقي زوج IPv6 المبلّغ كما هو، والتلقائي يجعل IPv6 تلقائيًا أيضًا. قد ينقطع الإنترنت مؤقتًا."
         case .bridge:
             return "قد تفقد الوصول إلى الراوتر وتحتاج اتصال Ethernet لتعيد وضع الراوتر. لا تستخدمه دون معرفة طريقة الاستعادة."
         case .resetBands:
             return "يُطبّق قناع التلقائي المعروف لهذا التطبيق على 4G ثم 5G بأمرين مستقلين؛ ليست قائمة قدرات مؤكدة للفيرموير. قد ينقطع الإنترنت."
         case .reboot: return "سينقطع اتصال جميع الأجهزة مؤقتًا. يتابع التطبيق عودة القراءة بعد طلب واحد، وقد تحتاج إلى إعادة الاتصال يدويًا."
-        case .wan,.mode: return "قد ينقطع اتصال الإنترنت. قد يُعاد إرسال هذا الأمر القابل للتكرار مرة واحدة بصيغة توقيع أخرى أو بعد إعادة تسجيل الدخول إن سقطت الجلسة."
+        case .wan,.mode: return "قد ينقطع اتصال الإنترنت مؤقتًا. إن سقطت الجلسة قبل وصول الرد فقد يُعاد إرسال هذا الأمر القابل للتكرار مرة واحدة بعد إعادة تسجيل الدخول وإثبات هوية الراوتر نفسه."
         }
     }
     func readback(_ fields:[String:String]) -> String {
@@ -1102,13 +1301,23 @@ enum AdvancedCommand: Equatable, Identifiable {
         case .mode(let mode):
             return result(NetworkMode.confirmed(fields).map { $0 == mode })
         case .dns(let dns):
-            guard let mode = fields["dns_mode"], !mode.isEmpty else { return result(nil) }
-            guard ["auto","manual"].contains(mode) else { return result(nil) }
-            if mode == "manual" {
-                guard let a = fields["prefer_dns_manual"], let b = fields["standby_dns_manual"],
-                      DNSChoice(primary:a,secondary:b,automatic:false) != nil else { return result(nil) }
+            // Same normalization as the builder and the badge: a
+            // reply of "Manual" or a padded address is a successful
+            // apply, not a mismatch.
+            func norm(_ key:String) -> String? {
+                fields[key]?.trimmingCharacters(in:.whitespacesAndNewlines)
             }
-            return result(dns.automatic ? mode == "auto" : mode == "manual" && fields["prefer_dns_manual"] == dns.primary && (fields["standby_dns_manual"] == dns.secondary))
+            guard let mode = norm("dns_mode")?.lowercased(), !mode.isEmpty else { return result(nil) }
+            guard ["auto","manual"].contains(mode) else { return result(nil) }
+            if let mode6 = norm("ipv6_dns_mode")?.lowercased(), !mode6.isEmpty, mode6 != mode {
+                return result(false)
+            }
+            if mode == "manual" {
+                guard let a = norm("prefer_dns_manual"), let b = norm("standby_dns_manual"),
+                      DNSChoice(primary:a,secondary:b,automatic:false) != nil else { return result(nil) }
+                return result(!dns.automatic && a == dns.primary && b == dns.secondary)
+            }
+            return result(dns.automatic)
         case .lteCell(let pci,let channel,let clear):
             guard let p = fields["lte_pci_lock"], let c = fields["lte_earfcn_lock"] else { return result(nil) }
             let candidates = Set([Int(p),RadioNumber.hex(p).flatMap { Int(exactly:$0) }]
@@ -1171,11 +1380,16 @@ enum DiagnosticState: String {
     static func from(_ error:Error) -> Self {
         switch error {
         case RouterError.noSession, RouterError.loginRejected, RouterError.duplicateSession,
-             RouterError.wrongPassword, RouterError.loginLocked: return .session
-        case RouterError.staleReading, RouterError.changedNRCell: return .blocked
+             RouterError.wrongPassword: return .session
+        case RouterError.loginLocked: return .blocked
+        case RouterError.staleReading, RouterError.changedNRCell,
+             RouterError.tokenUnavailable, RouterError.invalidConfiguration,
+             RouterError.invalidBands, RouterError.incompatibleDevice: return .blocked
         case RouterError.unsupported: return .unannounced
         case RouterError.capabilityReadFailed: return .incompleteEvidence
         case RouterError.rejected: return .refused
+        case RouterError.invalidResponse: return .readFailed
+        case is URLError: return .readFailed
         default: return .unconfirmed
         }
     }

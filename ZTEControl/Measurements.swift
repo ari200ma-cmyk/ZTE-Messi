@@ -46,8 +46,10 @@ struct MeasuredCell: Identifiable {
             let ch = radio.channel(nr:nr)
             let pci = RouterProtocol.pci(f[nr ? "nr5g_pci" : "lte_pci"],nr:nr).flatMap { Int($0) }
             let ids = nr ? ["nr5g_cell_id","Z5g_CELL_ID"] : ["cell_id"]
-            let cid = ids.compactMap { RadioNumber.hex(f[$0]) }.first { $0 > 0 && $0 <= (nr ? 0xFFFFFFFFF : 0xFFFFFFF) }
-            let width = nr ? ["nr5g_action_bandwidth","nr5g_bandwidth"].compactMap { RadioNumber.double(f[$0],range:0.1...400) }.first : radio.primaryBandwidth
+            let idValues = Set(ids.compactMap { RadioNumber.hex(f[$0]) }.filter { $0 > 0 && $0 <= (nr ? 0xFFFFFFFFF : 0xFFFFFFF) })
+            let cid = idValues.count == 1 ? idValues.first : nil
+            let widths = Set(nr ? ["nr5g_action_bandwidth","nr5g_bandwidth"].compactMap { RadioNumber.double(f[$0],range:0.1...400) } : [])
+            let width = nr ? (widths.count == 1 ? widths.first : nil) : radio.primaryBandwidth
             let active = nr ? radio.liveNR : radio.liveLTE
             guard band != nil || (active && !metrics.isEmpty) else { continue }
             // Reported metrics stay visible even when activity is not
@@ -66,7 +68,7 @@ struct MeasuredCell: Identifiable {
             metrics[.rsrp] = s.rsrp
             metrics[.sinr] = s.sinr
             let cell = Self(band:"B\(s.band)",nr:false,channel:Int(s.channel),pci:s.pci.flatMap { Int($0) },
-                            cellID:cells.first(where:{ !$0.nr && !$0.secondary })?.cellID,
+                            cellID:nil,
                             bandwidth:s.bandwidth,secondary:true,active:aggregated,metrics:metrics)
             if seen.insert(cell.id).inserted { cells.append(cell) }
         }
@@ -126,13 +128,31 @@ struct GameContext: Codable, Equatable {
         if radio.attachment == .nsa && radio.dual != .active { return nil }
         if radio.attachment == .sa && (configured == .nsa || !radio.liveNR) { return nil }
         if radio.attachment == .nr && !radio.liveNR { return nil }
+        // A verified context must not certify a contradictory pair:
+        // LTE attachment under Only_5G, or SA/NSA/NR attachment
+        // under Only_LTE/Only_WCDMA, means one of the two readings
+        // is stale, so probe records would compare unlike contexts.
+        switch configured {
+        case .sa:
+            guard radio.attachment == .sa || radio.attachment == .nr else { return nil }
+        case .lte, .wcdma:
+            guard radio.attachment == .lte || radio.attachment == .legacy else { return nil }
+        case .nsa:
+            guard radio.attachment == .nsa || radio.attachment == .lte else { return nil }
+        case .auto, .autoAlt, .networkAuto:
+            break
+        }
         if radio.lteCAActive {
             let rawCount = fields["lte_multi_ca_scell_info"]?.split(separator:";").count ?? 0
             guard !radio.secondary.isEmpty, rawCount == 0 || rawCount == radio.secondary.count else { return nil }
         }
         evidenceVersion = 1
         mode = configured.rawValue + " · " + radio.mode
-        carriers = active.map(\.id).sorted()
+        // Saved contexts must not persist the cell ID: it can
+        // approximate tower location and lives in UserDefaults.
+        // Dropping the last id component makes pre-change records
+        // incomparable, which is the safe direction.
+        carriers = active.map { $0.id.split(separator:"/").dropLast().joined(separator:"/") }.sorted()
     }
 }
 
@@ -245,7 +265,10 @@ extension CellLog {
             }
             if latest.count >= 128 { break }
         }
-        return Array(latest.values)
+        return Array(latest.values.sorted {
+            let a = $0.time ?? .distantPast, b = $1.time ?? .distantPast
+            return a == b ? $0.id < $1.id : a > b
+        }.prefix(128))
     }
 }
 
@@ -258,6 +281,11 @@ struct NRLockTarget:Equatable, Sendable {
         guard let cell = MeasuredCell.current(fields).first(where:{ $0.nr && $0.active && $0.identified }),
               let pci = cell.pci, let channel = cell.channel, let name = cell.band,
               let band = Int(name.dropFirst()), RouterProtocol.nrBands.contains(band) else { return nil }
+        // nr5g_pci radix is unproven in service.js: a purely numeric
+        // value whose decimal and hex readings differ cannot seed a lock.
+        if let raw = fields["nr5g_pci"]?.trimmingCharacters(in:.whitespacesAndNewlines).lowercased(),
+           !raw.hasPrefix("0x"), raw.utf8.allSatisfy({ (48...57).contains($0) }),
+           let dec = Int(raw), dec != pci { return nil }
         let ids = ["nr5g_cell_id","Z5g_CELL_ID"].compactMap { RadioNumber.hex(fields[$0]) }.filter { $0 > 0 }
         guard Set(ids).count <= 1, ids.allSatisfy({ $0 <= 0xFFFFFFFFF }) else { return nil }
         self.identity = cell.id
@@ -295,10 +323,10 @@ struct NRLockDraft {
         return observed == NRLockTarget(fields)
     }
     var command:AdvancedCommand? {
-        guard let p = Int(pci), (0...1007).contains(p),
-              let c = Int(channel), (1...3279165).contains(c),
-              let b = Int(band), RouterProtocol.nrBands.contains(b),
-              let s = Int(scs), [15,30,60,120,240].contains(s),
+        guard let p = Int(pci.trimmingCharacters(in:.whitespacesAndNewlines)), (0...1007).contains(p),
+              let c = Int(channel.trimmingCharacters(in:.whitespacesAndNewlines)), (1...3279165).contains(c),
+              let b = Int(band.trimmingCharacters(in:.whitespacesAndNewlines)), RouterProtocol.nrBands.contains(b),
+              let s = Int(scs.trimmingCharacters(in:.whitespacesAndNewlines)), [15,30,60,120,240].contains(s),
               observed?.matches(pci:p,channel:c,band:b) != false else { return nil }
         return .nrCell(p,c,b,s,false)
     }

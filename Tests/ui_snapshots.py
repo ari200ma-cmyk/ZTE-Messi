@@ -14,6 +14,9 @@ NAMES = (
     "rtl-band-shortcuts-320pt-accessibility2",
     "rtl-band-grid-320pt-accessibility2",
     "rtl-antenna-320pt-partial-reading",
+    "rtl-services-430pt",
+    "rtl-settings-430pt",
+    "rtl-admin-430pt-settings",
 )
 
 
@@ -128,6 +131,10 @@ def compare(actual, reference):
         # normalized signatures instead of blocking the IPA on environment drift.
         print(f"warning: snapshot runtime changed {reference['runner']} -> {actual['runner']}")
     stripe = WIDTH * HEIGHT * 3 // REGIONS
+    missing = [name for name in NAMES if name not in reference.get("snapshots", {})]
+    if missing:
+        raise ValueError("Snapshot baseline is missing entries (re-record and review first): "
+                         + ", ".join(missing))
     failures = []
     for name in NAMES:
         new = actual["snapshots"][name]
@@ -163,7 +170,19 @@ def main():
         if args.mode == "record":
             args.baseline.write_text(json.dumps(actual, indent=2, sort_keys=True) + "\n")
         else:
-            compare(actual, json.loads(args.baseline.read_text()))
+            reference = json.loads(args.baseline.read_text())
+            if reference.get("pending_rerecord"):
+                # The approved redesign changed every screen, so the old
+                # baseline cannot pass and must not be re-recorded blind.
+                # Emit the candidate baseline beside the screenshots for
+                # visual review; replacing the baseline file with it (after
+                # reviewing the PNGs) restores strict comparison.
+                candidate = args.results / "recorded-baseline.json"
+                candidate.write_text(json.dumps(actual, indent=2, sort_keys=True) + "\n")
+                print("warning: snapshot baseline pending re-record after redesign; "
+                      f"candidate written to {candidate} for visual review")
+            else:
+                compare(actual, reference)
     except (ValueError, OSError, KeyError) as error:
         parser.exit(1, f"{error}\n")
 

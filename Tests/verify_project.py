@@ -7,6 +7,15 @@ with (root/'ZTEControl/Info.plist').open('rb') as f:
     _info=plistlib.load(f)
 _readme_head=(root/'README.md').read_text().splitlines()[0]
 assert _readme_head.startswith(f"# ZTE Messi {_info['CFBundleShortVersionString']} ({_info['CFBundleVersion']})"),_readme_head
+# Dashboard UI version must match Info.plist everywhere it is written
+# literally: the design-token comment and the review IPA name in README.
+_version=_info['CFBundleShortVersionString']; _build=_info['CFBundleVersion']
+_design_head=(root/'ZTEControl/MessiDesign.swift').read_text().splitlines()[:5]
+assert any(f"{_version} dashboard" in line for line in _design_head),(
+    f"Dashboard UI version mismatch: expected {_version}, found design comment {_design_head}")
+_readme=(root/'README.md').read_text()
+assert f"zte-Messi-{_version}-build{_build}-review.ipa" in _readme,(
+    f"Dashboard UI version mismatch: expected {_version} build {_build} IPA name in README")
 api=(root/'ZTEControl/RouterAPI.swift').read_text()
 ui=(root/'ZTEControl/ZTEControlApp.swift').read_text()
 profile=(root/'ZTEControl/Profiles.swift').read_text()
@@ -17,6 +26,11 @@ assert references==definitions,(references-definitions,definitions-references)
 for path in re.findall(r'path = ([\w.]+);',pbx):
     if path.endswith(('.swift','.plist','.xcassets')):
         assert (root/'ZTEControl'/path).exists() or (root/'UITests'/path).exists(),path
+# Reverse direction: a Swift file on disk that never entered the
+# project would silently not compile into the app or tests.
+_pbx_swift=set(re.findall(r'path = ([\w]+\.swift);',pbx))
+_disk_swift={p.name for p in (root/'ZTEControl').glob('*.swift')} | {p.name for p in (root/'UITests').glob('*.swift')}
+assert _disk_swift==_pbx_swift,(_disk_swift-_pbx_swift,_pbx_swift-_disk_swift)
 with (root/'ZTEControl/Info.plist').open('rb') as f:
     info=plistlib.load(f)
 assert 'NSLocalNetworkUsageDescription' in info and info['CFBundleDisplayName']=='zte Messi'
@@ -41,13 +55,13 @@ for carrier, expected in {"STC":{40,77,78},"Mobily":{41,77,78},"Zain":{41,78}}.i
     assert set(map(int,match.group(1).split(",")))==expected
     assert expected <= nr_bands
 assert 'draft.presets' in ui and 'RouterProtocol.saudiNRCores' in profile
-assert '[77,78,41,40,28,1]' in profile and 'draft.current.toggle(band)' in ui
+assert '[1,28,40,41,77,78]' in profile and '[1,3,7,8,20,28,38,40,41]' in profile and 'draft.current.toggle(band)' in ui
 assert '3.3–4.2 GHz' in api and '3.3–3.8 GHz' in api
 
 assert 'kSecAttrAccessibleWhenUnlockedThisDeviceOnly' in profile
 assert 'config.allowsCellularAccess = false' in api
 assert 'completionHandler(nil)' in api
-assert 'WKWebView' not in api+ui+profile
+assert all('WKWebView' not in p.read_text() for p in (root/'ZTEControl').glob('*.swift'))
 assert 'struct RadioSnapshot' in api and 'case active, waiting, single, unknown' in api
 assert 'net_select' in api and 'Z5g_rsrq' in api
 assert 'loginViaGET' not in api and '"goformId":"LOGIN"' in api and 'isLogin: true' in api
@@ -57,9 +71,9 @@ assert 'loginfo' in api.split('static let statusFields',1)[1].split('\n',1)[0]
 assert 'md5(md5(inner + firmware) + rd)' in api and 'tokenAlgorithm' not in api
 assert 'read("RD",multiData:false)' in api
 assert 'func changeCombined' in profile and 'DisclosureGroup("خيارات الدمج"' in ui
-assert 'store.apply(item)' in ui and '.alert(item:$request)' in ui
+assert 'store.apply(item)' in ui and '.sheet(item:$request)' in ui and 'BandConfirmSheet' in ui
 assert 'struct CombinedBandView' not in ui and 'struct JointBandPicker' not in ui
-assert 'NavigationStack { BandView(store:store) }' in ui
+assert 'BandView(store:store)' in ui and 'nav-home' in ui and 'nav-services' in ui
 assert '.disabled(!store.ready || !draft.current.valid)' in ui
 readback=profile.split('private func refreshStatus',1)[1].split('func apply(',1)[0]
 assert 'startPolling(immediate: true)' in profile
@@ -85,5 +99,14 @@ swift_checks=(root/'Tests/ProtocolChecks.swift').read_text()
 expected_hash=hashlib.sha256((hashlib.sha256(b'test-password').hexdigest().upper()+'TEST-CHALLENGE').encode()).hexdigest().upper()
 expected_ad=hashlib.md5((hashlib.md5(b'AB').hexdigest()+'C').encode()).hexdigest()
 assert expected_hash in swift_checks and expected_ad in swift_checks
+# iOS 16.0 target: presentationBackground (16.4) only behind availability.
+_design=(root/'ZTEControl/MessiDesign.swift').read_text()
+assert '#available(iOS 16.4, *)' in _design and _design.count('presentationBackground(.clear)') == 1
+assert 'clearPresentationBackground()' in _design
+# Drafts are not seeded; cells open on neighbors; fixture Wi-Fi is on.
+_dashboard=(root/'ZTEControl/DashboardView.swift').read_text()
+assert 'seedDraft' not in _dashboard and 'seedDraftFromConfigured' not in ui
+assert 'initialSection:Int = 1' in (root/'ZTEControl/RadioViews.swift').read_text()
+assert 'wifiAvailable = true' in profile
 print('PASS: project references, property list, scheme, assets, endpoint fields, carrier presets, reference test vectors, credential/transport constraints.')
 print('NOT RUN: Swift compilation, iOS simulator, signed IPA, live router.')
