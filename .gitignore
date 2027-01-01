@@ -23,3 +23,12 @@ xcuserdata/
 # Editor / tooling
 *.swp
 *~
+
+# Signing secrets — never commit
+*.p8
+*.p12
+*.mobileprovision
+AuthKey_*
+.env
+.env.*
+!.env.example
