@@ -56,7 +56,7 @@ struct HomeActions: View {
         return LazyVGrid(columns:columns,spacing:6) {
             Button { store.tab = MessiTab.settings.rawValue } label: { tile("الجهاز","info.circle") }
                 .accessibilityLabel("معلومات الجهاز").accessibilityIdentifier("band-device")
-            NavigationLink { SpeedView(store:store) } label: { tile("السرعة","speedometer") }
+            NavigationLink { GamingCenterView(store:store,initialSection:.speed) } label: { tile("السرعة","speedometer") }
                 .accessibilityLabel("السرعة والألعاب").accessibilityIdentifier("band-speed")
             NavigationLink { AimingView(store:store) } label: { tile("التوجيه",MessiDesign.Symbol.antenna) }
                 .accessibilityLabel("توجيه الأنتينا").accessibilityIdentifier("band-aim")
@@ -73,14 +73,16 @@ struct HomeActions: View {
     }
 }
 
-private struct SpeedView: View {
+/// The one gaming center: live traffic plus the shared hub.
+struct GamingCenterView: View {
     @ObservedObject var store:RouterStore
+    var initialSection:GamingHubView.Section = .ping
     var body: some View {
         ScrollView {
             VStack(spacing:14) {
                 TrafficCard(meter:store.traffic,fresh:store.readingFresh,reset:store.resetPeaks)
-                GamingHubView(store:store)
-            }.padding()
+                GamingHubView(store:store,initialSection:initialSection)
+            }.padding(.horizontal,16).padding(.top,8).padding(.bottom,32)
         }.navigationTitle("السرعة والألعاب").background(MessiDesign.canvas)
     }
 }

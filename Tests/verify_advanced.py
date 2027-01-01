@@ -67,3 +67,28 @@ assert 'forResource: "GameServers"' in _models_gaming
 for _bad in ('speedtest.net', 'fast.com', 'netflix'):
     assert _bad not in _json.dumps(_db).lower(), _bad
 print('PASS: documented game-server database, mirrored catalog, resource registration')
+
+# Gaming design-review regressions stay fixed: one shared store,
+# speed entry opens the speed section, no section reset on appear,
+# no embedded second center in advanced controls, CS2 never mixes
+# a region estimate with relays, best badge needs a finished scan.
+_app = (root/'ZTEControl/ZTEControlApp.swift').read_text()
+_views = (root/'ZTEControl/GamingViews.swift').read_text()
+_engine = (root/'ZTEControl/GamingEngine.swift').read_text()
+_radio = (root/'ZTEControl/RadioViews.swift').read_text()
+_advanced = (root/'ZTEControl/AdvancedView.swift').read_text()
+_all_swift = ''.join(p.read_text() for p in (root/'ZTEControl').glob('*.swift'))
+assert _all_swift.count('GamingStore()') == 1, 'gaming store must be shared'
+assert 'initialSection:.speed' in _radio and 'initialSection:.speed' in _app
+assert 'initialSection:.ping' in _app
+assert 'section = initialSection' not in _views
+assert 'GamingHubView(store:store)' not in _advanced
+assert 'advanced-gaming-link' in _advanced
+assert 'if game == .cs2 { return [] }' in _models_gaming
+assert 'bestID' in _models_gaming and 'discoveryCompleted' in _engine
+assert 'GamingChartSegments' in _models_gaming
+assert 'messageKind' in _engine and 'resultOrigin' in _engine
+for _raw in ('"Gaming Ping"', '"Servers"', '"Speedtest"', 'الوسيط Median',
+             'Timeout (مهلة', 'Idle خامل', 'Loaded تحت الحمل'):
+    assert _raw not in _views, _raw
+print('PASS: gaming shared store, section routing, scoped results, honest badges')

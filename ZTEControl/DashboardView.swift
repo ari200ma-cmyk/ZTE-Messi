@@ -233,13 +233,13 @@ struct DashboardView: View {
                 }
             }
             if let probe = data.probe {
-                Text("زمن الرد " + (probe.summary.average.map(technicalNumber) ?? "—") + " ms · تذبذب " +
+                Text((probe.serverTitle.map { $0 + " · " } ?? "") + "الوسيط " + (probe.summary.median.map(technicalNumber) ?? "—") + " ms · تذبذب " +
                      (probe.summary.jitter.map(technicalNumber) ?? "—") + " ms · " +
                      FixtureClock.display(probe.date).formatted(date:.omitted,time:.shortened))
                     .font(.caption).foregroundStyle(.secondary)
                     .accessibilityIdentifier("home-probe")
             } else {
-                Text("لا قياس تأخير حديث لهذه الوصلة بعد — شغّله من خدمات ← PING").font(.caption).foregroundStyle(.secondary)
+                Text("لا قياس تأخير حديث لهذه الوصلة بعد — شغّله من خدمات ← بنق الألعاب").font(.caption).foregroundStyle(.secondary)
                     .accessibilityIdentifier("home-delay-unavailable")
             }
             if !connected && !store.busy {

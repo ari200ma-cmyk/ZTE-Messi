@@ -350,7 +350,30 @@ struct AdvancedView: View {
                     SignalHistoryCard(history:store.signalHistory,reset:store.resetHistory).id(AdvancedSection.history.rawValue)
                     towerCard
                     scanCard
-                    GamingHubView(store:store)
+                    // The gaming center lives in one place; advanced
+                    // controls link to it instead of embedding a
+                    // second copy with its own state.
+                    NavigationLink { GamingCenterView(store:store,initialSection:.ping) } label: {
+                        HStack(spacing:12) {
+                            Image(systemName:"gamecontroller").font(.title3.weight(.semibold))
+                                .foregroundStyle(MessiDesign.accent)
+                                .frame(width:54,height:54)
+                                .background(MessiDesign.accent.opacity(0.16),in:RoundedRectangle(cornerRadius:16))
+                                .overlay(RoundedRectangle(cornerRadius:16).stroke(MessiDesign.accent.opacity(0.5),lineWidth:1))
+                            VStack(alignment:.leading,spacing:4) {
+                                Text("بنق الألعاب والسرعة والخوادم").font(.headline)
+                                Text("مركز القياس الموحد: بنق الألعاب، الخوادم والمدن، قياس السرعة").font(.caption).foregroundStyle(.secondary)
+                                    .fixedSize(horizontal:false,vertical:true)
+                            }
+                            Spacer(minLength:0)
+                            Image(systemName:"chevron.left").foregroundStyle(.secondary).accessibilityHidden(true)
+                        }.padding(14)
+                            .background(LinearGradient(colors:[MessiDesign.accent.opacity(0.1),MessiDesign.panel],
+                                                       startPoint:.topTrailing,endPoint:.bottomLeading),
+                                        in:RoundedRectangle(cornerRadius:20))
+                            .overlay(RoundedRectangle(cornerRadius:20).stroke(MessiDesign.accent.opacity(0.65),lineWidth:1.2))
+                    }.buttonStyle(.plain)
+                        .accessibilityIdentifier("advanced-gaming-link")
                     if !controlsFirst { controls }
                 }
             }.padding()

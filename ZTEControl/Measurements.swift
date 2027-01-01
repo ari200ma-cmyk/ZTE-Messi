@@ -199,14 +199,21 @@ struct GameRecord: Identifiable, Codable {
     }
     var summary: ProbeSummary { ProbeSummary(samples:samples) }
     func comparable(_ other:Self) -> Bool {
-        kind == other.kind && target == other.target && context?.verified == true && context == other.context &&
+        // Same game, same documented destination, same kind of
+        // target, same method, same sample count, same verified
+        // radio context. A region estimate to 1.1.1.1 must never
+        // rank against a game destination that shares the address.
+        kind == other.kind && target == other.target &&
+        serverID == other.serverID && gameTitle == other.gameTitle &&
+        targetKind == other.targetKind &&
+        context?.verified == true && context == other.context &&
         !samples.isEmpty && samples.count == other.samples.count
     }
     func ranked(_ records:[Self]) -> [Self] {
-        records.filter { comparable($0) && $0.summary.average != nil }.sorted {
+        records.filter { comparable($0) && $0.summary.median != nil }.sorted {
             let a = $0.summary, b = $1.summary
             if a.failurePercent != b.failurePercent { return (a.failurePercent ?? 100) < (b.failurePercent ?? 100) }
-            if a.average != b.average { return (a.average ?? .infinity) < (b.average ?? .infinity) }
+            if a.median != b.median { return (a.median ?? .infinity) < (b.median ?? .infinity) }
             return (a.jitter ?? .infinity) < (b.jitter ?? .infinity)
         }
     }

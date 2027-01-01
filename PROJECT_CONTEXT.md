@@ -15,7 +15,7 @@
   غير مُعلن في واجهة الجهاز المتصل كأنه يعمل.
 - الإصدار الحالي في `main`: **0.8.8 (Build 33)** — في `ZTEControl/Info.plist`
   (`CFBundleShortVersionString` / `CFBundleVersion`). فرع
-  `feature/gaming-ping` (PR مسودة #4) يضيف Gaming Ping/Servers/Speedtest
+  `feature/gaming-ping` (PR مسودة #4) يضيف بنق الألعاب والخوادم والمدن وقياس السرعة
   دون رفع رقم الإصدار بعد؛ لا بناء ولا merge ولا Release قبل تجربة المستخدم.
 - iOS 16 فأحدث، iPhone فقط (`TARGETED_DEVICE_FAMILY = 1`)، عمودي فقط،
   واجهة عربية RTL داكنة مفروضة (`preferredColorScheme(.dark)` +
@@ -30,19 +30,19 @@
 
 | الملف | الأسطر | الدور |
 |---|---|---|
-| `ZTEControlApp.swift` | 1463 | نقطة الدخول `@main`، `WiFiPathObserver`، `ContentView` (4 تبويبات + شريط عائم)، `ServicesView`، `SpeedServiceView`، `BandView`، `ProfileEditor` |
+| `ZTEControlApp.swift` | 1463 | نقطة الدخول `@main`، `WiFiPathObserver`، `ContentView` (4 تبويبات + شريط عائم)، `ServicesView`، `BandView`، `ProfileEditor` |
 | `Profiles.swift` | 1701 | `RouterStore` (حالة التطبيق كلها)، `Credentials` (Keychain)، `RouterProfile`، `WiFiObservation`، منطق الاتصال/الاستطلاع/الاسترداد/القياس |
 | `RouterAPI.swift` | 1222 | `actor RouterAPI` (النقل والجلسة)، `RouterProtocol` (الأقنعة والتوقيع)، `RadioSnapshot` (تفسير القراءة)، `LocalOnlyDelegate` |
 | `AdvancedModels.swift` | 1471 | نماذج الراديو/الجوار/القدرات (`RouterCapabilities` ومحلّل واجهة الفيرموير)، `NetworkMode`، `DNSSetting`، `ProbeSummary`، `AdvancedCommand`، التشخيص |
 | `AdvancedView.swift` | 664 | شاشات DNS/APN/الوضع/قفل الخلية/التحكم/السجل، `TrafficCard` |
 | `DashboardView.swift` | 735 | الرئيسية: حالة، وضع شبكة، شبكتا قفل 4G/5G، نشطة، عدّادات، روابط سريعة |
 | `MessiDesign.swift` | 482 | رموز التصميم (ألوان/بطاقات/عدّادات/شرائح/نافذة تأكيد التطبيق) — طبقة بصرية فقط |
-| `RadioViews.swift` | ~760 | الخلايا/المجاورة، توجيه الأنتينا، `SpeedView` (يضم `GamingHubView`) |
+| `RadioViews.swift` | ~760 | الخلايا/المجاورة، توجيه الأنتينا، `GamingCenterView` (يضم `GamingHubView`) |
 | `Measurements.swift` | 333 | `MeasuredCell`، `CellLog`، `GameContext`، `GameRecord`، `PreviousSettings` |
 | `NetworkProbe.swift` | ~330 | محرك القياس: ICMP echo وTCP handshake وUDP DNS وUDP Beacon إلى وجهة كتالوج، حلّ DNS موقوت مع حارس عنوان عام، إلغاء يقاطع الانتظار |
-| `GamingModels.swift` | 345 | كتالوج الألعاب العشر والمدن الثماني من `GameServers.json`، أنواع الوجهات ووسم التقدير، محلّل Valve SDR، حزم Beacon، ترتيب الاكتشاف، التشخيص، حارس IPv4 العام، مساعدات Cloudflare، `SpeedRecord` بـIdle/Loaded |
-| `GamingEngine.swift` | 343 | `GamingStore`: قياس 30 عينة، اكتشاف سيرفرات مرتّب، جلب Relay حيًا، Speedtest Cloudflare بـIdle/Loaded قابل للإلغاء، سجل سرعة لكل راوتر |
-| `GamingViews.swift` | 451 | واجهات Gaming Ping وServers وSpeedtest بتصميم 0.8.8: إحصاءات كاملة، رسوم عينات وسجل، إفصاح مصدر |
+| `GamingModels.swift` | 760 | كتالوج الألعاب العشر والمدن الثماني من `GameServers.json`، أنواع الوجهات ووسم التقدير، محلّل Valve SDR، حزم Beacon، ترتيب الاكتشاف، التشخيص، حارس IPv4 العام، مساعدات Cloudflare، `SpeedRecord` بـIdle/Loaded |
+| `GamingEngine.swift` | 670 | `GamingStore`: قياس 30 عينة، اكتشاف سيرفرات مرتّب، جلب Relay حيًا، Speedtest Cloudflare بـIdle/Loaded قابل للإلغاء، سجل سرعة لكل راوتر |
+| `GamingViews.swift` | 1093 | واجهات بنق الألعاب والخوادم والمدن وقياس السرعة بتصميم 0.8.8: إحصاءات كاملة، رسوم عينات وسجل، إفصاح مصدر |
 | `DashboardEvidence.swift` | 42 | `MessiTab` + تجميع أدلة الرئيسية (منها آخر قياس Ping) |
 | `UIToolkitPreviews.swift` | 59 | معاينات SwiftUI فقط |
 
@@ -56,7 +56,7 @@
   `verify_review`, `verify_ui_toolkit`, `verify_advanced`,
   `verify_quality_tools`, `verify_ipa`, `ui_snapshots`, `artifact_path`)،
   و`diagnostic_mock_test.cjs`، و`ui-snapshot-baseline.json` (10 لقطات).
-- `UITests/RouterUITests.swift` — 23 اختبار واجهة على محاكي بفيكسشرز
+- `UITests/RouterUITests.swift` — 26 اختبار واجهة على محاكي بفيكسشرز
   دون راوتر حي. العدد مثبّت في `verify_review.py`؛ أي اختبار جديد
   يتطلب تحديث التثبيت بوعي.
 - `Tests/build.sh` — بوابة البناء الوحيدة: `--static-only` (بوابات
@@ -151,7 +151,7 @@
   (إعلانات نتائج العمليات)، RTL كامل، ومعرّفات وصول تتحقق البوابة من
   وجودها في المصدر لكل اختبار واجهة.
 
-## Gaming Ping / Servers / Speedtest — المنفّذ على فرع feature/gaming-ping
+## بنق الألعاب / الخوادم والمدن / قياس السرعة — المنفّذ على فرع feature/gaming-ping
 
 ### حقائق البحث الملزمة (متحقق منها 2027-01-01)
 
@@ -212,7 +212,7 @@
   المضيفين تُحلّ ويُشترط أن تكون كل عناوين A عامة (`PublicIPv4`)
   قبل أي قياس بما فيه Beacon، حتى لا يصير القياس ماسح شبكة محلية.
   `unavailable` يوقف القياس ولا يُحسب فقدًا.
-- **اكتشاف سيرفرات الألعاب**: زر موحد في Gaming Ping وServers
+- **اكتشاف سيرفرات الألعاب**: زر موحد في بنق الألعاب والخوادم والمدن
   يجلب CS2 Relay حيًا ثم يفحص كل وجهة موثقة تسلسليًا بـ10 عينات
   ويرتّب حسب فقد الحزم ثم الوسيط ثم التذبذب (`GamingRanking`)؛
   من لا وجهة له نتيجة صريحة أخيرة، وغير المتاحة قبلها، وتقدير
@@ -220,12 +220,22 @@
 - **تشخيص عربي**: لقطة خلايا نشطة (نطاق/PCI/Cell ID للعرض الحي
   فقط وRSRP/RSRQ/SINR/RSSI) ونص يربط النتيجة بالإشارة دون سببية
   قاطعة، مع أسباب بديلة (مسار المشغّل/ازدحام/الوجهة).
-- **الواجهات**: لا تبويب خامس. `GamingHubView` بثلاثة أقسام
-  (Gaming Ping / Servers / Speedtest) داخل «قياس السرعة» و«Gaming Ping»
-  في خدمات و«السرعة» في الرئيسية، بعربي RTL وتصميم 0.8.8.
-  Servers يعرض المدن الثماني وحالة PoP (أبوظبي بلا PoP صراحة)
-  وقائمة الوجهات الموثقة بمصادرها وقياس أقرب نقطة وDNS عام.
-- **Speedtest داخلي** عبر Cloudflare فقط وموسوم بالمصدر: trace للـPoP
+- **الواجهات**: لا تبويب خامس. مركز واحد `GamingCenterView`
+  يضم `GamingHubView` بثلاثة أقسام عربية (بنق الألعاب، الخوادم
+  والمدن، قياس السرعة) من «قياس السرعة» و«بنق الألعاب» في خدمات
+  و«السرعة» في الرئيسية، وكل مدخل يفتح قسمه؛ التحكم المتقدم
+  يربط إليه ولا يضم نسخة ثانية. مخزن `GamingStore` واحد يملكه
+  `ContentView` ويُحقن بالبيئة، فلا قياسان متزامنان ولا حالة
+  منفصلة لكل مدخل؛ حالة الاختيار في المركز فلا يدمّرها تبديل
+  الأقسام ولا يُصفَّر القسم عند الظهور. النتائج والرسائل
+  والتشخيص موسومة بشاشتها، والرسائل ملونة بنوعها، وبطاقات
+  المدن والوجهات قابلة للضغط، وشارة أفضل سيرفر بعد اكتمال
+  الاكتشاف ووصول ردود فقط، وCS2 بلا تقدير منطقة بجانب الوسيط،
+  والتسميات عربية، والمقارنة متماثلة فقط، وسجل السرعة من أول
+  نتيجة. الخوادم والمدن يعرض المدن الثماني وحالة PoP (أبوظبي
+  بلا PoP صراحة) وقائمة الوجهات الموثقة بمصادرها وقياس أقرب
+  نقطة وخادم أسماء عام، وتغذيته تحت أزراره مباشرة.
+- **قياس سرعة داخلي** عبر Cloudflare فقط وموسوم بالمصدر: trace للـPoP
   الفعلي، Idle (10 عينات HTTP قبل الحمل) وLoaded (عينات HTTP أثناء
   تنزيل الحمولة الكبيرة فعليًا، تتوقف عند اكتمالها وعددها محفوظ
   ومعروض) وفرق Bufferbloat، تحميل ورفع متسلسلان بحمولات متدرجة
@@ -234,18 +244,21 @@
   وسجل لكل راوتر مع رسم بياني.
 - **السجل والرسم**: `GameRecord` بحقول اختيارية متوافقة مع
   `gaming.v1` القديم؛ `SpeedRecord` اكتسب Idle/Loaded اختيارية.
-  المقارنة الدقيقة تشترط تطابق الوجهة والطريقة والعدد والسياق،
-  وهناك مقارنة أوسع مرتّبة مع تحذير اختلاف النوع. رسوم Swift Charts.
+  المقارنة تشترط تطابق اللعبة والوجهة ونوعها والطريقة والعدد
+  والسياق، ولا مقارنة أوسع تخلط الألعاب. رسم العينات ينقطع
+  عند المهلة ولا يوصل عبرها. رسوم Swift Charts.
 - **الحماية من الكسر**: بوابة `RouterStore.ready` نفسها، سياق راديو
   يُلتقط ويُتحقق في النهاية، تغيّر السياق أو الخلفية يوقف القياس
   والاكتشاف، وقياس واحد في كل مرة. لا مساس بمسارات كتابة الراوتر
   أو بوابة القدرات أو التصميم.
 - **الاختبارات**: `verifyGamingModels` موسّعة (ترتيب الألعاب،
-  وجهات Fortnite/Apex/Siege، قاعدة البيانات، حزم Beacon، حارس
-  عناوين، محلّل SDR بسقف عنوانين، Stability/Timeout، ترتيب
-  الاكتشاف، التشخيص، Idle/Loaded) وبوابة JSON في
-  `verify_advanced.py`. عدد اختبارات الواجهة (23) واللقطات (10)
-  لم يتغير.
+  وجهات Fortnite/Apex/Siege، CS2 بلا تقدير، قاعدة البيانات، حزم
+  منارة الصدى، حارس عناوين، محلّل SDR بسقف عنوانين، الاستقرار
+  والمهلة، ترتيب الاكتشاف وشارة الأفضل، مقاطع الرسم، التشخيص،
+  قبل/تحت الحمل) وبوابة JSON وبوابات بنيوية لمراجعة التصميم في
+  `verify_advanced.py`، و3 اختبارات واجهة Gaming (مداخل الأقسام،
+  حفظ الحالة، بطاقات قابلة للضغط). عدد اختبارات الواجهة 26
+  واللقطات 10.
 
 ### حدود باقية
 

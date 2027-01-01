@@ -61,7 +61,7 @@ print(f'PASS: {len(_defined)} verify* checks defined and all called')
 # UI test and snapshot counts are pinned: dropping a test or a
 # snapshot must be a deliberate, reviewed change to these numbers.
 _ui_tests = re.findall(r'^\s*func (test\w+)\s*\(', tests, re.M)
-assert len(_ui_tests) == 23, f'UI test count changed: {len(_ui_tests)} {_ui_tests}'
+assert len(_ui_tests) == 26, f'UI test count changed: {len(_ui_tests)} {_ui_tests}'
 assert len(set(_ui_tests)) == len(_ui_tests), 'duplicate UI test names'
 _snapshots_py = (root/'Tests/ui_snapshots.py').read_text()
 _snapshot_names = re.findall(r'"((?:home|rtl)-[\w-]+)"', _snapshots_py.split('NAMES = (',1)[1].split(')',1)[0])

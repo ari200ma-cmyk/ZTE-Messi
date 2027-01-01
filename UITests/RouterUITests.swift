@@ -658,4 +658,67 @@ final class RouterUITests: XCTestCase {
         show(app,app.buttons["router-add-settings"])
     }
 
+    func testHomeSpeedTileOpensSpeedSection() {
+        let app = launch(["-offline-radio","-wide-fixture"])
+        show(app,app.buttons["band-speed"])
+        tapWhenHittable(app.buttons["band-speed"])
+        let speed = app.buttons["gaming-section-speed"]
+        XCTAssertTrue(speed.waitForExistence(timeout:5))
+        wait(speed,"isSelected == true")
+        show(app,app.buttons["speedtest-start"])
+        XCTAssertFalse(app.buttons["speedtest-start"].isEnabled)
+        XCTAssertTrue(app.descendants(matching:.any)["gaming-lock-reason-speed"].firstMatch.exists)
+    }
+
+    func testServicesSpeedAndGamingEntriesOpenTheirSections() {
+        let app = launch(["-offline-radio","-wide-fixture"])
+        let services = app.buttons["nav-services"]
+        XCTAssertTrue(services.waitForExistence(timeout:8))
+        tapWhenHittable(services)
+        show(app,app.buttons["service-speed"])
+        tapWhenHittable(app.buttons["service-speed"])
+        let speed = app.buttons["gaming-section-speed"]
+        XCTAssertTrue(speed.waitForExistence(timeout:5))
+        wait(speed,"isSelected == true")
+        app.navigationBars.buttons.firstMatch.tap()
+        show(app,app.buttons["service-gaming-ping"])
+        tapWhenHittable(app.buttons["service-gaming-ping"])
+        let ping = app.buttons["gaming-section-ping"]
+        XCTAssertTrue(ping.waitForExistence(timeout:5))
+        wait(ping,"isSelected == true")
+        show(app,app.buttons["gaming-start"])
+        XCTAssertFalse(app.buttons["gaming-start"].isEnabled)
+        XCTAssertTrue(app.descendants(matching:.any)["gaming-lock-reason-ping"].firstMatch.exists)
+    }
+
+    func testGamingSectionsKeepStateAndCardsAreTappable() {
+        let app = launch(["-offline-radio","-wide-fixture"])
+        let services = app.buttons["nav-services"]
+        XCTAssertTrue(services.waitForExistence(timeout:8))
+        tapWhenHittable(services)
+        show(app,app.buttons["service-gaming-ping"])
+        tapWhenHittable(app.buttons["service-gaming-ping"])
+        let picker = app.buttons["gaming-game-picker"]
+        XCTAssertTrue(picker.waitForExistence(timeout:5))
+        // First listed game by default, never a hardcoded Fortnite.
+        XCTAssertTrue(picker.label.contains("Valorant"),picker.label)
+        tapWhenHittable(app.buttons["gaming-section-servers"])
+        wait(app.buttons["gaming-section-servers"],"isSelected == true")
+        show(app,app.buttons["servers-city-riyadh"])
+        tapWhenHittable(app.buttons["servers-city-riyadh"])
+        showExists(app,app.descendants(matching:.any)["servers-city-detail"].firstMatch)
+        show(app,app.buttons["servers-entry-fortnite-bah"])
+        tapWhenHittable(app.buttons["servers-entry-fortnite-bah"])
+        wait(app.buttons["gaming-section-ping"],"isSelected == true")
+        XCTAssertTrue(app.buttons["gaming-game-picker"].label.contains("Fortnite"))
+        // Switching away and back keeps the chosen game.
+        tapWhenHittable(app.buttons["gaming-section-speed"])
+        wait(app.buttons["gaming-section-speed"],"isSelected == true")
+        tapWhenHittable(app.buttons["gaming-section-ping"])
+        wait(app.buttons["gaming-section-ping"],"isSelected == true")
+        XCTAssertTrue(app.buttons["gaming-game-picker"].label.contains("Fortnite"))
+        // One-method targets show a fact, not a one-option switch.
+        showExists(app,app.descendants(matching:.any)["gaming-method-single"].firstMatch)
+    }
+
 }

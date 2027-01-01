@@ -1293,14 +1293,20 @@ private actor IdentityWire {
     precondition(siege[0].port == 3075 && siege[0].kind == .udpBeacon)
     precondition(siege[0].methods == [.udpBeacon] && siege[0].beacon == .playFab)
     precondition(GamingGame.siege.evidenceNote.contains("PlayFab"))
-    // CS2 relays are live-only; the six games without a trustworthy
-    // destination expose only the labelled region estimate.
-    for game in [GamingGame.valorant, .cs2, .pubg, .callOfDuty,
+    // CS2 relays are live-only and never mixed with a region
+    // estimate; the six games without a trustworthy destination
+    // expose only the labelled region estimate.
+    precondition(GamingCatalog.targets(for: .cs2).isEmpty)
+    for game in [GamingGame.valorant, .pubg, .callOfDuty,
                  .overwatch2, .leagueOfLegends, .rocketLeague] {
         let targets = GamingCatalog.targets(for: game)
         precondition(targets.count == 1 && targets[0].kind == .regionEstimate, game.rawValue)
         precondition(targets[0].kind.label.contains("ليس سيرفر اللعبة"))
     }
+    // Raw server-type codes never reach the screen.
+    precondition(GamingServerType.label("pingHost").contains("نقطة"))
+    precondition(GamingServerType.label("valveRelay").contains("وسيط"))
+    precondition(!GamingServerType.label("udpBeacon").contains("udpBeacon"))
     precondition(GamingCatalog.hasDocumentedDestination(.cs2))
     precondition(!GamingCatalog.hasDocumentedDestination(.valorant))
 
@@ -1411,6 +1417,17 @@ private actor IdentityWire {
         row("lost", [nil, nil]), row("slow", [90, 92]),
         row("fast-lossy", [10, nil]), row("fast", [20, 22])])
     precondition(ranked.map(\.id) == ["fast", "slow", "fast-lossy", "lost", "unavailable", "none"])
+    // The best badge needs a finished scan with real replies.
+    precondition(GamingRanking.bestID(ranked, completed: false) == nil)
+    precondition(GamingRanking.bestID(ranked, completed: true) == "fast")
+    precondition(GamingRanking.bestID([row("lost", [nil, nil])],
+                                      completed: true) == nil)
+    precondition(GamingRanking.bestID([], completed: true) == nil)
+    // Chart runs break at timeouts instead of bridging over them.
+    let runs = GamingChartSegments.segments([10, 12, nil, 20, nil, nil, 30])
+    precondition(runs.map { $0.map(\.index) } == [[0, 1], [3], [6]])
+    precondition(GamingChartSegments.timeoutIndices([10, nil, 20, nil]) == [1, 3])
+    precondition(GamingChartSegments.segments([nil, nil]).isEmpty)
 
     // Diagnosis relates signal without claiming causation.
     let weak = GamingDiagnosis.lines(summary: ProbeSummary(samples: [120, nil, 200]),
@@ -1434,6 +1451,13 @@ private actor IdentityWire {
     precondition(decoded.targetKind == .regionEstimate && decoded.gameTitle == "Valorant")
     precondition(decoded.kind == .udpDNS && decoded.target == "1.1.1.1:443")
     precondition(!estimate.comparable(old[0]))
+    // Same address, different meaning: an estimate never ranks
+    // against the nearest-Cloudflare measurement.
+    let nearest = GameRecord(target: GamingCatalog.cloudflareNearest,
+                             kind: .udpDNS, context: nil, label: "y",
+                             samples: [30, 31])
+    precondition(estimate.target == nearest.target)
+    precondition(!estimate.comparable(nearest))
     let speed = SpeedRecord(source: "Cloudflare", colo: "DXB", downloadMbps: 100,
                             uploadMbps: 20, latencyMS: 12, jitterMS: 2, context: nil,
                             idleLatencyMS: 12, idleJitterMS: 2,

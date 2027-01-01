@@ -155,6 +155,10 @@ private extension WiFiObservation {
 
 struct ContentView: View {
     @StateObject private var store = RouterStore()
+    /// The single gaming store for the whole app: every entry
+    /// point shares it, so two measurements can never run at once
+    /// from different screens.
+    @StateObject private var gaming = GamingStore()
     @StateObject private var wifiPath = WiFiPathObserver()
     @Environment(\.scenePhase) private var scenePhase
     @State private var editing: RouterProfile?
@@ -180,10 +184,11 @@ struct ContentView: View {
                 .tabItem { Label("الإعدادات",systemImage:MessiDesign.Symbol.settings) }
                 .tag(MessiTab.settings.rawValue)
         }
+        .environmentObject(gaming)
         .toolbar(.hidden,for:.tabBar)
         .safeAreaInset(edge:.bottom,spacing:0) { floatingBar }
         .tint(MessiDesign.accent)
-        .onAppear { wifiPath.start(store) }
+        .onAppear { wifiPath.start(store); gaming.bind(store) }
         // Re-evaluate freshness labels even when no new reading lands,
         // so «مباشر/متصل الآن» never outlive their ten-second window.
         .onReceive(Timer.publish(every:2,on:.main,in:.common).autoconnect()) { _ in
@@ -472,12 +477,12 @@ struct ServicesView: View {
                 serviceRow("الخلايا المجاورة","قراءات الجوار كما يبلّغها الراوتر","dot.radiowaves.left.and.right",MessiDesign.nr,
                            badge:neighborBadge,
                            blocked:nil) { CellsView(store:store,initialSection:1) }
-                serviceRow("قياس السرعة","Speedtest داخلي عبر Cloudflare وحركة الشبكة","speedometer",MessiDesign.orange,
-                           badge:store.readingFresh ? store.traffic.down.map { technicalNumber($0) + " Mbps" } : nil,
-                           blocked:nil) { SpeedServiceView(store:store,focus:.speed) }
-                serviceRow("Gaming Ping","بنق الألعاب والخوادم والمدن","waveform.path.ecg",MessiDesign.blue,
+                serviceRow("قياس السرعة","قياس داخلي عبر Cloudflare وحركة الشبكة الحالية","speedometer",MessiDesign.orange,
+                           badge:store.readingFresh ? store.traffic.down.map { "حركة حالية ↓ " + technicalNumber($0) + " Mbps" } : nil,
+                           blocked:nil,identifier:"service-speed") { GamingCenterView(store:store,initialSection:.speed) }
+                serviceRow("بنق الألعاب","الخوادم والمدن واكتشاف سيرفرات الألعاب","waveform.path.ecg",MessiDesign.blue,
                            badge:pingBadge,
-                           blocked:nil) { SpeedServiceView(store:store,focus:.ping) }
+                           blocked:nil,identifier:"service-gaming-ping") { GamingCenterView(store:store,initialSection:.ping) }
                 serviceRow("توجيه الأنتينا","مقارنة الإشارة أثناء تحريك الراوتر",MessiDesign.Symbol.antenna,MessiDesign.accent,
                            badge:nil,blocked:nil) { AimingView(store:store) }
                 groupHeader("التحكم المتقدم",MessiDesign.violet,icon:"slider.horizontal.3",count:3)
@@ -534,12 +539,17 @@ struct ServicesView: View {
         return base + " · 11 خدمة + إعادة التشغيل"
     }
     private var pingBadge: String? {
-        guard let record = store.gameRecords.first(where:{ $0.kind == .icmp }) else { return nil }
+        // Only a real gaming measurement, named with its game and
+        // destination and summarized by its median: a legacy probe
+        // or a bare average would mislabel what was measured.
+        guard let record = store.gameRecords.first(where:{ $0.gameTitle != nil }),
+              let game = record.gameTitle else { return nil }
         let time: String = record.date.formatted(date:.abbreviated,time:.shortened)
-        guard let average = record.summary.average else {
-            return record.kind.rawValue + " · " + time + " · لا ردود"
+        let name = record.serverTitle ?? game
+        guard let median = record.summary.median else {
+            return name + " · " + time + " · لا ردود"
         }
-        return record.kind.rawValue + " · " + time + ": " + technicalNumber(average) + " ms"
+        return name + " · الوسيط " + technicalNumber(median) + " ms · " + time
     }
 
     private func groupHeader(_ title:String,_ tint:Color,icon:String,count:Int) -> some View {
@@ -560,6 +570,7 @@ struct ServicesView: View {
 
     private func serviceRow<Destination:View>(_ title:String,_ subtitle:String,_ icon:String,
                                               _ tint:Color,badge:String?,blocked:String?,
+                                              identifier:String? = nil,
                                               @ViewBuilder destination:() -> Destination) -> some View {
         let badgePart: String = badge.map { "، " + $0 } ?? ""
         let blockedPart: String = blocked.map { "، " + $0 } ?? ""
@@ -592,6 +603,7 @@ struct ServicesView: View {
                 .overlay(RoundedRectangle(cornerRadius:20).stroke(tint.opacity(0.65),lineWidth:1.2))
         }.buttonStyle(.plain)
             .accessibilityLabel(spokenLabel)
+            .accessibilityIdentifier(identifier ?? "")
     }
 
     private var restartCard: some View {
@@ -622,31 +634,6 @@ struct ServicesView: View {
                 .disabled(!store.canRestart)
                 .accessibilityIdentifier("services-restart-router")
         }.surface(tint:MessiDesign.danger)
-    }
-}
-
-private struct SpeedServiceView: View {
-    @ObservedObject var store: RouterStore
-    enum Focus { case speed, ping }
-    var focus: Focus = .speed
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    var body: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                VStack(spacing:14) {
-                    TrafficCard(meter:store.traffic,fresh:store.readingFresh,reset:store.resetPeaks)
-                        .id("speed")
-                    GamingHubView(store:store,initialSection:focus == .ping ? .ping : .speed).id("ping")
-                }.padding()
-            }.navigationTitle(focus == .ping ? "اختبار PING" : "قياس السرعة")
-            .background(MessiDesign.canvas)
-            .onAppear {
-                DispatchQueue.main.asyncAfter(deadline:.now() + 0.35) {
-                    if reduceMotion { proxy.scrollTo(focus == .ping ? "ping" : "speed",anchor:.top) }
-                    else { withAnimation { proxy.scrollTo(focus == .ping ? "ping" : "speed",anchor:.top) } }
-                }
-            }
-        }
     }
 }
 

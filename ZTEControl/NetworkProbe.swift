@@ -34,12 +34,22 @@ final class ProbeCancellation: @unchecked Sendable {
 
 enum ProbeKind: String, Codable, CaseIterable {
     case icmp = "ICMP", tcp = "TCP", udpDNS = "UDP DNS", udpBeacon = "UDP Beacon"
+    /// Arabic-first display label; the raw value stays the stored
+    /// record code and never reaches the screen on its own.
+    var label: String {
+        switch self {
+        case .icmp: return "صدى ICMP"
+        case .tcp: return "اتصال TCP"
+        case .udpDNS: return "أسماء DNS عبر UDP"
+        case .udpBeacon: return "منارة صدى UDP"
+        }
+    }
     var explanation: String {
         switch self {
-        case .icmp: return "ICMP Echo — زمن رد المضيف نفسه"
-        case .tcp: return "TCP — زمن إنشاء الاتصال (Handshake)"
-        case .udpDNS: return "UDP DNS — زمن رد استعلام DNS على المنفذ 53"
-        case .udpBeacon: return "UDP Beacon — زمن رد صدى UDP موثق لمنطقة الاستضافة (GameLift/PlayFab)"
+        case .icmp: return "زمن رد المضيف نفسه على رسائل الصدى (ICMP)."
+        case .tcp: return "زمن إنشاء اتصال TCP حتى اكتمال المصافحة."
+        case .udpDNS: return "زمن رد خادم الأسماء على استعلام DNS عبر UDP (المنفذ 53)."
+        case .udpBeacon: return "زمن رد منارة الصدى الموثقة لمنطقة الاستضافة عبر UDP."
         }
     }
     /// Per-sample timeout, displayed next to the timeout count.

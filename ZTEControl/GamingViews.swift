@@ -1,83 +1,243 @@
 import SwiftUI
 import Charts
 
-// Gaming Ping / Servers / Speedtest screens, in the 0.8.8 design
-// language (dark canvas, tinted glowing cards, Arabic RTL). Every
-// target states what it really is: official point, Valve Relay,
-// region estimate, or nearest Cloudflare PoP.
+// Gaming Ping / Servers / Speed screens in the 0.8.8 design
+// language: glowing tinted cards, icon chips, Arabic RTL, one
+// shared GamingStore owned by ContentView. Every target states
+// what it really is: official point, Valve relay, region estimate,
+// or nearest Cloudflare point. Results, messages and diagnosis are
+// scoped to the screen that produced them.
 
 private func gamingNumber(_ value: Double?) -> String {
     value.map(technicalNumber) ?? "—"
 }
 
-struct GamingHubView: View {
-    @ObservedObject var store: RouterStore
-    @StateObject private var gaming = GamingStore()
-    enum Section: String, CaseIterable { case ping = "Gaming Ping", servers = "Servers", speed = "Speedtest" }
-    @State private var section: Section = .ping
-    var initialSection: Section = .ping
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Picker("القسم", selection: $section) {
-                ForEach(Section.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-            }.pickerStyle(.segmented).frame(minHeight: 44)
-                .accessibilityIdentifier("gaming-hub-picker")
-            switch section {
-            case .ping: GamingPingView(store: store, gaming: gaming)
-            case .servers: GamingServersView(store: store, gaming: gaming)
-            case .speed: GamingSpeedtestView(store: store, gaming: gaming)
-            }
-        }
-        .onAppear { section = initialSection; gaming.bind(store) }
-        .onChange(of: store.connected?.id) { _ in gaming.bind(store) }
+private extension View {
+    /// Inner tile inside a glowing card, matching the services rows.
+    func gamingTile(tint: Color, selected: Bool = false) -> some View {
+        padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(MessiDesign.tile, in: RoundedRectangle(cornerRadius: 16))
+            .overlay(RoundedRectangle(cornerRadius: 16)
+                .stroke(tint.opacity(selected ? 0.9 : 0.4),
+                        lineWidth: selected ? 1.6 : 1))
     }
 }
 
+struct GamingHubView: View {
+    @ObservedObject var store: RouterStore
+    @EnvironmentObject private var gaming: GamingStore
+    enum Section: String, CaseIterable {
+        case ping, servers, speed
+        var title: String {
+            switch self {
+            case .ping: return "بنق الألعاب"
+            case .servers: return "الخوادم والمدن"
+            case .speed: return "قياس السرعة"
+            }
+        }
+        var icon: String {
+            switch self {
+            case .ping: return "gamecontroller"
+            case .servers: return "server.rack"
+            case .speed: return "speedometer"
+            }
+        }
+        var tint: Color {
+            switch self {
+            case .ping: return MessiDesign.accent
+            case .servers: return MessiDesign.nr
+            case .speed: return MessiDesign.orange
+            }
+        }
+    }
+    @State private var section: Section
+    // Selection state lives in the hub, not in the section views,
+    // so switching sections never destroys the chosen game,
+    // target, method, label or history selection.
+    @AppStorage("gaming.lastGame") private var lastGameRaw = GamingGame.valorant.rawValue
+    @State private var pingTargetID: String?
+    @State private var pingMethod: ProbeKind = .icmp
+    @State private var pingLabel = ""
+    @State private var selectedRecordID: String?
+    @State private var serversMethod: ProbeKind = .icmp
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    init(store: RouterStore, initialSection: Section = .ping) {
+        self.store = store
+        _section = State(initialValue: initialSection)
+    }
+
+    private var game: Binding<GamingGame> {
+        Binding(get: { GamingGame(rawValue: lastGameRaw) ?? .valorant },
+                set: { lastGameRaw = $0.rawValue })
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            sectionSelector
+            switch section {
+            case .ping:
+                GamingPingView(store: store, gaming: gaming, game: game,
+                               targetID: $pingTargetID, method: $pingMethod,
+                               label: $pingLabel,
+                               selectedRecordID: $selectedRecordID,
+                               onSelectDiscovery: selectDiscovery)
+            case .servers:
+                GamingServersView(store: store, gaming: gaming,
+                                  method: $serversMethod,
+                                  onSelectEntry: selectEntry,
+                                  onSelectDiscovery: selectDiscovery)
+            case .speed:
+                GamingSpeedtestView(store: store, gaming: gaming)
+            }
+        }
+        // Bind only: appearing again must not reset the section the
+        // user left open, and the store itself is the shared one.
+        .onAppear { gaming.bind(store) }
+        .onChange(of: store.connected?.id) { _ in gaming.bind(store) }
+    }
+
+    private var sectionSelector: some View {
+        Group {
+            if typeSize.isAccessibilitySize {
+                VStack(spacing: 8) { sectionButtons }
+            } else {
+                HStack(spacing: 8) { sectionButtons }
+            }
+        }
+        .accessibilityIdentifier("gaming-hub-picker")
+    }
+
+    @ViewBuilder private var sectionButtons: some View {
+        ForEach(Section.allCases, id: \.self) { item in
+            Button { section = item } label: {
+                Label(item.title, systemImage: item.icon)
+                    .font(.subheadline.weight(.semibold))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, minHeight: 48)
+                    .padding(.horizontal, 6)
+                    .foregroundStyle(section == item ? .white : item.tint)
+                    .background {
+                        if section == item {
+                            RoundedRectangle(cornerRadius: 16)
+                                .fill(MessiDesign.selectedGradient)
+                        } else {
+                            RoundedRectangle(cornerRadius: 16)
+                                .fill(MessiDesign.panel)
+                        }
+                    }
+                    .overlay(RoundedRectangle(cornerRadius: 16)
+                        .stroke(item.tint.opacity(section == item ? 0.9 : 0.45),
+                                lineWidth: 1.2))
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("gaming-section-" + item.rawValue)
+            .accessibilityAddTraits(section == item ? .isSelected : [])
+        }
+    }
+
+    /// A documented-destination card in Servers opens the same
+    /// game/target in the Ping section instead of doing nothing.
+    private func selectEntry(_ entry: GameServerEntry) {
+        guard let gameValue = entry.gameValue else { return }
+        lastGameRaw = gameValue.rawValue
+        pingTargetID = entry.measurable && entry.availability == "static"
+            ? entry.id : nil
+        section = .ping
+    }
+
+    private func selectDiscovery(_ row: DiscoveryResult) {
+        guard let gameValue = row.game else { return }
+        lastGameRaw = gameValue.rawValue
+        pingTargetID = row.measured ? row.id : nil
+        section = .ping
+    }
+}
+
+/// Why a measurement button is disabled, in words, next to it:
+/// router gate, legacy probe, or the gaming activity in flight.
 private struct GamingLockReason: View {
     @ObservedObject var store: RouterStore
     @ObservedObject var gaming: GamingStore
+    let suffix: String
     var body: some View {
-        if !store.ready && !gaming.busy {
-            Text(reason).font(.caption).foregroundStyle(MessiDesign.warning)
-                .accessibilityIdentifier("gaming-lock-reason")
+        if let reason {
+            Label(reason, systemImage: "lock")
+                .font(.caption).foregroundStyle(MessiDesign.warning)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("gaming-lock-reason-" + suffix)
         }
     }
-    private var reason: String {
+    private var reason: String? {
+        if gaming.busy { return gaming.activity.label + "؛ انتظر انتهاءه أو أوقفه." }
+        if store.probing { return "قياس آخر جارٍ الآن؛ انتظر انتهاءه." }
+        if store.ready { return nil }
         if store.connected == nil { return "اتصل بالراوتر أولًا لبدء القياس." }
         if !store.wifiAvailable { return "يلزم اتصال Wi-Fi بالراوتر لبدء القياس." }
-        if let reason = store.readOnlyReason { return reason + "؛ يلزم تأكيد الجلسة لبدء القياس." }
-        if !store.targetVerified { return "لم يتأكد طراز الراوتر بعد؛ القياس مقفل حتى التأكيد." }
+        if let reason = store.readOnlyReason {
+            return reason + "؛ يلزم تأكيد الجلسة لبدء القياس."
+        }
+        if !store.targetVerified {
+            return "لم يتأكد طراز الراوتر بعد؛ القياس مقفل حتى التأكيد."
+        }
         if store.busy { return "عملية جارية الآن؛ انتظر انتهاءها لبدء القياس." }
         return "بانتظار قراءة حديثة من الراوتر لبدء القياس."
     }
 }
 
+/// Scoped result message: success is green, information is blue,
+/// only real problems are amber, and it shows on its own screen.
+private struct GamingMessageView: View {
+    @ObservedObject var gaming: GamingStore
+    let origins: [GamingStore.Origin]
+    let suffix: String
+    var body: some View {
+        if !gaming.message.isEmpty, origins.contains(gaming.messageOrigin) {
+            Label(gaming.message, systemImage: icon)
+                .font(.caption.weight(.medium)).foregroundStyle(tint)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("gaming-message-\(suffix)")
+        }
+    }
+    private var icon: String {
+        switch gaming.messageKind {
+        case .success: return "checkmark.circle"
+        case .info: return "info.circle"
+        case .warning: return "exclamationmark.triangle"
+        }
+    }
+    private var tint: Color {
+        switch gaming.messageKind {
+        case .success: return MessiDesign.accent
+        case .info: return MessiDesign.blue
+        case .warning: return MessiDesign.warning
+        }
+    }
+}
+
 private struct GamingStatsGrid: View {
     let summary: ProbeSummary
+    let identifier: String
+    @Environment(\.dynamicTypeSize) private var typeSize
     var body: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 96), spacing: 8)], spacing: 8) {
-            stat("الوسيط Median", summary.median, "ms")
-            stat("المتوسط Average", summary.average, "ms")
-            stat("الأدنى Min", summary.minimum, "ms")
-            stat("الأعلى Max", summary.maximum, "ms")
-            stat("P95", summary.p95, "ms")
-            stat("التذبذب Jitter", summary.jitter, "ms")
+        LazyVGrid(columns: columns, spacing: 8) {
+            stat("الوسيط", summary.median, "ms")
+            stat("المتوسط", summary.average, "ms")
+            stat("الأدنى", summary.minimum, "ms")
+            stat("الأعلى", summary.maximum, "ms")
+            stat("المئوي 95", summary.p95, "ms")
+            stat("التذبذب", summary.jitter, "ms")
             stat("فقد الحزم", summary.packetLossPercent, "%")
-            stat("الاستقرار Stability", summary.stabilityPercent, "%")
-            VStack(spacing: 2) {
-                Text("\(summary.timeoutCount)").font(.headline.monospacedDigit())
-                Text("Timeout (مهلة لكل عينة)").font(.caption2).foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-            }.frame(maxWidth: .infinity, minHeight: 56).padding(.horizontal, 4)
-                .background(MessiDesign.canvas.opacity(0.65), in: RoundedRectangle(cornerRadius: 12))
-                .accessibilityElement(children: .combine)
-            VStack(spacing: 2) {
-                Text("\(summary.received)/\(summary.sent)").font(.headline.monospacedDigit())
-                Text("ردود/محاولات").font(.caption2).foregroundStyle(.secondary)
-            }.frame(maxWidth: .infinity, minHeight: 56)
-                .background(MessiDesign.canvas.opacity(0.65), in: RoundedRectangle(cornerRadius: 12))
-        }.accessibilityIdentifier("gaming-stats")
+            stat("الاستقرار", summary.stabilityPercent, "%")
+            countStat("\(summary.timeoutCount)", "عينات بلا رد (مهلة)")
+            countStat("\(summary.received)/\(summary.sent)", "ردود من المحاولات")
+        }.accessibilityIdentifier(identifier)
+    }
+    private var columns: [GridItem] {
+        typeSize.isAccessibilitySize
+            ? [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)]
+            : [GridItem(.adaptive(minimum: 104), spacing: 8)]
     }
     private func stat(_ title: String, _ value: Double?, _ unit: String) -> some View {
         VStack(spacing: 2) {
@@ -87,48 +247,117 @@ private struct GamingStatsGrid: View {
             }.environment(\.layoutDirection, .leftToRight)
             Text(title).font(.caption2).foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
         }.frame(maxWidth: .infinity, minHeight: 56).padding(.horizontal, 4)
-            .background(MessiDesign.canvas.opacity(0.65), in: RoundedRectangle(cornerRadius: 12))
+            .background(MessiDesign.tile, in: RoundedRectangle(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12)
+                .stroke(MessiDesign.cardBorder, lineWidth: 1))
+            .accessibilityElement(children: .combine)
+    }
+    private func countStat(_ value: String, _ title: String) -> some View {
+        VStack(spacing: 2) {
+            Text(value).font(.headline.monospacedDigit())
+                .environment(\.layoutDirection, .leftToRight)
+            Text(title).font(.caption2).foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+        }.frame(maxWidth: .infinity, minHeight: 56).padding(.horizontal, 4)
+            .background(MessiDesign.tile, in: RoundedRectangle(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12)
+                .stroke(MessiDesign.cardBorder, lineWidth: 1))
             .accessibilityElement(children: .combine)
     }
 }
 
 private struct GamingSamplesChart: View {
     let samples: [Double?]
+    let identifier: String
     var body: some View {
         if samples.contains(where: { $0 != nil }) {
-            Chart {
-                ForEach(Array(samples.enumerated()), id: \.offset) { index, value in
-                    if let value {
-                        LineMark(x: .value("العينة", index + 1), y: .value("ms", value))
-                            .foregroundStyle(MessiDesign.accent)
-                        PointMark(x: .value("العينة", index + 1), y: .value("ms", value))
-                            .foregroundStyle(MessiDesign.nr)
+            VStack(alignment: .leading, spacing: 4) {
+                Chart {
+                    // One series per contiguous reply run: a timeout
+                    // breaks the line instead of being bridged.
+                    ForEach(Array(GamingChartSegments.segments(samples).enumerated()),
+                            id: \.offset) { runIndex, run in
+                        ForEach(run) { point in
+                            LineMark(x: .value("العينة", point.index + 1),
+                                     y: .value("مللي ثانية", point.value),
+                                     series: .value("المقطع", runIndex))
+                                .foregroundStyle(MessiDesign.accent)
+                            PointMark(x: .value("العينة", point.index + 1),
+                                      y: .value("مللي ثانية", point.value))
+                                .foregroundStyle(MessiDesign.nr)
+                        }
                     }
+                    ForEach(GamingChartSegments.timeoutIndices(samples), id: \.self) { index in
+                        PointMark(x: .value("العينة", index + 1),
+                                  y: .value("مللي ثانية", 0))
+                            .foregroundStyle(MessiDesign.danger)
+                            .symbol(.cross)
+                    }
+                }.frame(height: 140)
+                    .chartXAxisLabel("العينة").chartYAxisLabel("ms")
+                    .environment(\.layoutDirection, .leftToRight)
+                    .accessibilityIdentifier(identifier)
+                if samples.contains(where: { $0 == nil }) {
+                    Text("العلامات الحمراء أسفل الرسم عينات بلا رد، والخط ينقطع عندها.")
+                        .font(.caption2).foregroundStyle(.secondary)
                 }
-            }.frame(height: 140)
-                .chartXAxisLabel("العينة").chartYAxisLabel("ms")
-                .environment(\.layoutDirection, .leftToRight)
-                .accessibilityIdentifier("gaming-chart")
+            }
         }
+    }
+}
+
+/// Live readout while measuring: the latest sample even when it
+/// timed out, plus the running median and reply counts.
+private struct GamingLivePing: View {
+    let samples: [Double?]
+    let total: Int
+    let identifier: String
+    var body: some View {
+        let summary = ProbeSummary(samples: samples)
+        VStack(alignment: .leading, spacing: 3) {
+            if let last = samples.last {
+                if let value = last {
+                    Text("البنق الآن: \(gamingNumber(value)) ms")
+                        .font(.title3.bold().monospacedDigit())
+                        .foregroundStyle(MessiDesign.accent)
+                } else {
+                    Text("آخر عينة: بلا رد (مهلة)")
+                        .font(.title3.bold())
+                        .foregroundStyle(MessiDesign.warning)
+                }
+            }
+            Text("العينة \(samples.count) من \(total) · الوسيط حتى الآن \(gamingNumber(summary.median)) ms · ردود \(summary.received) · بلا رد \(summary.timeoutCount)")
+                .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }.accessibilityIdentifier(identifier)
     }
 }
 
 private struct GamingDiagnosisCard: View {
     @ObservedObject var gaming: GamingStore
+    let origins: [GamingStore.Origin]
+    let suffix: String
     var body: some View {
-        if !gaming.diagnosisLines.isEmpty || !gaming.radioLines.isEmpty {
+        if origins.contains(gaming.diagnosisOrigin),
+           !gaming.diagnosisLines.isEmpty || !gaming.radioLines.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
-                MessiSectionHeader(title: "تشخيص مرتبط بإشارة الراوتر", icon: "antenna.radiowaves.left.and.right", tint: MessiDesign.violet)
-                ForEach(gaming.radioLines, id: \.self) { line in
+                MessiSectionHeader(title: "تشخيص مرتبط بإشارة الراوتر",
+                                   icon: "antenna.radiowaves.left.and.right",
+                                   tint: MessiDesign.violet)
+                ForEach(Array(gaming.radioLines.enumerated()), id: \.offset) { _, line in
                     Text(line).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                         .environment(\.layoutDirection, .leftToRight)
                         .frame(maxWidth: .infinity, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                ForEach(gaming.diagnosisLines, id: \.self) { line in
+                ForEach(Array(gaming.diagnosisLines.enumerated()), id: \.offset) { _, line in
                     Text("• " + line).font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-            }.accessibilityIdentifier("gaming-diagnosis")
+            }.accessibilityIdentifier("gaming-diagnosis-\(suffix)")
         }
     }
 }
@@ -136,181 +365,294 @@ private struct GamingDiagnosisCard: View {
 private struct GamingDiscoverySection: View {
     @ObservedObject var store: RouterStore
     @ObservedObject var gaming: GamingStore
+    let suffix: String
+    let onSelect: (DiscoveryResult) -> Void
+    @Environment(\.dynamicTypeSize) private var typeSize
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Divider()
-            MessiSectionHeader(title: "اكتشاف سيرفرات الألعاب", icon: "magnifyingglass", tint: MessiDesign.accent)
-            Text("يفحص كل الوجهات الموثقة للألعاب العشر (Fortnite ثلاث نقاط، Apex وSiege عبر UDP Beacon، وCS2 Relay حي حتى 4 عناوين) بـ\(GamingCatalog.discoverySampleCount) عينات لكل وجهة، ويرتّب حسب فقد الحزم ثم الوسيط ثم التذبذب. الألعاب بلا وجهة موثوقة تظهر صراحة ولا تُرتَّب كسيرفرات، وتقدير المنطقة لا يدخل الترتيب.")
+            MessiSectionHeader(title: "اكتشاف سيرفرات الألعاب",
+                               icon: "magnifyingglass", tint: MessiDesign.accent)
+            Text("يفحص الوجهات الموثقة للألعاب العشر (\(GamingCatalog.discoverySampleCount) عينات لكل وجهة) ويرتّبها بفقد الحزم ثم الوسيط ثم التذبذب. تقدير المنطقة لا يدخل الترتيب، ومن لا وجهة موثوقة له يظهر صراحة.")
                 .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             if gaming.activity == .discovery {
                 ProgressView()
                 Text(gaming.discoveryProgress).font(.caption)
-                    .accessibilityIdentifier("gaming-discovery-progress")
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("gaming-discovery-progress-\(suffix)")
+                if !gaming.discoveryLiveTitle.isEmpty {
+                    GamingLivePing(samples: gaming.discoveryLiveSamples,
+                                   total: GamingCatalog.discoverySampleCount,
+                                   identifier: "gaming-discovery-live-\(suffix)")
+                }
                 Button("إيقاف الاكتشاف", role: .destructive) { gaming.stop() }
                     .buttonStyle(.bordered).controlSize(.large).frame(minHeight: 44)
-                    .accessibilityIdentifier("gaming-discovery-stop")
+                    .accessibilityIdentifier("gaming-discovery-stop-\(suffix)")
             } else {
                 Button("اكتشاف سيرفرات الألعاب") { gaming.runDiscovery() }
-                    .buttonStyle(.borderedProminent).controlSize(.large)
-                    .tint(MessiDesign.accent).foregroundStyle(.black)
+                    .font(.headline)
                     .frame(maxWidth: .infinity, minHeight: 50)
+                    .buttonStyle(ApplyBandStyle(tint: MessiDesign.accent))
                     .disabled(!store.ready || store.probing || gaming.busy)
-                    .accessibilityIdentifier("gaming-discovery-start")
+                    .accessibilityIdentifier("gaming-discovery-start-\(suffix)")
+                GamingLockReason(store: store, gaming: gaming,
+                                 suffix: "discovery-\(suffix)")
             }
-            ForEach(Array(gaming.discoveryResults.enumerated()), id: \.element.id) { index, row in
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 8) {
-                        Text(row.measured ? "\(index + 1)." : "—")
-                            .font(.subheadline.bold().monospacedDigit())
-                            .foregroundStyle(MessiDesign.accent)
-                        Text(row.targetTitle).font(.subheadline.weight(.semibold))
-                        if row.measured && index == gaming.discoveryResults.firstIndex(where: { $0.measured }) {
-                            MessiStatusPill(text: "أفضل سيرفر مكتشف", tint: MessiDesign.accent)
-                        }
-                        Spacer(minLength: 0)
-                        MessiStatusPill(text: row.methodLabel, tint: MessiDesign.blue)
-                    }
-                    Text(row.kindLabel).font(.caption2).foregroundStyle(.secondary)
-                    if row.measured {
-                        Text("وسيط \(gamingNumber(row.summary.median)) ms · متوسط \(gamingNumber(row.summary.average)) ms · أدنى \(gamingNumber(row.summary.minimum)) · أعلى \(gamingNumber(row.summary.maximum)) · تذبذب \(gamingNumber(row.summary.jitter)) ms · فقد \(gamingNumber(row.summary.packetLossPercent))% · استقرار \(gamingNumber(row.summary.stabilityPercent))% · Timeout \(row.summary.timeoutCount)/\(row.summary.sent)")
-                            .font(.caption2.monospacedDigit())
-                    }
-                    if !row.note.isEmpty {
-                        Text(row.note).font(.caption2).foregroundStyle(.secondary)
-                    }
-                }.padding(10).frame(minHeight: 56)
-                    .background(MessiDesign.canvas.opacity(0.65), in: RoundedRectangle(cornerRadius: 12))
-                    .accessibilityIdentifier("gaming-discovery-row-\(row.id)")
+            ForEach(Array(gaming.discoveryResults.enumerated()),
+                    id: \.element.id) { index, row in
+                Button { onSelect(row) } label: { discoveryRow(index, row) }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("gaming-discovery-row-\(suffix)-\(row.id)")
+                    .accessibilityHint("يفتح هذه اللعبة في قسم بنق الألعاب")
             }
+            GamingDiagnosisCard(gaming: gaming, origins: [.discovery],
+                                suffix: "discovery-\(suffix)")
         }
+    }
+
+    private func discoveryRow(_ index: Int, _ row: DiscoveryResult) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if typeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 4) {
+                    rowHead(index, row, horizontal: false)
+                }
+            } else {
+                HStack(spacing: 8) { rowHead(index, row, horizontal: true) }
+            }
+            Text(row.kindLabel).font(.caption2).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if row.measured {
+                Text("الوسيط \(gamingNumber(row.summary.median)) · المتوسط \(gamingNumber(row.summary.average)) · الأدنى \(gamingNumber(row.summary.minimum)) · الأعلى \(gamingNumber(row.summary.maximum)) · التذبذب \(gamingNumber(row.summary.jitter)) مللي ثانية · فقد الحزم \(gamingNumber(row.summary.packetLossPercent))% · الاستقرار \(gamingNumber(row.summary.stabilityPercent))% · بلا رد \(row.summary.timeoutCount)/\(row.summary.sent)")
+                    .font(.caption2.monospacedDigit())
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if !row.note.isEmpty {
+                Text(row.note).font(.caption2).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }.gamingTile(tint: MessiDesign.accent,
+                     selected: gaming.discoveryBestID == row.id)
+    }
+
+    @ViewBuilder private func rowHead(_ index: Int, _ row: DiscoveryResult,
+                                      horizontal: Bool) -> some View {
+        HStack(spacing: 8) {
+            Text(row.measured ? "\(index + 1)." : "—")
+                .font(.subheadline.bold().monospacedDigit())
+                .foregroundStyle(MessiDesign.accent)
+            Text(row.targetTitle).font(.subheadline.weight(.semibold))
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        if gaming.discoveryBestID == row.id {
+            MessiStatusPill(text: "الأفضل في هذا الاكتشاف", tint: MessiDesign.accent)
+        }
+        if horizontal { Spacer(minLength: 0) }
+        MessiStatusPill(text: row.methodLabel, tint: MessiDesign.blue)
     }
 }
 
 struct GamingPingView: View {
     @ObservedObject var store: RouterStore
     @ObservedObject var gaming: GamingStore
-    @State private var game: GamingGame = .fortnite
-    @State private var targetID: String?
-    @State private var method: ProbeKind = .icmp
-    @State private var label = ""
+    @Binding var game: GamingGame
+    @Binding var targetID: String?
+    @Binding var method: ProbeKind
+    @Binding var label: String
+    @Binding var selectedRecordID: String?
+    let onSelectDiscovery: (DiscoveryResult) -> Void
     @State private var showClear = false
-    @State private var selectedRecord: UUID?
 
     private var targets: [GamingTarget] {
         let relays = (gaming.relays[game] ?? []).map { $0.target(game: game) }
         return relays + GamingCatalog.targets(for: game)
     }
-    private var target: GamingTarget {
-        targets.first { $0.id == targetID } ?? targets[0]
+    private var target: GamingTarget? {
+        targets.first { $0.id == targetID } ?? targets.first
+    }
+    private var canMeasure: Bool {
+        store.ready && !store.probing && !gaming.busy && target != nil
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            MessiSectionHeader(title: "Gaming Ping", icon: "gamecontroller", tint: MessiDesign.accent)
-            Text("قياس فعلي من جهازك عبر Wi-Fi: \(GamingCatalog.sampleCount) عينة لكل اختبار. نوع القياس ووجهته موضحان دائمًا، والتقدير لا يُعرض كسيرفر لعبة.")
+            Text("قياس فعلي من جهازك عبر Wi-Fi الراوتر: \(GamingCatalog.sampleCount) عينة لكل اختبار، ونوع الوجهة موضح دائمًا فلا يُعرض التقدير كسيرفر لعبة.")
                 .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             Picker("اللعبة", selection: $game) {
                 ForEach(GamingGame.allCases) { Text($0.title).tag($0) }
             }.pickerStyle(.menu).frame(minHeight: 44)
                 .accessibilityIdentifier("gaming-game-picker")
                 .onChange(of: game) { _ in
                     targetID = nil
-                    method = targets[0].methods[0]
-                    if game.steamAppID != nil && gaming.relays[game] == nil {
+                    if let first = targets.first { method = first.methods[0] }
+                    if game.steamAppID != nil, gaming.relays[game] == nil,
+                       !gaming.busy {
                         gaming.fetchRelays(for: game)
                     }
                 }
             Text(game.evidenceNote).font(.caption).foregroundStyle(.secondary)
-            if game.steamAppID != nil {
-                HStack(spacing: 8) {
-                    Button("تحديث عناوين Relay") { gaming.fetchRelays(for: game) }
-                        .buttonStyle(.bordered).frame(minHeight: 44)
-                        .disabled(gaming.busy)
-                        .accessibilityIdentifier("gaming-fetch-relays")
-                    if !gaming.relayMessage.isEmpty {
-                        Text(gaming.relayMessage).font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if game.steamAppID != nil { relayControls }
+            if let target {
+                Picker("الوجهة", selection: Binding(
+                    get: { target.id }, set: { targetID = $0 })) {
+                    ForEach(targets) { Text($0.title).tag($0.id) }
+                }.pickerStyle(.menu).frame(minHeight: 44)
+                    .accessibilityIdentifier("gaming-target-picker")
+                    .onChange(of: targetID) { _ in
+                        if !target.methods.contains(method) {
+                            method = target.methods[0]
+                        }
                     }
-                }
+                targetBadge(target)
+                methodControl(target)
+                Text(method.explanation).font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                Label("لا عناوين وسيط مجلوبة بعد لهذه اللعبة. اجلبها حيًا أولًا؛ لا يُعرض تقدير منطقة بدلًا منها.",
+                      systemImage: "server.rack")
+                    .font(.caption).foregroundStyle(MessiDesign.warning)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("gaming-no-relays")
             }
-            Picker("الوجهة", selection: Binding(get: { target.id }, set: { targetID = $0 })) {
-                ForEach(targets) { Text($0.title).tag($0.id) }
-            }.pickerStyle(.menu).frame(minHeight: 44)
-                .accessibilityIdentifier("gaming-target-picker")
-                .onChange(of: targetID) { _ in
-                    if !target.methods.contains(method) { method = target.methods[0] }
-                }
-            targetBadge
-            Picker("نوع القياس", selection: $method) {
-                ForEach(target.methods, id: \.self) { Text($0.rawValue).tag($0) }
-            }.pickerStyle(.segmented).frame(minHeight: 44)
-                .accessibilityIdentifier("gaming-method-picker")
-            Text(method.explanation).font(.caption).foregroundStyle(.secondary)
-            TextField("وصف التجربة مثل قرب النافذة", text: $label)
+            TextField("وصف التجربة، مثل: قرب النافذة", text: $label)
                 .textFieldStyle(.roundedBorder).disabled(gaming.busy)
-            if gaming.activity == .ping {
+                .accessibilityIdentifier("gaming-label")
+            if gaming.activity == .ping, gaming.resultOrigin == .ping {
                 ProgressView(value: Double(gaming.samples.count),
                              total: Double(GamingCatalog.sampleCount))
-                Text("العينة \(gaming.samples.count) من \(GamingCatalog.sampleCount)")
-                    .font(.caption.monospacedDigit())
-                if let live = gaming.samples.last ?? nil {
-                    Text("Ping مباشر: \(gamingNumber(live)) ms")
-                        .font(.title3.bold().monospacedDigit()).foregroundStyle(MessiDesign.accent)
-                        .accessibilityIdentifier("gaming-live-ping")
-                }
+                GamingLivePing(samples: gaming.samples,
+                               total: GamingCatalog.sampleCount,
+                               identifier: "gaming-live-ping")
                 Button("إيقاف الاختبار", role: .destructive) { gaming.stop() }
                     .buttonStyle(.bordered).controlSize(.large).frame(minHeight: 44)
                     .accessibilityIdentifier("gaming-stop")
             } else {
                 Button("بدء القياس (\(GamingCatalog.sampleCount) عينة)") {
-                    selectedRecord = nil
-                    gaming.runPing(target: target, method: method, label: label)
-                }.buttonStyle(.borderedProminent).controlSize(.large)
-                    .tint(MessiDesign.accent).foregroundStyle(.black)
+                    guard let target else { return }
+                    selectedRecordID = nil
+                    gaming.runPing(target: target, method: method,
+                                   label: label, origin: .ping)
+                }.font(.headline)
                     .frame(maxWidth: .infinity, minHeight: 50)
-                    .disabled(!store.ready || store.probing || gaming.busy)
+                    .buttonStyle(ApplyBandStyle(tint: MessiDesign.accent))
+                    .disabled(!canMeasure)
                     .accessibilityIdentifier("gaming-start")
+                if target == nil {
+                    Text("زر القياس مقفل حتى تُجلب عناوين الوسيط حيًا.")
+                        .font(.caption).foregroundStyle(MessiDesign.warning)
+                }
+                GamingLockReason(store: store, gaming: gaming, suffix: "ping")
             }
-            GamingLockReason(store: store, gaming: gaming)
-            if !gaming.samples.isEmpty {
-                GamingStatsGrid(summary: gaming.summary)
-                Text(ProbeSummary.stabilityDefinition + " مهلة Timeout: \(method.timeoutSeconds) ثوانٍ لكل عينة بهذه الطريقة.")
+            if gaming.resultOrigin == .ping, !gaming.samples.isEmpty,
+               let measured = gaming.resultTarget {
+                Text("نتيجة \(measured.title) — \(gaming.resultMethod.label)")
+                    .font(.subheadline.weight(.semibold))
+                    .fixedSize(horizontal: false, vertical: true)
+                GamingStatsGrid(summary: gaming.summary,
+                                identifier: "gaming-stats-ping")
+                Text(ProbeSummary.stabilityDefinition
+                     + " مهلة كل عينة بهذه الطريقة \(gaming.resultMethod.timeoutSeconds) ثوانٍ.")
                     .font(.caption2).foregroundStyle(.secondary)
-                GamingSamplesChart(samples: gaming.samples)
+                    .fixedSize(horizontal: false, vertical: true)
+                GamingSamplesChart(samples: gaming.samples,
+                                   identifier: "gaming-chart-ping")
+                if !gaming.dnsNote.isEmpty {
+                    Text(gaming.dnsResolutionMS.map {
+                        "زمن حل الأسماء: \(gamingNumber($0)) مللي ثانية — " + gaming.dnsNote
+                    } ?? gaming.dnsNote)
+                        .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("gaming-dns-resolution")
+                }
             }
-            if !gaming.dnsNote.isEmpty {
-                Text(gaming.dnsResolutionMS.map { "زمن حل DNS: \(gamingNumber($0)) ms — " + gaming.dnsNote } ?? gaming.dnsNote)
-                    .font(.caption).foregroundStyle(.secondary)
-                    .accessibilityIdentifier("gaming-dns-resolution")
-            }
-            if !gaming.message.isEmpty {
-                Text(gaming.message).font(.caption).foregroundStyle(MessiDesign.warning)
-                    .accessibilityIdentifier("gaming-message")
-            }
-            GamingDiagnosisCard(gaming: gaming)
-            GamingDiscoverySection(store: store, gaming: gaming)
+            GamingMessageView(gaming: gaming, origins: [.ping, .discovery],
+                              suffix: "ping")
+            GamingDiagnosisCard(gaming: gaming, origins: [.ping], suffix: "ping")
+            GamingDiscoverySection(store: store, gaming: gaming, suffix: "ping",
+                                   onSelect: onSelectDiscovery)
             history
-        }.surface(tint: MessiDesign.accent)
+        }.glowCard(tint: MessiDesign.accent)
+            .onAppear {
+                if let target, !target.methods.contains(method) {
+                    method = target.methods[0]
+                }
+            }
             .confirmationDialog("مسح الاختبارات المحفوظة؟", isPresented: $showClear) {
-                Button("مسح", role: .destructive) { store.clearGames(); selectedRecord = nil }
+                Button("مسح", role: .destructive) {
+                    store.clearGames(); selectedRecordID = nil
+                }
             }
     }
 
-    private var targetBadge: some View {
+    private var relayControls: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button("تحديث عناوين الوسيط حيًا") { gaming.fetchRelays(for: game) }
+                .buttonStyle(.bordered).frame(minHeight: 44)
+                .disabled(gaming.busy || store.probing)
+                .accessibilityIdentifier("gaming-fetch-relays")
+            if gaming.busy || store.probing {
+                Text(gaming.busy ? gaming.activity.label + "؛ انتظر انتهاءه."
+                                 : "قياس آخر جارٍ الآن؛ انتظر انتهاءه.")
+                    .font(.caption).foregroundStyle(MessiDesign.warning)
+            }
+            if !gaming.relayMessage.isEmpty {
+                Text(gaming.relayMessage).font(.caption)
+                    .foregroundStyle(relayTint)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("gaming-relay-message")
+            }
+        }
+    }
+    private var relayTint: Color {
+        switch gaming.relayMessageKind {
+        case .success: return MessiDesign.accent
+        case .info: return MessiDesign.blue
+        case .warning: return MessiDesign.warning
+        }
+    }
+
+    @ViewBuilder private func methodControl(_ target: GamingTarget) -> some View {
+        if target.methods.count > 1 {
+            Picker("نوع القياس", selection: $method) {
+                ForEach(target.methods, id: \.self) { Text($0.label).tag($0) }
+            }.pickerStyle(.segmented).frame(minHeight: 44)
+                .accessibilityIdentifier("gaming-method-picker")
+        } else {
+            // One possible method is a fact, not a choice.
+            HStack(spacing: 8) {
+                Text("نوع القياس").font(.subheadline).foregroundStyle(.secondary)
+                MessiStatusPill(text: target.methods[0].label, tint: MessiDesign.blue)
+                Spacer(minLength: 0)
+            }.frame(minHeight: 44)
+                .accessibilityIdentifier("gaming-method-single")
+        }
+    }
+
+    private func targetBadge(_ target: GamingTarget) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             MessiStatusPill(text: target.kind.label,
-                            tint: target.kind.isEstimate ? MessiDesign.warning : MessiDesign.accent)
+                            tint: target.kind.isEstimate
+                                ? MessiDesign.warning : MessiDesign.accent)
             Text(target.targetDescription).font(.caption.monospacedDigit())
                 .environment(\.layoutDirection, .leftToRight)
                 .textSelection(.enabled)
             if let city = target.city {
-                Text("المدينة: \(city.title) — \(city.country)").font(.caption).foregroundStyle(.secondary)
+                Text("المدينة: \(city.title) — \(city.country)")
+                    .font(.caption).foregroundStyle(.secondary)
             }
             if let region = target.region {
                 Text("المنطقة: \(region)").font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let type = target.serverTypeLabel {
+                Text("نوع الوجهة: \(type)").font(.caption2).foregroundStyle(.secondary)
             }
             if let source = target.sourceName {
-                Text("المصدر: \(source)\(target.verifiedAt.map { " · تحقق \($0)" } ?? "")\(target.serverType.map { " · النوع \($0)" } ?? "")")
+                Text("المصدر: \(source)\(target.verifiedAt.map { " · تحقق \($0)" } ?? "")")
                     .font(.caption2).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             if let url = target.sourceURL {
                 Text(url).font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
@@ -323,64 +665,78 @@ struct GamingPingView: View {
 
     private var history: some View {
         Group {
-            if let current = store.gameRecords.first(where: { $0.id == selectedRecord })
+            if let current = store.gameRecords.first(
+                where: { $0.id.uuidString == selectedRecordID })
                 ?? store.gameRecords.first {
                 Divider()
-                MessiSectionHeader(title: "السجل والمقارنة", icon: "chart.bar", tint: MessiDesign.blue)
+                MessiSectionHeader(title: "السجل والمقارنة", icon: "chart.bar",
+                                   tint: MessiDesign.blue)
                 Text(recordTitle(current)).font(.subheadline.weight(.semibold))
-                GamingStatsGrid(summary: current.summary)
-                GamingSamplesChart(samples: current.samples)
-                let ranked = current.ranked(store.gameRecords).prefix(5)
+                    .fixedSize(horizontal: false, vertical: true)
+                GamingStatsGrid(summary: current.summary,
+                                identifier: "gaming-stats-history")
+                GamingSamplesChart(samples: current.samples,
+                                   identifier: "gaming-chart-history")
+                let ranked = Array(current.ranked(store.gameRecords).prefix(5))
                 if ranked.count > 1 {
-                    Text("الأفضل بين قياسات متماثلة الوجهة والطريقة والعدد والسياق:")
+                    Text("الأفضل بين قياسات اللعبة والوجهة والطريقة والعدد وسياق الإشارة أنفسهم:")
                         .font(.caption).foregroundStyle(.secondary)
-                    ForEach(Array(ranked)) { row in
-                        HStack {
+                        .fixedSize(horizontal: false, vertical: true)
+                    ForEach(ranked) { row in
+                        HStack(spacing: 8) {
                             Text(recordName(row)).font(.caption.weight(.semibold))
                                 .foregroundStyle(MessiDesign.accent)
-                            Spacer()
-                            Text("وسيط \(gamingNumber(row.summary.median)) ms · فقد \(gamingNumber(row.summary.packetLossPercent))%")
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 0)
+                            Text("الوسيط \(gamingNumber(row.summary.median)) مللي ثانية · فقد الحزم \(gamingNumber(row.summary.packetLossPercent))%")
                                 .font(.caption.monospacedDigit())
+                                .fixedSize(horizontal: false, vertical: true)
                         }.frame(minHeight: 44)
                     }
+                } else {
+                    Text("لا قياسات متماثلة كافية للمقارنة بعد؛ المقارنة لا تخلط ألعابًا أو وجهات أو طرقًا مختلفة.")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 DisclosureGroup("كل الاختبارات المحفوظة (\(store.gameRecords.count))") {
                     ForEach(store.gameRecords) { row in
-                        Button { selectedRecord = row.id } label: {
+                        Button { selectedRecordID = row.id.uuidString } label: {
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(recordName(row)).font(.caption.weight(.semibold))
-                                Text(recordTitle(row)).font(.caption2).foregroundStyle(.secondary)
-                                Text("وسيط \(gamingNumber(row.summary.median)) ms · متوسط \(gamingNumber(row.summary.average)) ms · P95 \(gamingNumber(row.summary.p95)) ms · تذبذب \(gamingNumber(row.summary.jitter)) ms · فقد \(gamingNumber(row.summary.packetLossPercent))%")
+                                    .fixedSize(horizontal: false, vertical: true)
+                                Text(recordTitle(row)).font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                Text("الوسيط \(gamingNumber(row.summary.median)) · المتوسط \(gamingNumber(row.summary.average)) · المئوي 95 \(gamingNumber(row.summary.p95)) · التذبذب \(gamingNumber(row.summary.jitter)) مللي ثانية · فقد الحزم \(gamingNumber(row.summary.packetLossPercent))%")
                                     .font(.caption2.monospacedDigit())
-                            }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }.frame(maxWidth: .infinity, minHeight: 44,
+                                    alignment: .leading)
                         }.buttonStyle(.plain)
+                            .accessibilityIdentifier("gaming-history-\(row.id.uuidString)")
                         Divider()
                     }
-                    Text("مقارنة أوسع (كل الوجهات، مرتّبة بفقد الحزم ثم الوسيط — انتبه لاختلاف نوع الوجهة والطريقة):")
-                        .font(.caption).foregroundStyle(.secondary)
-                    ForEach(store.gameRecords.sorted {
-                        let a = $0.summary, b = $1.summary
-                        if a.packetLossPercent != b.packetLossPercent {
-                            return (a.packetLossPercent ?? 100) < (b.packetLossPercent ?? 100)
-                        }
-                        return (a.median ?? .infinity) < (b.median ?? .infinity)
-                    }.prefix(10)) { row in
-                        Text("\(recordName(row)) · \(row.targetKind?.label ?? row.kind.rawValue) · وسيط \(gamingNumber(row.summary.median)) ms · فقد \(gamingNumber(row.summary.packetLossPercent))% · استقرار \(gamingNumber(row.summary.stabilityPercent))%")
-                            .font(.caption2.monospacedDigit()).frame(minHeight: 44)
+                    Button("حذف نتائج الجهاز", role: .destructive) {
+                        showClear = true
+                    }.frame(minHeight: 44).disabled(gaming.busy)
+                    if gaming.busy {
+                        Text(gaming.activity.label + "؛ الحذف مقفل حتى ينتهي.")
+                            .font(.caption).foregroundStyle(MessiDesign.warning)
                     }
-                    Button("حذف نتائج الجهاز", role: .destructive) { showClear = true }
-                        .frame(minHeight: 44)
                 }.font(.subheadline)
             }
         }
     }
 
     private func recordName(_ record: GameRecord) -> String {
-        (record.label.isEmpty ? (record.serverTitle ?? record.kind.rawValue) : record.label)
+        (record.label.isEmpty ? (record.serverTitle ?? record.kind.label)
+                              : record.label)
             + " · " + record.date.formatted(date: .abbreviated, time: .shortened)
     }
     private func recordTitle(_ record: GameRecord) -> String {
-        var parts = [record.kind.rawValue, record.target, "\(record.samples.count) عينة"]
+        var parts = [record.gameTitle, record.serverTitle,
+                     record.kind.label, record.target,
+                     "\(record.samples.count) عينة"].compactMap { $0 }
         if let kind = record.targetKind { parts.append(kind.label) }
         if let city = record.cityTitle { parts.append(city) }
         return parts.joined(separator: " · ")
@@ -390,106 +746,195 @@ struct GamingPingView: View {
 struct GamingServersView: View {
     @ObservedObject var store: RouterStore
     @ObservedObject var gaming: GamingStore
-    @State private var method: ProbeKind = .icmp
+    @Binding var method: ProbeKind
+    let onSelectEntry: (GameServerEntry) -> Void
+    let onSelectDiscovery: (DiscoveryResult) -> Void
+    @State private var selectedCity: GamingCity?
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            MessiSectionHeader(title: "Servers — المدن والخوادم", icon: "server.rack", tint: MessiDesign.nr)
-            Text("لا توجد سيرفرات Speedtest عامة قابلة للدمج قانونيًا في هذه المدن: ترخيص Ookla يمنع، وFast.com بلا واجهة. نقاط Cloudflare تعمل بـAnycast لأقرب نقطة فقط، فلا يمكن استهداف مدينة منفردة؛ القياس يذهب لأقرب نقطة وتظهر نتيجته كما هي.")
+            Text("لا توجد خوادم سرعة عامة يمكن دمجها قانونيًا في هذه المدن، ونقاط Cloudflare تجيب من الأقرب إليك فقط فلا يمكن استهداف مدينة منفردة. اضغط أي مدينة أو وجهة لعرض تفاصيلها.")
                 .font(.caption).foregroundStyle(.secondary)
-            ForEach(GamingCity.allCases) { city in
-                HStack(alignment: .top, spacing: 10) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("\(city.title) — \(city.country)").font(.subheadline.weight(.semibold))
-                        if let pop = city.cloudflarePoP {
-                            Text("نقطة Cloudflare موجودة (\(pop)) — تُقاس فقط إن كانت الأقرب إليك")
-                                .font(.caption).foregroundStyle(.secondary)
-                        } else {
-                            Text("لا نقطة Cloudflare في أبوظبي — الأقرب غالبًا دبي، ولا يُدّعى قياس أبوظبي")
-                                .font(.caption).foregroundStyle(MessiDesign.warning)
-                        }
-                    }
-                    Spacer(minLength: 0)
-                    MessiStatusPill(text: city.cloudflarePoP ?? "لا PoP",
-                                    tint: city.cloudflarePoP == nil ? MessiDesign.warning : MessiDesign.nr)
-                }.padding(10).frame(minHeight: 56)
-                    .background(MessiDesign.canvas.opacity(0.65), in: RoundedRectangle(cornerRadius: 12))
-                    .accessibilityIdentifier("servers-city-\(city.rawValue)")
-            }
+                .fixedSize(horizontal: false, vertical: true)
             Divider()
-            MessiSectionHeader(title: "قياس أقرب نقطة", icon: "waveform.path.ecg", tint: MessiDesign.blue)
+            MessiSectionHeader(title: "قياس أقرب نقطة", icon: "waveform.path.ecg",
+                               tint: MessiDesign.blue)
             Picker("نوع القياس", selection: $method) {
-                ForEach(GamingCatalog.cloudflareNearest.methods, id: \.self) { Text($0.rawValue).tag($0) }
-            }.pickerStyle(.segmented).frame(minHeight: 44)
-            Text(method.explanation + " · الوجهة \(GamingCatalog.cloudflareNearest.targetDescription)")
-                .font(.caption).foregroundStyle(.secondary)
-            measureButton(target: GamingCatalog.cloudflareNearest, title: "قياس أقرب نقطة Cloudflare")
-            ForEach(GamingCatalog.dnsResolvers) { resolver in
-                measureButton(target: resolver, title: "قياس \(resolver.title) (UDP DNS)")
-            }
-            Divider()
-            MessiSectionHeader(title: "وجهات ألعاب موثقة", icon: "gamecontroller", tint: MessiDesign.accent)
-            Text("الوجهات الموثقة من قاعدة GameServers.json (تحقق \(GamingCatalog.verifiedAt)): Fortnite ثلاث نقاط ICMP، Apex وSiege عبر UDP Beacon لمنطقة الاستضافة، وCS2 Valve Relay حي في دبي/الفجيرة. بقية الألعاب الست بلا وجهة موثوقة وتُعرض تقدير منطقة موسومًا فقط.")
-                .font(.caption).foregroundStyle(.secondary)
-            ForEach(GamingCatalog.entries) { entry in
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 8) {
-                        Text(entry.gameValue?.title ?? entry.game).font(.subheadline.weight(.semibold))
-                        Spacer(minLength: 0)
-                        MessiStatusPill(text: entry.measurable ? (entry.availability == "live" ? "حي" : "قابل للقياس") : "لا وجهة موثوقة",
-                                        tint: entry.measurable ? MessiDesign.accent : MessiDesign.warning)
-                    }
-                    Text("\(entry.region)\(entry.city.map { " — \($0)" } ?? "") · \(entry.serverType)\(entry.protocolName.map { " · \($0)" } ?? "")\(entry.port.map { ":\($0)" } ?? "")")
-                        .font(.caption).foregroundStyle(.secondary)
-                    if let host = entry.host {
-                        Text(host).font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
-                            .environment(\.layoutDirection, .leftToRight)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .textSelection(.enabled)
-                    }
-                    Text("المصدر: \(entry.source) · تحقق \(entry.verifiedAt)")
-                        .font(.caption2).foregroundStyle(.secondary)
-                    if !entry.note.isEmpty {
-                        Text(entry.note).font(.caption2).foregroundStyle(.secondary)
-                    }
-                }.padding(10).frame(minHeight: 56)
-                    .background(MessiDesign.canvas.opacity(0.65), in: RoundedRectangle(cornerRadius: 12))
-                    .accessibilityIdentifier("servers-entry-\(entry.id)")
-            }
-            GamingDiscoverySection(store: store, gaming: gaming)
-            GamingDiagnosisCard(gaming: gaming)
-            if gaming.activity == .ping {
-                ProgressView(value: Double(gaming.samples.count),
-                             total: Double(GamingCatalog.sampleCount))
-                if let live = gaming.samples.last ?? nil {
-                    Text("Ping مباشر: \(gamingNumber(live)) ms")
-                        .font(.title3.bold().monospacedDigit()).foregroundStyle(MessiDesign.accent)
-                        .accessibilityIdentifier("servers-live-ping")
+                ForEach(GamingCatalog.cloudflareNearest.methods, id: \.self) {
+                    Text($0.label).tag($0)
                 }
-                Button("إيقاف الاختبار", role: .destructive) { gaming.stop() }
-                    .buttonStyle(.bordered).frame(minHeight: 44)
-                    .accessibilityIdentifier("servers-stop")
+            }.pickerStyle(.segmented).frame(minHeight: 44)
+                .accessibilityIdentifier("servers-method-picker")
+            Text(method.explanation + " الوجهة: "
+                 + GamingCatalog.cloudflareNearest.targetDescription)
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            measureButton(target: GamingCatalog.cloudflareNearest,
+                          title: "قياس أقرب نقطة Cloudflare")
+            ForEach(GamingCatalog.dnsResolvers) { resolver in
+                measureButton(target: resolver,
+                              title: "قياس \(resolver.title) (أسماء عبر UDP)")
             }
-            GamingLockReason(store: store, gaming: gaming)
-            if !gaming.samples.isEmpty {
-                GamingStatsGrid(summary: gaming.summary)
-                GamingSamplesChart(samples: gaming.samples)
+            // Feedback sits directly under the buttons that produce
+            // it, never below the city and destination lists.
+            feedback
+            Divider()
+            MessiSectionHeader(title: "المدن ونقاط Cloudflare", icon: "mappin.and.ellipse",
+                               tint: MessiDesign.nr)
+            ForEach(GamingCity.allCases) { city in
+                Button { selectedCity = city } label: { cityRow(city) }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("servers-city-" + city.rawValue)
+                    .accessibilityHint("يعرض تفاصيل نقطة هذه المدينة")
             }
-            if !gaming.message.isEmpty {
-                Text(gaming.message).font(.caption).foregroundStyle(MessiDesign.warning)
+            if let city = selectedCity { cityDetail(city) }
+            Divider()
+            MessiSectionHeader(title: "وجهات ألعاب موثقة", icon: "gamecontroller",
+                               tint: MessiDesign.accent)
+            Text("من قاعدة الوجهات الموثقة (تحقق \(GamingCatalog.verifiedAt)). اضغط أي وجهة لفتحها في قسم بنق الألعاب.")
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            ForEach(GamingCatalog.entries) { entry in
+                Button { onSelectEntry(entry) } label: { entryRow(entry) }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("servers-entry-" + entry.id)
+                    .accessibilityHint("يفتح هذه اللعبة في قسم بنق الألعاب")
             }
-        }.surface(tint: MessiDesign.nr)
+            GamingDiscoverySection(store: store, gaming: gaming, suffix: "servers",
+                                   onSelect: onSelectDiscovery)
+            GamingMessageView(gaming: gaming, origins: [.discovery],
+                              suffix: "servers-discovery")
+        }.glowCard(tint: MessiDesign.nr)
     }
 
-    private func measureButton(target: GamingTarget, title: String) -> some View {
+    @ViewBuilder private var feedback: some View {
+        if gaming.activity == .ping, gaming.resultOrigin == .servers {
+            ProgressView(value: Double(gaming.samples.count),
+                         total: Double(GamingCatalog.sampleCount))
+            GamingLivePing(samples: gaming.samples,
+                           total: GamingCatalog.sampleCount,
+                           identifier: "servers-live-ping")
+            Button("إيقاف الاختبار", role: .destructive) { gaming.stop() }
+                .buttonStyle(.bordered).frame(minHeight: 44)
+                .accessibilityIdentifier("servers-stop")
+        }
+        GamingLockReason(store: store, gaming: gaming, suffix: "servers")
+        if gaming.resultOrigin == .servers, !gaming.samples.isEmpty,
+           let measured = gaming.resultTarget {
+            Text("نتيجة \(measured.title) — \(gaming.resultMethod.label)")
+                .font(.subheadline.weight(.semibold))
+                .fixedSize(horizontal: false, vertical: true)
+            GamingStatsGrid(summary: gaming.summary,
+                            identifier: "gaming-stats-servers")
+            GamingSamplesChart(samples: gaming.samples,
+                               identifier: "gaming-chart-servers")
+        }
+        GamingMessageView(gaming: gaming, origins: [.servers], suffix: "servers")
+        GamingDiagnosisCard(gaming: gaming, origins: [.servers], suffix: "servers")
+    }
+
+    private func cityRow(_ city: GamingCity) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text("\(city.title) — \(city.country)")
+                    .font(.subheadline.weight(.semibold))
+                    .fixedSize(horizontal: false, vertical: true)
+                if let pop = city.cloudflarePoP {
+                    Text("توجد نقطة Cloudflare (\(pop))، وتُقاس فقط إن كانت الأقرب إليك")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    Text("لا نقطة Cloudflare في أبوظبي؛ الأقرب غالبًا دبي، ولا يُدّعى قياس أبوظبي")
+                        .font(.caption).foregroundStyle(MessiDesign.warning)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Spacer(minLength: 0)
+            MessiStatusPill(text: city.cloudflarePoP ?? "لا نقطة",
+                            tint: city.cloudflarePoP == nil
+                                ? MessiDesign.warning : MessiDesign.nr)
+        }.gamingTile(tint: MessiDesign.nr, selected: selectedCity == city)
+    }
+
+    private func cityDetail(_ city: GamingCity) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(city.cloudflarePoP == nil
+                 ? "\(city.title): لا نقطة Cloudflare فيها، فأي قياس يذهب لأقرب نقطة أخرى ولا يمثل \(city.title)."
+                 : "\(city.title): توجد نقطة Cloudflare (\(city.cloudflarePoP ?? ""))، لكن القياس يذهب دائمًا لأقرب نقطة إليك فعليًا وقد لا تكون \(city.title).")
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            measureButton(target: GamingCatalog.cloudflareNearest,
+                          title: "قياس أقرب نقطة إليّ الآن",
+                          identifier: "servers-measure-nearest-city")
+        }.gamingTile(tint: MessiDesign.blue, selected: true)
+            .accessibilityIdentifier("servers-city-detail")
+    }
+
+    private func entryRow(_ entry: GameServerEntry) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if typeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 4) {
+                    entryHead(entry, horizontal: false)
+                }
+            } else {
+                HStack(spacing: 8) { entryHead(entry, horizontal: true) }
+            }
+            Text("\(entry.region)\(entry.city.map { " — \($0)" } ?? "") · \(entry.serverTypeLabel)\(entry.protocolName.map { " · \($0)" } ?? "")\(entry.port.map { ":\($0)" } ?? "")")
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if let host = entry.host {
+                Text(host).font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                    .environment(\.layoutDirection, .leftToRight)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .textSelection(.enabled)
+            }
+            Text("المصدر: \(entry.source) · تحقق \(entry.verifiedAt)")
+                .font(.caption2).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if !entry.note.isEmpty {
+                Text(entry.note).font(.caption2).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }.gamingTile(tint: MessiDesign.accent)
+    }
+
+    @ViewBuilder private func entryHead(_ entry: GameServerEntry,
+                                        horizontal: Bool) -> some View {
+        Text(entry.gameValue?.title ?? entry.game)
+            .font(.subheadline.weight(.semibold))
+            .fixedSize(horizontal: false, vertical: true)
+        if horizontal { Spacer(minLength: 0) }
+        MessiStatusPill(text: entryBadge(entry),
+                        tint: entry.measurable
+                            ? MessiDesign.accent : MessiDesign.warning)
+    }
+
+    /// «Live» is claimed only after addresses were actually
+    /// fetched; before that the badge says how they arrive.
+    private func entryBadge(_ entry: GameServerEntry) -> String {
+        guard entry.measurable else { return "تقدير منطقة فقط" }
+        if entry.availability == "live" {
+            if let game = entry.gameValue,
+               let relays = gaming.relays[game], !relays.isEmpty {
+                return "عناوين مجلوبة: \(relays.count)"
+            }
+            return "يُجلب حيًا عند الطلب"
+        }
+        return "قابل للقياس"
+    }
+
+    private func measureButton(target: GamingTarget, title: String,
+                               identifier: String? = nil) -> some View {
         Button(title) {
             gaming.runPing(target: target,
-                           method: target.methods.contains(method) ? method : target.methods[0],
-                           label: target.title)
+                           method: target.methods.contains(method)
+                               ? method : target.methods[0],
+                           label: target.title, origin: .servers)
         }.buttonStyle(.bordered).controlSize(.large)
             .frame(maxWidth: .infinity, minHeight: 48)
             .disabled(!store.ready || store.probing || gaming.busy)
-            .accessibilityIdentifier("servers-measure-\(target.id)")
+            .accessibilityIdentifier(identifier ?? "servers-measure-\(target.id)")
     }
 }
 
@@ -498,68 +943,73 @@ struct GamingSpeedtestView: View {
     @ObservedObject var gaming: GamingStore
     @State private var confirmData = false
     @State private var showClear = false
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            MessiSectionHeader(title: "Speedtest داخلي", icon: "speedometer", tint: MessiDesign.orange)
-            MessiStatusPill(text: "المصدر: " + CloudflareSpeed.sourceLabel, tint: MessiDesign.orange)
+            MessiStatusPill(text: "المصدر: " + CloudflareSpeed.sourceLabel,
+                            tint: MessiDesign.orange)
             Text(CloudflareSpeed.disclaimer).font(.caption).foregroundStyle(.secondary)
-            Text("يستهلك الاختبار حتى \(CloudflareSpeed.maximumBytes / 1_000_000) MB تقريبًا من بياناتك، ويعمل عبر Wi-Fi الراوتر فقط، ولا يعمل مع قياس Ping في الوقت نفسه.")
+                .fixedSize(horizontal: false, vertical: true)
+            Text("يستهلك الاختبار حتى \(CloudflareSpeed.maximumBytes / 1_000_000) ميغابايت تقريبًا من بياناتك، ويعمل عبر Wi-Fi الراوتر فقط، ولا يعمل مع قياس آخر في الوقت نفسه.")
                 .font(.caption).foregroundStyle(MessiDesign.warning)
+                .fixedSize(horizontal: false, vertical: true)
             if gaming.activity == .speedtest {
                 ProgressView(value: gaming.speedProgress)
                 Text(gaming.speedPhase).font(.caption)
+                    .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("speedtest-phase")
                 Button("إيقاف الاختبار", role: .destructive) { gaming.stop() }
                     .buttonStyle(.bordered).controlSize(.large).frame(minHeight: 44)
                     .accessibilityIdentifier("speedtest-stop")
             } else {
                 Button("بدء قياس السرعة") { confirmData = true }
-                    .buttonStyle(.borderedProminent).controlSize(.large)
-                    .tint(MessiDesign.orange).foregroundStyle(.black)
+                    .font(.headline)
                     .frame(maxWidth: .infinity, minHeight: 50)
+                    .buttonStyle(ApplyBandStyle(tint: MessiDesign.orange))
                     .disabled(!store.ready || store.probing || gaming.busy)
                     .accessibilityIdentifier("speedtest-start")
+                GamingLockReason(store: store, gaming: gaming, suffix: "speed")
             }
-            GamingLockReason(store: store, gaming: gaming)
             if let record = gaming.lastSpeed {
                 resultCard(record)
             }
-            GamingDiagnosisCard(gaming: gaming)
-            if !gaming.message.isEmpty {
-                Text(gaming.message).font(.caption).foregroundStyle(MessiDesign.warning)
-                    .accessibilityIdentifier("speedtest-message")
-            }
-            if gaming.speedRecords.count > 1 {
+            GamingDiagnosisCard(gaming: gaming, origins: [.speed], suffix: "speed")
+            GamingMessageView(gaming: gaming, origins: [.speed], suffix: "speed")
+            if !gaming.speedRecords.isEmpty {
                 Divider()
-                MessiSectionHeader(title: "سجل السرعة", icon: "chart.bar", tint: MessiDesign.blue)
-                Chart {
-                    ForEach(Array(gaming.speedRecords.reversed().enumerated()), id: \.offset) { index, record in
-                        if let down = record.downloadMbps {
-                            BarMark(x: .value("الاختبار", index + 1), y: .value("Mbps", down))
-                                .foregroundStyle(MessiDesign.accent)
+                MessiSectionHeader(title: "سجل السرعة", icon: "chart.bar",
+                                   tint: MessiDesign.blue)
+                if gaming.speedRecords.count > 1 {
+                    Chart {
+                        ForEach(Array(gaming.speedRecords.reversed().enumerated()),
+                                id: \.element.id) { index, record in
+                            if let down = record.downloadMbps {
+                                BarMark(x: .value("الاختبار", index + 1),
+                                        y: .value("ميغابت/ثانية", down))
+                                    .foregroundStyle(MessiDesign.accent)
+                            }
                         }
-                    }
-                }.frame(height: 130).chartYAxisLabel("Mbps تحميل")
-                    .environment(\.layoutDirection, .leftToRight)
-                    .accessibilityIdentifier("speedtest-chart")
+                    }.frame(height: 130).chartYAxisLabel("تحميل Mbps")
+                        .environment(\.layoutDirection, .leftToRight)
+                        .accessibilityIdentifier("speedtest-chart")
+                }
                 ForEach(gaming.speedRecords) { record in
-                    HStack {
-                        Text(record.date.formatted(date: .abbreviated, time: .shortened))
-                            .font(.caption)
-                        Spacer()
-                        Text("↓ \(gamingNumber(record.downloadMbps)) · ↑ \(gamingNumber(record.uploadMbps)) Mbps")
-                            .font(.caption.monospacedDigit())
-                            .environment(\.layoutDirection, .leftToRight)
-                    }.frame(minHeight: 44)
+                    speedRow(record)
                     Divider()
                 }
                 Button("حذف سجل السرعة", role: .destructive) { showClear = true }
-                    .frame(minHeight: 44)
+                    .frame(minHeight: 44).disabled(gaming.busy)
+                    .accessibilityIdentifier("speedtest-clear")
+                if gaming.busy {
+                    Text(gaming.activity.label + "؛ الحذف مقفل حتى ينتهي.")
+                        .font(.caption).foregroundStyle(MessiDesign.warning)
+                }
             }
-        }.surface(tint: MessiDesign.orange)
-            .confirmationDialog("بدء قياس السرعة عبر Cloudflare؟", isPresented: $confirmData) {
-                Button("بدء (حتى \(CloudflareSpeed.maximumBytes / 1_000_000) MB)") {
+        }.glowCard(tint: MessiDesign.orange)
+            .confirmationDialog("بدء قياس السرعة عبر Cloudflare؟",
+                                isPresented: $confirmData) {
+                Button("بدء (حتى \(CloudflareSpeed.maximumBytes / 1_000_000) ميغابايت)") {
                     gaming.runSpeedtest()
                 }
                 Button("إلغاء", role: .cancel) {}
@@ -571,42 +1021,87 @@ struct GamingSpeedtestView: View {
             }
     }
 
+    @ViewBuilder private func speedRow(_ record: SpeedRecord) -> some View {
+        if typeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: 3) {
+                speedRowContent(record, horizontal: false)
+            }
+                .frame(minHeight: 44)
+        } else {
+            HStack(spacing: 8) { speedRowContent(record, horizontal: true) }
+                .frame(minHeight: 44)
+        }
+    }
+
+    @ViewBuilder private func speedRowContent(_ record: SpeedRecord,
+                                              horizontal: Bool) -> some View {
+        Text(record.date.formatted(date: .abbreviated, time: .shortened))
+            .font(.caption).fixedSize(horizontal: false, vertical: true)
+        if horizontal { Spacer(minLength: 0) }
+        Text("تحميل \(gamingNumber(record.downloadMbps)) · رفع \(gamingNumber(record.uploadMbps)) Mbps")
+            .font(.caption.monospacedDigit())
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
     private func resultCard(_ record: SpeedRecord) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                speedStat("التحميل", record.downloadMbps, MessiDesign.accent)
-                speedStat("الرفع", record.uploadMbps, MessiDesign.nr)
-            }
-            HStack(spacing: 8) {
-                speedStat("Idle خامل (وسيط HTTP)", record.idleLatencyMS ?? record.latencyMS, MessiDesign.blue, unit: "ms")
-                speedStat("Loaded تحت الحمل (\(record.loadedSampleCount ?? 0) عينات)", record.loadedLatencyMS, MessiDesign.orange, unit: "ms")
-            }
-            HStack(spacing: 8) {
-                speedStat("تذبذب Idle", record.idleJitterMS ?? record.jitterMS, MessiDesign.violet, unit: "ms")
-                speedStat("تذبذب Loaded", record.loadedJitterMS, MessiDesign.violet, unit: "ms")
-            }
-            if let idle = record.idleLatencyMS ?? record.latencyMS, let loaded = record.loadedLatencyMS {
-                Text("فرق الحمل Bufferbloat: Loaded − Idle = \(gamingNumber(loaded - idle)) ms. Loaded قيس أثناء تنزيل الحمولة الكبيرة فعليًا، وعدد عيناته معروض أعلاه.")
+            statPair(("التحميل", record.downloadMbps, MessiDesign.accent, "Mbps"),
+                     ("الرفع", record.uploadMbps, MessiDesign.nr, "Mbps"))
+            statPair(("زمن الاستجابة قبل الحمل",
+                      record.idleLatencyMS ?? record.latencyMS,
+                      MessiDesign.blue, "ms"),
+                     ("زمن الاستجابة تحت الحمل (\(record.loadedSampleCount ?? 0) عينات)",
+                      record.loadedLatencyMS, MessiDesign.orange, "ms"))
+            statPair(("تذبذب قبل الحمل",
+                      record.idleJitterMS ?? record.jitterMS,
+                      MessiDesign.violet, "ms"),
+                     ("تذبذب تحت الحمل", record.loadedJitterMS,
+                      MessiDesign.violet, "ms"))
+            if let idle = record.idleLatencyMS ?? record.latencyMS,
+               let loaded = record.loadedLatencyMS {
+                Text("فرق الحمل: تحت الحمل ناقص قبل الحمل = \(gamingNumber(loaded - idle)) مللي ثانية. قيس تحت الحمل أثناء تنزيل الحمولة الكبيرة فعليًا، وعدد عيناته معروض أعلاه.")
                     .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("speedtest-bufferbloat")
             }
             Text("نقطة Cloudflare الفعلية: \(record.cityTitle ?? "غير معروفة")\(record.colo.map { " (\($0))" } ?? "") · \(record.date.formatted(date: .abbreviated, time: .shortened))")
                 .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("speedtest-colo")
         }
     }
 
+    @ViewBuilder private func statPair(
+        _ first: (String, Double?, Color, String),
+        _ second: (String, Double?, Color, String)) -> some View {
+        if typeSize.isAccessibilitySize {
+            VStack(spacing: 8) {
+                speedStat(first.0, first.1, first.2, unit: first.3)
+                speedStat(second.0, second.1, second.2, unit: second.3)
+            }
+        } else {
+            HStack(spacing: 8) {
+                speedStat(first.0, first.1, first.2, unit: first.3)
+                speedStat(second.0, second.1, second.2, unit: second.3)
+            }
+        }
+    }
+
     private func speedStat(_ title: String, _ value: Double?, _ tint: Color,
-                           unit: String = "Mbps") -> some View {
+                           unit: String) -> some View {
         VStack(spacing: 2) {
             HStack(alignment: .firstTextBaseline, spacing: 3) {
-                Text(gamingNumber(value)).font(.title3.bold().monospacedDigit()).foregroundStyle(tint)
+                Text(gamingNumber(value)).font(.title3.bold().monospacedDigit())
+                    .foregroundStyle(tint)
                 Text(unit).font(.caption2).foregroundStyle(.secondary)
             }.environment(\.layoutDirection, .leftToRight)
             Text(title).font(.caption2).foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
         }.frame(maxWidth: .infinity, minHeight: 64).padding(.horizontal, 4)
-            .background(MessiDesign.canvas.opacity(0.65), in: RoundedRectangle(cornerRadius: 12))
+            .background(MessiDesign.tile, in: RoundedRectangle(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12)
+                .stroke(MessiDesign.cardBorder, lineWidth: 1))
             .accessibilityElement(children: .combine)
     }
 }

@@ -10,21 +10,48 @@ import Combine
 final class GamingStore: ObservableObject {
     enum Activity: Equatable {
         case idle, ping, speedtest, fetchingRelays, discovery
+        var label: String {
+            switch self {
+            case .idle: return "لا قياس جارٍ"
+            case .ping: return "قياس بنق جارٍ الآن"
+            case .speedtest: return "قياس سرعة جارٍ الآن"
+            case .fetchingRelays: return "جارٍ جلب عناوين الوسيط"
+            case .discovery: return "اكتشاف سيرفرات جارٍ الآن"
+            }
+        }
     }
+    /// Which screen a result/message/diagnosis belongs to, so a
+    /// Servers measurement never surfaces as Ping statistics (or
+    /// the reverse) just because the store is shared.
+    enum Origin: Equatable { case ping, servers, speed, discovery }
+    enum MessageKind: Equatable { case success, info, warning }
 
     @Published private(set) var activity: Activity = .idle
     @Published private(set) var samples: [Double?] = []
     @Published private(set) var currentTarget: GamingTarget?
     @Published private(set) var currentMethod: ProbeKind = .icmp
     @Published private(set) var message = ""
+    @Published private(set) var messageKind: MessageKind = .info
+    @Published private(set) var messageOrigin: Origin = .ping
+    @Published private(set) var resultOrigin: Origin = .ping
+    /// Snapshot of what the displayed samples measured; discovery
+    /// reuses currentTarget while scanning and must not relabel
+    /// an earlier ping result.
+    @Published private(set) var resultTarget: GamingTarget?
+    @Published private(set) var resultMethod: ProbeKind = .icmp
+    @Published private(set) var diagnosisOrigin: Origin = .ping
     @Published private(set) var relays: [GamingGame: [ValveRelay]] = [:]
     @Published private(set) var relayMessage = ""
+    @Published private(set) var relayMessageKind: MessageKind = .info
     @Published private(set) var speedPhase = ""
     @Published private(set) var speedProgress: Double = 0
     @Published private(set) var lastSpeed: SpeedRecord?
     @Published private(set) var speedRecords: [SpeedRecord] = []
     @Published private(set) var discoveryResults: [DiscoveryResult] = []
     @Published private(set) var discoveryProgress = ""
+    @Published private(set) var discoveryCompleted = false
+    @Published private(set) var discoveryLiveSamples: [Double?] = []
+    @Published private(set) var discoveryLiveTitle = ""
     /// System-resolver DNS resolution time of the current target;
     /// nil with a note when the target is an IP literal.
     @Published private(set) var dnsResolutionMS: Double?
@@ -42,9 +69,27 @@ final class GamingStore: ObservableObject {
 
     var busy: Bool { activity != .idle }
     var summary: ProbeSummary { ProbeSummary(samples: samples) }
+    /// Badge-worthy discovery row, nil until the scan completes
+    /// with at least one destination that actually replied.
+    var discoveryBestID: String? {
+        GamingRanking.bestID(discoveryResults, completed: discoveryCompleted)
+    }
+    private func setMessage(_ text: String, _ kind: MessageKind, _ origin: Origin) {
+        message = text; messageKind = kind; messageOrigin = origin
+    }
 
     func bind(_ router: RouterStore) {
-        guard self.router !== router else { loadSpeedRecords(router); return }
+        if self.router === router {
+            // Router profile switched under a running measurement:
+            // its context no longer matches, so stop rather than
+            // save into the wrong profile's history.
+            if busy, let boundRouterID, boundRouterID != router.connected?.id {
+                stop(reason: "تغيّر الراوتر أثناء القياس. لم تُحفظ النتيجة.")
+            }
+            loadSpeedRecords(router)
+            return
+        }
+        if busy { stop(reason: "تغيّر الراوتر أثناء القياس. لم تُحفظ النتيجة.") }
         self.router = router
         router.gamingStop = { [weak self] in self?.stop(reason: "توقف القياس.") }
         router.gamingContextCheck = { [weak self] in self?.checkContext() }
@@ -59,6 +104,9 @@ final class GamingStore: ObservableObject {
 
     func stop(reason: String = "أُوقف القياس.") {
         guard busy else { return }
+        let origin: Origin = activity == .speedtest ? .speed
+            : activity == .discovery ? .discovery : resultOrigin
+        let wasFetchingRelays = activity == .fetchingRelays
         generation += 1
         token?.cancel()
         token = nil
@@ -70,16 +118,31 @@ final class GamingStore: ObservableObject {
         speedPhase = ""
         speedProgress = 0
         router?.gamingBusy = false
-        if !reason.isEmpty { message = reason }
+        discoveryCompleted = false
+        if wasFetchingRelays {
+            relayMessage = "أُوقف جلب عناوين الوسيط."
+            relayMessageKind = .warning
+        }
+        if !reason.isEmpty { setMessage(reason, .warning, origin) }
     }
 
     // MARK: - Valve relays (live)
 
     func fetchRelays(for game: GamingGame) {
         guard let appID = game.steamAppID, let url = ValveSDRConfig.url(appID: appID),
-              activity == .idle else { return }
+              activity == .idle, router?.probing != true else {
+            if activity == .idle {
+                relayMessage = "انتظر انتهاء القياس الجاري قبل جلب عناوين الوسيط."
+                relayMessageKind = .warning
+            }
+            return
+        }
         activity = .fetchingRelays
-        relayMessage = "جارٍ جلب عناوين Valve Relay حيًا…"
+        // Reserve the link exactly like a measurement, so the
+        // legacy probe cannot start beside the fetch.
+        router?.gamingBusy = true
+        relayMessage = "جارٍ جلب عناوين وسيط Valve حيًا…"
+        relayMessageKind = .info
         generation += 1
         let gen = generation
         task = Task { [weak self] in
@@ -87,12 +150,16 @@ final class GamingStore: ObservableObject {
             guard let self, self.generation == gen else { return }
             self.activity = .idle
             self.task = nil
+            self.router?.gamingBusy = false
             let found = data.map(ValveSDRConfig.relays(from:)) ?? []
             if found.isEmpty {
-                self.relayMessage = "تعذّر جلب عناوين Relay الآن؛ يبقى تقدير المنطقة متاحًا."
+                self.relays[game] = nil
+                self.relayMessage = "تعذّر جلب عناوين الوسيط الآن؛ لا تُعرض عناوين مخترعة ولا تقدير منطقة بدلًا منها."
+                self.relayMessageKind = .warning
             } else {
                 self.relays[game] = found
-                self.relayMessage = "حُدّثت عناوين Relay من GetSDRConfig."
+                self.relayMessage = "حُدّثت عناوين الوسيط حيًا (\(found.count) عناوين)."
+                self.relayMessageKind = .success
             }
         }
     }
@@ -116,21 +183,29 @@ final class GamingStore: ObservableObject {
 
     // MARK: - Ping measurement (30 samples)
 
-    func runPing(target: GamingTarget, method: ProbeKind, label: String) {
+    func runPing(target: GamingTarget, method: ProbeKind, label: String,
+                 origin: Origin = .ping) {
         guard let router, router.ready, !router.probing, !busy,
               target.methods.contains(method) else {
-            if !busy { message = "يلزم اتصال مؤكد بالراوتر وقراءة حديثة قبل القياس." }
+            if !busy {
+                setMessage("يلزم اتصال مؤكد بالراوتر وقراءة حديثة قبل القياس.",
+                           .warning, origin)
+            }
             return
         }
         #if os(macOS)
-        message = "القياس الحي على iPhone فقط."
+        setMessage("القياس الحي على iPhone فقط.", .warning, origin)
         return
         #else
         capturedContext = router.currentGameContext
         samples = []
         currentTarget = target
         currentMethod = method
-        message = ""
+        resultOrigin = origin
+        resultTarget = target
+        resultMethod = method
+        diagnosisOrigin = origin
+        setMessage("", .info, origin)
         dnsResolutionMS = nil
         dnsNote = ""
         diagnosisLines = []
@@ -177,21 +252,24 @@ final class GamingStore: ObservableObject {
             router.saveGame(GameRecord(target: target, kind: method,
                                        context: self.capturedContext,
                                        label: label, samples: self.samples))
-            let done = self.samples.compactMap { $0 }.isEmpty
-                ? "لم تصل أي ردود؛ قد يحجب المشغل أو الوجهة هذا النوع من القياس."
-                : "اكتمل القياس وحُفظ في السجل."
-            self.finishPing(gen, message: done)
+            if self.samples.compactMap({ $0 }).isEmpty {
+                self.finishPing(gen, message: "لم تصل أي ردود؛ قد يحجب المشغل أو الوجهة هذا النوع من القياس.",
+                                kind: .warning)
+            } else {
+                self.finishPing(gen, message: "اكتمل القياس وحُفظ في السجل.", kind: .success)
+            }
         }
         #endif
     }
 
-    private func finishPing(_ gen: Int, message: String) {
+    private func finishPing(_ gen: Int, message: String,
+                            kind: MessageKind = .warning) {
         guard generation == gen else { return }
         activity = .idle
         task = nil
         token = nil
         router?.gamingBusy = false
-        self.message = message
+        setMessage(message, kind, resultOrigin)
     }
 
     private enum MeasureOutcome {
@@ -230,6 +308,7 @@ final class GamingStore: ObservableObject {
             case .unavailable: return .unavailable
             }
             if activity == .ping { samples = collected }
+            if activity == .discovery { discoveryLiveSamples = collected }
             if sequence + 1 < count {
                 let interval = method == .udpBeacon
                     ? GamingCatalog.beaconIntervalMS : GamingCatalog.sampleIntervalMS
@@ -262,17 +341,24 @@ final class GamingStore: ObservableObject {
     /// Results stay in memory; they do not flood the saved history.
     func runDiscovery() {
         guard let router, router.ready, !router.probing, !busy else {
-            if !busy { message = "يلزم اتصال مؤكد بالراوتر وقراءة حديثة قبل الاكتشاف." }
+            if !busy {
+                setMessage("يلزم اتصال مؤكد بالراوتر وقراءة حديثة قبل الاكتشاف.",
+                           .warning, .discovery)
+            }
             return
         }
         #if os(macOS)
-        message = "القياس الحي على iPhone فقط."
+        setMessage("القياس الحي على iPhone فقط.", .warning, .discovery)
         return
         #else
         capturedContext = router.currentGameContext
         discoveryResults = []
-        discoveryProgress = "جارٍ جلب عناوين CS2 Relay حيًا…"
-        message = ""
+        discoveryCompleted = false
+        discoveryLiveSamples = []
+        discoveryLiveTitle = ""
+        diagnosisOrigin = .discovery
+        discoveryProgress = "جارٍ جلب عناوين وسيط CS2 حيًا…"
+        setMessage("", .info, .discovery)
         diagnosisLines = []
         radioLines = GamingDiagnosis.snapshotLines(cells: MeasuredCell.current(router.fields))
         activity = .discovery
@@ -305,9 +391,9 @@ final class GamingStore: ObservableObject {
                 }
                 if targets.isEmpty {
                     results.append(DiscoveryResult(
-                        id: "none-\(game.rawValue)", gameTitle: game.title,
+                        id: "none-\(game.rawValue)", game: game, gameTitle: game.title,
                         targetTitle: game.title, kindLabel: "لا وجهة موثوقة",
-                        methodLabel: "—", samples: [],
+                        methodLabel: "لا قياس", samples: [],
                         note: game == .cs2
                             ? "تعذّر جلب عناوين Relay حيًا الآن؛ لا تُخترع عناوين."
                             : "لا وجهة موثوقة منشورة لهذه اللعبة؛ لم تُقَس ولم تُرتَّب كسيرفر."))
@@ -319,12 +405,14 @@ final class GamingStore: ObservableObject {
                     let method = target.methods[0]
                     self.discoveryProgress =
                         "قياس \(target.title) — \(GamingCatalog.discoverySampleCount) عينات…"
+                    self.discoveryLiveTitle = target.title
+                    self.discoveryLiveSamples = []
                     self.currentTarget = target
                     self.currentMethod = method
                     if method == .icmp && interface == nil {
                         results.append(DiscoveryResult(
-                            id: target.id, gameTitle: game.title, targetTitle: target.title,
-                            kindLabel: target.kind.label, methodLabel: method.rawValue,
+                            id: target.id, game: game, gameTitle: game.title, targetTitle: target.title,
+                            kindLabel: target.kind.label, methodLabel: method.label,
                             samples: [], note: "لم تتوفر واجهة Wi-Fi لإرسال ICMP.",
                             unavailable: true))
                         continue
@@ -338,15 +426,15 @@ final class GamingStore: ObservableObject {
                     case .cancelled: return
                     case .unavailable:
                         results.append(DiscoveryResult(
-                            id: target.id, gameTitle: game.title, targetTitle: target.title,
-                            kindLabel: target.kind.label, methodLabel: method.rawValue,
+                            id: target.id, game: game, gameTitle: game.title, targetTitle: target.title,
+                            kindLabel: target.kind.label, methodLabel: method.label,
                             samples: [],
                             note: "الوجهة غير متاحة بهذه الطريقة الآن؛ لم تُحسب كفقد.",
                             unavailable: true))
                     case .samples(let collected):
                         results.append(DiscoveryResult(
-                            id: target.id, gameTitle: game.title, targetTitle: target.title,
-                            kindLabel: target.kind.label, methodLabel: method.rawValue,
+                            id: target.id, game: game, gameTitle: game.title, targetTitle: target.title,
+                            kindLabel: target.kind.label, methodLabel: method.label,
                             samples: collected, note: target.sourceName ?? ""))
                     }
                     self.discoveryResults = GamingRanking.ranked(results)
@@ -363,19 +451,23 @@ final class GamingStore: ObservableObject {
                 self.diagnosisLines = GamingDiagnosis.lines(
                     summary: best.summary, cells: MeasuredCell.current(router.fields))
             }
-            self.finishDiscovery(gen, message: "اكتمل اكتشاف سيرفرات الألعاب ورُتّبت النتائج حسب فقد الحزم ثم الوسيط ثم التذبذب.")
+            self.discoveryCompleted = true
+            self.finishDiscovery(gen, message: "اكتمل اكتشاف سيرفرات الألعاب ورُتّبت النتائج حسب فقد الحزم ثم الوسيط ثم التذبذب.",
+                                 kind: .success)
         }
         #endif
     }
 
-    private func finishDiscovery(_ gen: Int, message: String) {
+    private func finishDiscovery(_ gen: Int, message: String,
+                                 kind: MessageKind = .warning) {
         guard generation == gen else { return }
         activity = .idle
         task = nil
         token = nil
         discoveryProgress = ""
+        discoveryLiveTitle = ""
         router?.gamingBusy = false
-        self.message = message
+        setMessage(message, kind, .discovery)
     }
 
     // MARK: - Cloudflare speed test
@@ -397,6 +489,7 @@ final class GamingStore: ObservableObject {
     }
 
     func clearSpeedRecords() {
+        guard !busy else { return }
         speedRecords = []
         lastSpeed = nil
         if let speedKey { UserDefaults.standard.removeObject(forKey: speedKey) }
@@ -407,12 +500,18 @@ final class GamingStore: ObservableObject {
     /// Wi-Fi-only session, no router state, cancellable throughout.
     func runSpeedtest() {
         guard let router, router.ready, !router.probing, !busy else {
-            if !busy { message = "يلزم اتصال مؤكد بالراوتر وقراءة حديثة قبل قياس السرعة." }
+            if !busy {
+                setMessage("يلزم اتصال مؤكد بالراوتر وقراءة حديثة قبل قياس السرعة.",
+                           .warning, .speed)
+            }
             return
         }
         loadSpeedRecords(router)
         capturedContext = router.currentGameContext
-        message = ""
+        diagnosisOrigin = .speed
+        diagnosisLines = []
+        radioLines = GamingDiagnosis.snapshotLines(cells: MeasuredCell.current(router.fields))
+        setMessage("", .info, .speed)
         activity = .speedtest
         router.gamingBusy = true
         generation += 1
@@ -437,7 +536,7 @@ final class GamingStore: ObservableObject {
                 }
                 try self.checkSpeed(gen)
 
-                self.speedPhase = "قياس زمن الاستجابة الخامل Idle…"
+                self.speedPhase = "قياس زمن الاستجابة قبل الحمل…"
                 var latencies: [Double?] = []
                 for _ in 0..<10 {
                     try self.checkSpeed(gen)
@@ -449,7 +548,7 @@ final class GamingStore: ObservableObject {
                 let latency = ProbeSummary(samples: latencies)
                 self.speedProgress = 0.2
 
-                self.speedPhase = "قياس التحميل وزمن الاستجابة تحت الحمل Loaded…"
+                self.speedPhase = "قياس التحميل وزمن الاستجابة تحت الحمل…"
                 var download: Double?
                 var loadedLatencies: [Double?] = []
                 for (index, size) in CloudflareSpeed.downloadSizes.enumerated() {
@@ -528,7 +627,7 @@ final class GamingStore: ObservableObject {
                     cells: MeasuredCell.current(router.fields))
                 if let idle = latency.median, let underLoad = loaded.median {
                     self.diagnosisLines.insert(
-                        "فرق الحمل Bufferbloat: Loaded أعلى من Idle بـ\(Int((underLoad - idle).rounded()))ms تقريبًا (\(loaded.received) عينات تحت الحمل).",
+                        "فرق الحمل: زمن الاستجابة تحت الحمل أعلى من قبل الحمل بـ\(Int((underLoad - idle).rounded())) مللي ثانية تقريبًا (\(loaded.received) عينات تحت الحمل).",
                         at: 0)
                 }
                 let record = SpeedRecord(source: CloudflareSpeed.sourceLabel, colo: colo,
@@ -544,7 +643,8 @@ final class GamingStore: ObservableObject {
                    let data = try? JSONEncoder().encode(self.speedRecords) {
                     UserDefaults.standard.set(data, forKey: key)
                 }
-                self.finishSpeed(gen, message: "اكتمل قياس السرعة عبر Cloudflare وحُفظ في السجل.")
+                self.finishSpeed(gen, message: "اكتمل قياس السرعة عبر Cloudflare وحُفظ في السجل.",
+                                 kind: .success)
             } catch is CancellationError {
                 // stop() already reset the state.
             } catch {
@@ -558,7 +658,8 @@ final class GamingStore: ObservableObject {
         if generation != gen || Task.isCancelled { throw CancellationError() }
     }
 
-    private func finishSpeed(_ gen: Int, message: String) {
+    private func finishSpeed(_ gen: Int, message: String,
+                             kind: MessageKind = .warning) {
         guard generation == gen else { return }
         activity = .idle
         task = nil
@@ -567,7 +668,7 @@ final class GamingStore: ObservableObject {
         speedSession?.finishTasksAndInvalidate()
         speedSession = nil
         router?.gamingBusy = false
-        self.message = message
+        setMessage(message, kind, .speed)
     }
 }
 
