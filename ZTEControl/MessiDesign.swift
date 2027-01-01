@@ -102,11 +102,15 @@ struct MessiSectionHeader: View {
 struct MessiStatusPill: View {
     let text: String
     var tint: Color = MessiDesign.accent
+    /// Spoken description with context when the visible text is a
+    /// lone short word such as «نشط» or «مباشر».
+    var spoken: String? = nil
 
     var body: some View {
         HStack(spacing: 6) {
             Circle().fill(tint).frame(width: 7, height: 7).accessibilityHidden(true)
             Text(text).font(.caption.weight(.semibold))
+                .accessibilityLabel(spoken ?? text)
         }
         .foregroundStyle(tint)
         .padding(.horizontal, 10)

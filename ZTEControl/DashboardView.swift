@@ -178,6 +178,7 @@ struct DashboardView: View {
                             colors:[MessiDesign.lte,MessiDesign.nr],
                             startPoint:.leading,endPoint:.trailing))
                         .environment(\.layoutDirection,.leftToRight)
+                        .accessibilityLabel(generation == "—" ? "الجيل النشط غير معروف" : "الجيل النشط " + generation)
                         .accessibilityIdentifier("home-active-radios")
                     // SA/NSA only from the reported attachment; never
                     // inferred from the configured mode alone.
@@ -197,6 +198,7 @@ struct DashboardView: View {
                         Text(data.primary.map { $0.band ?? "—" }.joined(separator:" + "))
                             .font(.caption.bold().monospacedDigit()).foregroundStyle(.secondary)
                             .environment(\.layoutDirection,.leftToRight)
+                            .accessibilityLabel("الحوامل النشطة " + data.primary.map { $0.band ?? "غير معروف" }.joined(separator:" و"))
                     }
                 }
             }
@@ -346,7 +348,7 @@ struct DashboardView: View {
             modeRequest = AdvancedRequest(router:id,epoch:store.epoch,command:.mode(mode))
         } label: {
             HStack(spacing:4) {
-                if selected { Image(systemName:"checkmark").font(.caption.bold()) }
+                if selected { Image(systemName:"checkmark").font(.caption.bold()).accessibilityHidden(true) }
                 Text(title).font(.subheadline.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.7)
             }.foregroundStyle(selected ? Color.black : Color.white)
                 .frame(maxWidth:.infinity,minHeight:46)
@@ -362,6 +364,7 @@ struct DashboardView: View {
             .disabled(mode == nil || !store.canApply)
             .opacity(mode == nil ? 0.45 : 1)
             .accessibilityIdentifier("home-mode-" + title)
+            .accessibilityLabel("وضع الشبكة: " + title)
             .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
@@ -421,6 +424,7 @@ struct DashboardView: View {
                     .font(.headline).frame(maxWidth:.infinity,minHeight:52)
             }.buttonStyle(ApplyBandStyle(tint:MessiDesign.accent))
                 .disabled(!store.ready || !(draft.lte.valid || draft.nr.valid))
+                .accessibilityLabel("تطبيق قفل الترددات المختارة")
                 .accessibilityIdentifier("home-apply-draft")
             NavigationLink { BandView(store:store) } label: {
                 Label("إدارة الترددات الكاملة: مجموعات ومفضلة ودمج",systemImage:"slider.horizontal.3")
@@ -461,6 +465,7 @@ struct DashboardView: View {
                     .padding(.horizontal,9).padding(.vertical,3)
                     .background(tint,in:RoundedRectangle(cornerRadius:7))
                     .environment(\.layoutDirection,.leftToRight)
+                    .accessibilityHidden(true)
                 Text("ترددات " + (nr ? "5G" : "4G") + (extras ? " الإضافية" : ""))
                     .font(.subheadline.weight(.semibold))
                 Spacer()
@@ -543,7 +548,7 @@ struct DashboardView: View {
         VStack(alignment:.leading,spacing:12) {
             HStack {
                 MessiSectionHeader(title:"الترددات النشطة",icon:"dot.scope",tint:MessiDesign.accent)
-                if !data.primary.isEmpty { MessiStatusPill(text:"نشط") }
+                if !data.primary.isEmpty { MessiStatusPill(text:"نشط",spoken:"الترددات النشطة الآن") }
             }
             if data.primary.isEmpty {
                 Text("لا توجد قراءة مؤكدة").foregroundStyle(.secondary)
@@ -586,7 +591,7 @@ struct DashboardView: View {
         VStack(alignment:.leading,spacing:12) {
             HStack {
                 MessiSectionHeader(title:"جودة الإشارة",icon:"chart.bar.fill",tint:MessiDesign.nr)
-                if data.fresh { MessiStatusPill(text:"مباشر",tint:MessiDesign.nr) }
+                if data.fresh { MessiStatusPill(text:"مباشر",tint:MessiDesign.nr,spoken:"جودة إشارة مباشرة") }
             }
             if data.primary.isEmpty {
                 Text("لا توجد قراءة مؤكدة").foregroundStyle(.secondary)
@@ -596,6 +601,7 @@ struct DashboardView: View {
                     Text((cell.nr ? "5G" : "4G") + " · " + (cell.band ?? "—"))
                         .font(.subheadline.bold()).foregroundStyle(cell.nr ? MessiDesign.nr : MessiDesign.lte)
                         .environment(\.layoutDirection,.leftToRight)
+                        .accessibilityLabel("الحامل " + (cell.nr ? "5G" : "4G") + "، تردد " + (cell.band ?? "غير معروف"))
                     SignalCard(cell:cell)
                 }
             } else if let cell = data.primary.first {
@@ -604,6 +610,7 @@ struct DashboardView: View {
                 Text((cell.nr ? "5G" : "4G") + " · " + (cell.band ?? "—"))
                     .font(.subheadline.bold()).foregroundStyle(cell.nr ? MessiDesign.nr : MessiDesign.lte)
                     .environment(\.layoutDirection,.leftToRight)
+                    .accessibilityLabel("الحامل الأساسي " + (cell.nr ? "5G" : "4G") + "، تردد " + (cell.band ?? "غير معروف"))
                 LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:6),
                                         count:typeSize.isAccessibilitySize ? 2 : 4),spacing:10) {
                     ForEach(SignalMetric.allCases,id:\.self) { metric in

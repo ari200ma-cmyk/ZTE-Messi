@@ -234,10 +234,10 @@ struct AimingView: View {
                     HStack(spacing:8) {
                         Text(fresh ? "قوة الإشارة الآن" : "قوة الإشارة في آخر قراءة").font(.subheadline.weight(.semibold))
                         if fresh {
-                            MessiStatusPill(text:"مباشر",tint:tint)
+                            MessiStatusPill(text:"مباشر",tint:tint,spoken:"قوة إشارة مباشرة")
                         }
                         if let quality {
-                            MessiStatusPill(text:quality,tint:tint)
+                            MessiStatusPill(text:quality,tint:tint,spoken:"جودة الإشارة " + quality)
                         }
                     }
                     Text(rsrp.map(technicalNumber) ?? "—")

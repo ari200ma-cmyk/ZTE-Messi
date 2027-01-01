@@ -125,6 +125,8 @@ final class RouterUITests: XCTestCase {
         }
         tapWhenHittable(app.buttons["home-display"])
         tapWhenHittable(app.buttons["عرض مبسّط"])
+        settle()
+        XCTAssertFalse(app.staticTexts["signal-4G"].exists)
     }
 
     func testLiveAntennaPresentationWithOfflineSamples() {

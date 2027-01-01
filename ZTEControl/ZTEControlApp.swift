@@ -263,7 +263,7 @@ struct ContentView: View {
         return VStack(alignment:.leading,spacing:12) {
             HStack {
                 MessiSectionHeader(title:"الاتصال والجلسة",icon:"checkmark.shield",tint:MessiDesign.accent)
-                if connected && store.readOnlyReason == nil && store.readingFresh { MessiStatusPill(text:"نشط") }
+                if connected && store.readOnlyReason == nil && store.readingFresh { MessiStatusPill(text:"نشط",spoken:"جلسة الاتصال نشطة") }
             }
             HStack(spacing:10) {
                 Image(systemName:"person.circle").font(.title2).foregroundStyle(.secondary)
@@ -792,14 +792,17 @@ struct BandView: View {
                 let target = args.contains("-bands-capture-grid") ? "band-grid-position" :
                     (args.contains("-bands-capture-shortcuts") ? "band-shortcuts-position" : nil)
                 if let target {
-                    // The push transition and lazy-grid geometry
-                    // estimates keep shifting the section after the
-                    // first pin, so re-pin until layout settles.
-                    for _ in 0..<8 {
-                        scrollPosition.scrollTo(target,anchor:.top)
-                        try? await Task.sleep(nanoseconds:300_000_000)
+                    // Lazy grid heights are estimated until rows
+                    // are built, so a single pin can clamp short
+                    // of the top; re-pin without animation until
+                    // the estimate converges.
+                    for _ in 0..<10 {
+                        guard !Task.isCancelled else { return }
+                        withTransaction(Transaction(animation:nil)) {
+                            scrollPosition.scrollTo(target,anchor:.top)
+                        }
+                        try? await Task.sleep(nanoseconds:200_000_000)
                     }
-                    scrollPosition.scrollTo(target,anchor:.top)
                 }
             }
             #endif
