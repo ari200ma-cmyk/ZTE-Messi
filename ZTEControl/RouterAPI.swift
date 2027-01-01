@@ -1133,21 +1133,24 @@ actor RouterAPI {
         }
         let primary = RouterCapabilities.from(service:service ?? "",config:config,localConfig:localConfig)
         var modules = [String]()
-        if !primary.lteBands || !primary.nrBands || (includeRestart && !primary.reboot) {
+        if !primary.lteBands || !primary.nrBands || !primary.dns || !primary.wan
+            || !primary.lteCell || !primary.modeCommand || primary.modes.isEmpty
+            || (includeRestart && !primary.reboot) {
             // Firmware layouts vary. Read its known entry bundles and explicitly
             // referenced local JS assets only. Do not run JavaScript or probe writes.
             var pending = ["js/main.js","js/home.js","js/app.js"]
             pending += RouterCapabilities.modules(in:(service ?? "") + "\n" + config + "\n" + (localConfig ?? ""))
             var seen:Set<String> = ["js/service.js","js/config/config.js"]
-            while !pending.isEmpty && seen.count < 10 {
-                let path = pending.removeFirst()
+            var pendingIndex = 0
+            while pendingIndex < pending.count && seen.count < 10 {
+                let path = pending[pendingIndex]; pendingIndex += 1
                 guard seen.insert(path).inserted else { continue }
                 if let asset = try await load(path) {
                     modules.append(asset)
                     pending += RouterCapabilities.modules(in:asset).filter { !seen.contains($0) }
                 }
             }
-            if pending.contains(where:{ !seen.contains($0) }) { complete = false }
+            if pending[pendingIndex...].contains(where:{ !seen.contains($0) }) { complete = false }
         }
         try Task.checkCancellation()
         guard generation == original, authenticated, targetVerified else { throw RouterError.noSession }

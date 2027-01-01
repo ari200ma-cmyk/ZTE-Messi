@@ -590,13 +590,27 @@ private struct FirmwareLiteral {
         // pass-through with no proven bridge vocabulary, and the latter
         // is conditional on a config flag we cannot read. Invented
         // field shapes must never prove either capability.
-        default:
-            // A bare goformId proves only commands whose whole wire
-            // form is that field (reboot, WAN handled above). DNS,
-            // bridge and APN carry fields this shape does not prove.
-            guard fields.count == 1,
-                  !["ROUTER_DNS_SETTING","APN_PROC_EX"].contains(command)
+        case "CONNECT_NETWORK","DISCONNECT_NETWORK":
+            // Same static shapes the assignments form proves; the
+            // notCallback value the app sends must be in the shape.
+            let keys = Set(fields.keys)
+            let shapes:Set<Set<String>> = [["goformId"],["goformId","isTest"],
+                                           ["goformId","notCallback"],
+                                           ["goformId","isTest","notCallback"]]
+            guard shapes.contains(keys),
+                  fields["isTest"] == nil || fields["isTest"]?.number == "ci",
+                  fields["notCallback"] == nil || fields["notCallback"]?.number == "true"
             else { return nil }
+        default:
+            // A bare goformId proves only reboot, whose whole wire
+            // form is that field. Every other command carries fields
+            // this shape does not prove.
+            guard fields.count == 1, command == "REBOOT_DEVICE" else { return nil }
+        }
+        // The documented-values fallback is earned only by the real
+        // forwarding shape, never by the word appearing elsewhere.
+        if command == "SET_BEARER_PREFERENCE", fields.count == 3 {
+            return command + "#forwarded"
         }
         return command
     }
@@ -658,7 +672,8 @@ private struct FirmwareLiteral {
             return nil
         default: break
         }
-        return names == required ? command : nil
+        guard names == required else { return nil }
+        return command == "SET_BEARER_PREFERENCE" ? command + "#forwarded" : command
     }
     // The reference DNS builder (setDnsSettings in service.js) is the
     // one conditional shape we accept, token for token:
@@ -943,7 +958,13 @@ struct RouterCapabilities {
                 let start = i, b = bytes[i]
                 let next:UInt8 = i+1 < bytes.count ? bytes[i+1] : 0
                 if b <= 32 { i += 1; continue }
-                if b == 47 && next == 47 {
+                if b == 60 && next == 33 && i+3 < bytes.count
+                    && bytes[i+2] == 45 && bytes[i+3] == 45 {
+                    // Classic-script HTML comment: to end of line.
+                    i += 4
+                    while i < bytes.count && bytes[i] != 10 && bytes[i] != 13 { i += 1 }
+                    mask(from:start,comment:true)
+                } else if b == 47 && next == 47 {
                     i += 2
                     while i < bytes.count && bytes[i] != 10 && bytes[i] != 13 { i += 1 }
                     mask(from:start,comment:true)
@@ -1011,11 +1032,15 @@ struct RouterCapabilities {
         let quoted = #"['"](/?js/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+\.js)['"]"#
         guard let regex = try? NSRegularExpression(pattern:quoted) else { return [] }
         guard let safe = code(source,keepPaths:true) else { return [] }
-        return regex.matches(in:safe,range:NSRange(safe.startIndex...,in:safe)).compactMap {
-            guard let range = Range($0.range(at:1),in:safe) else { return nil }
-            let path = String(safe[range])
-            return path.hasPrefix("/") ? String(path.dropFirst()) : path
+        var seen = Set<String>(), result = [String]()
+        for match in regex.matches(in:safe,range:NSRange(safe.startIndex...,in:safe)) {
+            guard let range = Range(match.range(at:1),in:safe) else { continue }
+            let raw = String(safe[range])
+            let path = raw.hasPrefix("/") ? String(raw.dropFirst()) : raw
+            if seen.insert(path).inserted { result.append(path) }
+            if result.count >= 32 { break }
         }
+        return result
     }
 
     private static func commands(in source:String) -> Set<String> {
@@ -1082,6 +1107,7 @@ struct RouterCapabilities {
         let commands = Set(sources.flatMap { Self.commands(in:$0) })
         func supports(_ command:String) -> Bool { commands.contains(command) }
         let modeCommand = supports("SET_BEARER_PREFERENCE")
+            || supports("SET_BEARER_PREFERENCE#forwarded")
         // A proven SET_BEARER_PREFERENCE wrapper is evidence enough for
         // the documented MC801A bearer values (WL_AND_5G, LTE_AND_5G,
         // Only_LTE) when the config list cannot be parsed; a parsed
@@ -1092,7 +1118,7 @@ struct RouterCapabilities {
         // strBearerPreference, as in this model's service.js) earns
         // the documented-values fallback; a bare declarative literal
         // with an ambiguous config list stays blocked.
-        let bearerWrapper = modeCommand && sources.contains { $0.contains("strBearerPreference") }
+        let bearerWrapper = supports("SET_BEARER_PREFERENCE#forwarded")
             && modes.isEmpty && valid
         return Self(serviceRead:service.isEmpty ? .missing : (primary == nil ? .malformed : .read),
              lteBands:supports("BAND_SELECT"),

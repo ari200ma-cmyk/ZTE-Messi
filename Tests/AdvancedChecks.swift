@@ -341,6 +341,13 @@ import Foundation
     precondition(RouterProtocol.unverifiedNRBands == [40])
     precondition(!RouterCapabilities.from(service:"function build0(){return {goformId:'LTE_LOCK_CELL_SET'}}function build1(){return {goformId:'NR5G_LOCK_CELL_SET'}}function build2(){return {goformId:'OPERATION_MODE'}}",config:"AUTO_MODES: [{value:'Only_LTE'}]").nrCell)
     precondition(RouterCapabilities.from(service:"function build1(e){return {isTest:ci,goformId:'NR5G_LOCK_CELL_SET',nr5g_cell_lock:e.nr5g_cell_lock}}",config:"").nrCell)
+    // The documented modes are earned only by the forwarding wrapper,
+    // never by the word strBearerPreference appearing elsewhere, and a
+    // bare WAN goformId without its static fields proves nothing.
+    precondition(RouterCapabilities.from(service:"var strBearerPreference=1;function a(){return {goformId:'SET_BEARER_PREFERENCE'}}",config:"").modes.isEmpty)
+    precondition(!RouterCapabilities.from(service:"function a(){return {goformId:'CONNECT_NETWORK',extra:1}}function b(){return {goformId:'DISCONNECT_NETWORK',extra:1}}",config:"").wan)
+    precondition(RouterCapabilities.from(service:"function a(){return {goformId:'CONNECT_NETWORK',isTest:ci,notCallback:true}}function b(){return {goformId:'DISCONNECT_NETWORK',isTest:ci,notCallback:true}}",config:"").wan)
+    precondition(!RouterCapabilities.from(service:"<!-- function(){function a(){return {goformId:'REBOOT_DEVICE'}}return a}",config:"").reboot)
     let request = ICMPEchoPacket.request(sequence:7,nonce:0x123456789abcdef0)
     precondition(request.count == 16 && ICMPEchoPacket.checksum(request) == 0)
     var reply = request
