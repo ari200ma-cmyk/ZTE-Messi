@@ -219,7 +219,7 @@ struct GameRecord: Identifiable, Codable {
         self.label = String(label.trimmingCharacters(in:.whitespacesAndNewlines).prefix(40))
         self.samples = samples
         gameTitle = target.game?.title
-        cityTitle = target.city?.title
+        cityTitle = target.city?.title ?? (target.kind == .valveRelay && Self.valvePop(fromID: target.id) == "fuj" ? "الفجيرة" : nil)
         targetKind = target.kind
         if target.kind == .valveRelay {
             // Valve relay addresses are fetched live and promised
@@ -228,7 +228,7 @@ struct GameRecord: Identifiable, Codable {
             let pop = Self.valvePop(fromID: target.id)
             self.target = "وسيط Valve (\(pop)) — العنوان لا يُخزَّن"
             serverID = "valve-\(pop)"
-            serverTitle = "وسيط Valve — \(target.city?.title ?? pop)"
+            serverTitle = "وسيط Valve — \(pop == "fuj" ? "الفجيرة" : (target.city?.title ?? pop))"
         } else {
             self.target = target.endpointDescription(method: kind)
             serverID = target.id

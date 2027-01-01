@@ -34,7 +34,8 @@ for foreground, background in [
     assert ratio >= 4.5, (foreground, background, ratio)
     print(f"{foreground} on {background}: {ratio:.2f}:1")
 
-assert project.count("IPHONEOS_DEPLOYMENT_TARGET = 16.0") == 2
+import re as _re_dt
+assert set(_re_dt.findall(r"IPHONEOS_DEPLOYMENT_TARGET = ([0-9.]+)", project)) == {"16.0"}
 assert "XCRemoteSwiftPackageReference" not in project
 assert previews.startswith("#if DEBUG\n") and previews.rstrip().endswith("#endif")
 assert all(word not in previews for word in ("RouterStore", "RouterAPI", "URLSession", "Keychain", "UserDefaults"))

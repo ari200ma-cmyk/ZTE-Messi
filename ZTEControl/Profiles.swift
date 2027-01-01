@@ -50,6 +50,7 @@ enum Credentials {
         // accessibility unless the update sets it again.
         let result = SecItemUpdate(base as CFDictionary,
                                    [kSecValueData as String: data,
+                                    kSecAttrSynchronizable as String: false,
                                     kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly] as CFDictionary)
         if result == errSecSuccess { return true }
         guard result == errSecItemNotFound else { return false }
@@ -265,11 +266,11 @@ enum FixtureClock {
     // Recovery proof is an identity-verified info read plus a status
     // read whose loginfo is "ok" (or absent with identity proof in the
     // same refresh). A contrary loginfo reading publishes nothing and
-    // interrupts trust; the transport ends the session only on the
-    // third consecutive contrary polling reading, mirroring the web
+    // interrupts trust; the transport tolerates three contrary
+    // polling readings and ends the session on the fourth, mirroring the web
     // UI's counter, and every write re-verifies identity and session.
-    private func publishStatus(_ values:[String:String],at time:Date,started:Date? = nil,sessionProven:Bool = false) {
-        if sessionDenied(values) { interruptReading(); return }
+    private func publishStatus(_ values:[String:String],at time:Date,started:Date? = nil,sessionProven:Bool = false) -> Bool {
+        if sessionDenied(values) { interruptReading(); return false }
         switch trust {
         case .recovering:
             if sessionConfirmed(values) || sessionProven {
@@ -279,7 +280,7 @@ enum FixtureClock {
         case .checkContinuity:
             // The first regular poll after recovery must agree with its proof.
             if sessionConfirmed(values) { trust = .steady }
-            else { interruptReading(); return }
+            else { interruptReading(); return false }
         case .steady: break
         }
         fields = values; lastUpdate = time; lastReliableRead = time
@@ -298,6 +299,7 @@ enum FixtureClock {
         note(.status,.fresh)
         recordTelemetry(values,at:time,readStartedAt:started)
         message = readOnlyReason ?? (targetVerified ? "تم الاتصال" : "متصل · لم يتأكد طراز MC801A بعد")
+        return true
     }
     func observeWiFi(_ observation:WiFiObservation) {
         #if DEBUG && targetEnvironment(simulator)
@@ -731,7 +733,7 @@ enum FixtureClock {
                 }
             }
             lastRequestMetrics = metrics
-            publishStatus(snapshot,at:receivedAt,started:readStartedAt,sessionProven:sessionProven)
+            _ = publishStatus(snapshot,at:receivedAt,started:readStartedAt,sessionProven:sessionProven)
             startPolling()
         } catch {
             let metrics = await current.metricsSnapshot()
@@ -1419,7 +1421,9 @@ enum FixtureClock {
                 details = observed
                 // Identity matched the pre-restart router above and the
                 // status read carried no explicit session denial.
-                publishStatus(values,at:time,sessionProven:true)
+                // A contrary loginfo makes publishStatus refuse and
+                // interrupt; announcing a return then would be false.
+                guard publishStatus(values,at:time,sessionProven:true) else { continue }
                 restartResult = "عادت قراءة الراوتر بعد انقطاع الاتصال."
                 note(.restart,.returned)
                 return
@@ -1542,7 +1546,7 @@ enum FixtureClock {
             // defer restarts polling, so a poll refresh can already
             // be running; wait for it instead of failing the guard.
             for _ in 0..<2 {
-                while refreshing, current === api, connected?.id == router {
+                while refreshing || busy, current === api, connected?.id == router {
                     do { try await Task.sleep(for:.milliseconds(80)) } catch { break }
                 }
                 if canApply || current !== api || connected?.id != router { break }

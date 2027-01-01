@@ -284,6 +284,9 @@ final class GamingStore: ObservableObject {
         config.httpCookieStorage = nil
         config.urlCache = nil
         config.timeoutIntervalForRequest = max(1, timeoutSeconds)
+        // Total resource deadline too: the request timeout alone is
+        // an idle gap, so a slow-drip reply could outlive the budget.
+        config.timeoutIntervalForResource = max(1, timeoutSeconds)
         let session = URLSession(configuration: config)
         defer { session.finishTasksAndInvalidate() }
         let (data, response) = try await session.data(from: url)
@@ -552,6 +555,10 @@ final class GamingStore: ObservableObject {
                    let url = ValveSDRConfig.url(appID: 730) {
                     let data = try? await Self.publicGET(
                         url, timeoutSeconds: min(10, remaining))
+                    // A user stop / context change during the fetch is
+                    // not a network failure: recording it as one
+                    // imposed a 60s backoff on the next discovery.
+                    if self.generation == gen, !token.isCancelled {
                     let found = data.map(ValveSDRConfig.relays(from:)) ?? []
                     if found.isEmpty {
                         self.relayFailedAt[.cs2] = Date()
@@ -560,14 +567,17 @@ final class GamingStore: ObservableObject {
                         self.relayFetchedAt[.cs2] = Date()
                         self.relayFailedAt[.cs2] = nil
                     }
+                    }
                 }
             }
             guard self.generation == gen, !token.isCancelled else { return }
             // Do not spend past the budget waiting for an interface
             // the expired scan will not use.
-            let interface = GamingDiscoveryPlan.isExpired(
+            let interfaceRemaining = GamingDiscoveryPlan.remainingSeconds(
                 startedAt: startedAt, now: Date())
-                ? nil : await NetworkProbe.wifiInterface()
+            let interface = interfaceRemaining <= 0
+                ? nil : await NetworkProbe.wifiInterface(
+                    timeoutSeconds: min(2, interfaceRemaining))
             guard self.generation == gen else { return }
             var results: [DiscoveryResult] = []
             var partial = false
@@ -777,6 +787,7 @@ final class GamingStore: ObservableObject {
         config.httpCookieStorage = nil
         config.urlCache = nil
         config.timeoutIntervalForRequest = 30
+        config.timeoutIntervalForResource = 60
         let session = URLSession(configuration: config)
         speedSession = session
         task = Task { [weak self] in

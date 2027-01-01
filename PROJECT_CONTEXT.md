@@ -24,34 +24,34 @@
   لا Swift Package ولا CocoaPods؛ الاعتماد كله على أطر Apple
   (SwiftUI, Foundation, Network, CryptoKit, Security, Charts, Combine, Darwin).
 
-## خريطة الملفات (49 ملفًا متعقَّبًا على فرع gaming-ping)
+## خريطة الملفات (50 ملفًا متعقَّبًا على فرع gaming-ping)
 
-### التطبيق — `ZTEControl/` (15 ملف Swift، ~12,900 سطر)
+### التطبيق — `ZTEControl/` (15 ملف Swift، ~13,126 سطر)
 
 | الملف | الأسطر | الدور |
 |---|---|---|
-| `ZTEControlApp.swift` | 1450 | نقطة الدخول `@main`، `WiFiPathObserver`، `ContentView` (4 تبويبات + شريط عائم)، `ServicesView`، `BandView`، `ProfileEditor` |
-| `Profiles.swift` | 1769 | `RouterStore` (حالة التطبيق كلها)، `Credentials` (Keychain)، `RouterProfile`، `WiFiObservation`، منطق الاتصال/الاستطلاع/الاسترداد/القياس |
+| `ZTEControlApp.swift` | 1456 | نقطة الدخول `@main`، `WiFiPathObserver`، `ContentView` (4 تبويبات + شريط عائم)، `ServicesView`، `BandView`، `ProfileEditor` |
+| `Profiles.swift` | 1773 | `RouterStore` (حالة التطبيق كلها)، `Credentials` (Keychain)، `RouterProfile`، `WiFiObservation`، منطق الاتصال/الاستطلاع/الاسترداد/القياس |
 | `RouterAPI.swift` | 1222 | `actor RouterAPI` (النقل والجلسة)، `RouterProtocol` (الأقنعة والتوقيع)، `RadioSnapshot` (تفسير القراءة)، `LocalOnlyDelegate` |
-| `AdvancedModels.swift` | 1496 | نماذج الراديو/الجوار/القدرات (`RouterCapabilities` ومحلّل واجهة الفيرموير)، `NetworkMode`، `DNSSetting`، `ProbeSummary`، `AdvancedCommand`، التشخيص |
-| `AdvancedView.swift` | 696 | شاشات DNS/APN/الوضع/قفل الخلية/التحكم/السجل، `TrafficCard` |
-| `DashboardView.swift` | 735 | الرئيسية: حالة، وضع شبكة، شبكتا قفل 4G/5G، نشطة، عدّادات، روابط سريعة |
+| `AdvancedModels.swift` | 1515 | نماذج الراديو/الجوار/القدرات (`RouterCapabilities` ومحلّل واجهة الفيرموير)، `NetworkMode`، `DNSSetting`، `ProbeSummary`، `AdvancedCommand`، التشخيص |
+| `AdvancedView.swift` | 705 | شاشات DNS/APN/الوضع/قفل الخلية/التحكم/السجل، `TrafficCard` |
+| `DashboardView.swift` | 745 | الرئيسية: حالة، وضع شبكة، شبكتا قفل 4G/5G، نشطة، عدّادات، روابط سريعة |
 | `MessiDesign.swift` | 482 | رموز التصميم (ألوان/بطاقات/عدّادات/شرائح/نافذة تأكيد التطبيق) — طبقة بصرية فقط |
-| `RadioViews.swift` | 765 | الخلايا/المجاورة، توجيه الأنتينا، `GamingCenterView` (يضم `GamingHubView`) |
+| `RadioViews.swift` | 796 | الخلايا/المجاورة، توجيه الأنتينا، `GamingCenterView` (يضم `GamingHubView`) |
 | `Measurements.swift` | 436 | `MeasuredCell`، `CellLog`، `GameContext`، `GameRecord`، `PreviousSettings` |
-| `NetworkProbe.swift` | 525 | محرك القياس: ICMP echo وTCP handshake وUDP DNS وUDP Beacon إلى وجهة كتالوج، حلّ DNS موقوت مع حارس عنوان عام، إلغاء يقاطع الانتظار |
-| `GamingModels.swift` | 1072 | كتالوج الألعاب العشر والمدن الثماني من `GameServers.json`، أنواع الوجهات ووسم التقدير، محلّل Valve SDR، حزم Beacon، ترتيب الاكتشاف، التشخيص، حارس IPv4 العام، مساعدات Cloudflare، `SpeedRecord` بـIdle/Loaded |
-| `GamingEngine.swift` | 968 | `GamingStore`: قياس 30 عينة، اكتشاف سيرفرات مرتّب، جلب Relay حيًا، Speedtest Cloudflare بـIdle/Loaded قابل للإلغاء، سجل سرعة لكل راوتر |
-| `GamingViews.swift` | 1171 | واجهات بنق الألعاب والخوادم والمدن وقياس السرعة بتصميم 0.8.8: إحصاءات كاملة، رسوم عينات وسجل، إفصاح مصدر |
+| `NetworkProbe.swift` | 543 | محرك القياس: ICMP echo وTCP handshake وUDP DNS وUDP Beacon إلى وجهة كتالوج، حلّ DNS موقوت مع حارس عنوان عام، إلغاء يقاطع الانتظار |
+| `GamingModels.swift` | 1095 | كتالوج الألعاب العشر والمدن الثماني من `GameServers.json`، أنواع الوجهات ووسم التقدير، محلّل Valve SDR، حزم Beacon، ترتيب الاكتشاف، التشخيص، حارس IPv4 العام، مساعدات Cloudflare، `SpeedRecord` بـIdle/Loaded |
+| `GamingEngine.swift` | 979 | `GamingStore`: قياس 30 عينة، اكتشاف سيرفرات مرتّب، جلب Relay حيًا، Speedtest Cloudflare بـIdle/Loaded قابل للإلغاء، سجل سرعة لكل راوتر |
+| `GamingViews.swift` | 1278 | واجهات بنق الألعاب والخوادم والمدن وقياس السرعة بتصميم 0.8.8: إحصاءات كاملة، رسوم عينات وسجل، إفصاح مصدر |
 | `DashboardEvidence.swift` | 42 | `MessiTab` + تجميع أدلة الرئيسية (منها آخر قياس Ping) |
 | `UIToolkitPreviews.swift` | 59 | معاينات SwiftUI فقط |
 
-إضافة إلى `Info.plist` و`Assets.xcassets` (أيقونة واحدة 1024).
+إضافة إلى `Info.plist` و`Assets.xcassets` (أيقونة واحدة 1024) و`GameServers.json` و`PrivacyInfo.xcprivacy`.
 
 ### الاختبارات والبناء
 
 - `Tests/` — فحوص Swift تُترجم بـ`swiftc` على macOS
-  (`ProtocolChecks` 143، `TransportChecks` 1533، `AdvancedChecks` 1705 سطرًا؛
+  (`ProtocolChecks` 143، `TransportChecks` 1533، `AdvancedChecks` 1710 سطرًا؛
   ~467 `precondition`)، وبوابات Python ثابتة (`verify_project`,
   `verify_review`, `verify_ui_toolkit`, `verify_advanced`,
   `verify_quality_tools`, `verify_ipa`, `ui_snapshots`, `artifact_path`)،
@@ -112,7 +112,7 @@
   الكتابة POST على `goform/goform_set_cmd_process` مع `Referer` وكوكي
   `stok` المُدار يدويًا في الذاكرة.
 - تسجيل الدخول: قراءة تحدي `LD` ثم POST `LOGIN` بكلمة مرور مجزأة
-  `SHA256(SHA256(password) + LD)`؛ النتيجة `4` نجاح، `2` جلسة مكررة،
+  `SHA256(SHA256(password) + LD)`؛ النتيجة `0` أو `4` نجاح (الكود يقبل القيمتين؛ المرجع يوثّق `4`)، `2` جلسة مكررة،
   `3` كلمة خاطئة، `5` قفل — والأخيرة كلها توقف إعادة الدخول التلقائية.
 - توقيع الكتابة `AD = MD5(MD5(wa_inner_version + cr_version) + RD)`
   دائمًا على هذا الفيرموير (لا SHA256)؛ `RD` يُقرأ منفصلًا قبل الإرسال
@@ -272,7 +272,7 @@
   وجزئي موسوم، تصنيف فشل موحد، حل DNS مرة واحدة، سرعة بأكبر
   حمولة وذيل Loaded مستبعد، سياق دوري) منفّذة في الكود
   ومفحوصة محليًا فقط.
-- محاولات بناء #48 و#50 و#51 فشلت؛ لا بناء ناجح ولا تجربة جهاز بعد.
+- محاولات بناء #48 و#50 و#51 و#52 و#53 فشلت؛ لا بناء ناجح ولا تجربة جهاز بعد.
 
 ## قواعد عمل ملزمة في هذا المشروع
 

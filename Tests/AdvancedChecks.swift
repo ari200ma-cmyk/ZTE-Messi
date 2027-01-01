@@ -1595,6 +1595,30 @@ private actor IdentityWire {
         GameServerDatabase(schemaVersion: 1, verifiedAt: "2027-06-15",
                            note: "n", entries: filled)))
     precondition(!GamingCatalog.isValidVerifiedDate("2027-13-01"))
+    precondition(!GamingCatalog.isValidVerifiedDate("2027-02-31"))
+    precondition(GamingCatalog.isValidVerifiedDate("2028-02-29"))
+    // Swapping measurability between games keeps every total green;
+    // per-game distribution must reject it.
+    var swapped = filled
+    if let vIdx = swapped.firstIndex(where: { $0.game == "valorant" }),
+       let fIdx = swapped.firstIndex(where: { $0.id == "fortnite-bah" }) {
+        let v = swapped[vIdx]; let f = swapped[fIdx]
+        swapped[vIdx] = GameServerEntry(
+            id: v.id, game: v.game, region: v.region, city: v.city,
+            host: "ping.example.com", port: 9999, protocolName: "UDP",
+            source: v.source, sourceURL: v.sourceURL,
+            verifiedAt: v.verifiedAt, serverType: "udpBeacon",
+            measurable: true, availability: "static", note: "note")
+        swapped[fIdx] = GameServerEntry(
+            id: f.id, game: f.game, region: f.region, city: f.city,
+            host: nil, port: nil, protocolName: nil,
+            source: f.source, sourceURL: f.sourceURL,
+            verifiedAt: f.verifiedAt, serverType: "none",
+            measurable: false, availability: "none", note: "note")
+    }
+    precondition(!GamingCatalog.isValidDatabase(
+        GameServerDatabase(schemaVersion: 1, verifiedAt: "2027-01-01",
+                           note: "n", entries: swapped)))
     precondition(!GamingCatalog.isValidVerifiedDate("15-06-2027"))
     var storedLive = filled
     let cs2Index = storedLive.firstIndex { $0.id == "cs2-dxb-relay" }!

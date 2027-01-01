@@ -31,6 +31,14 @@ with zipfile.ZipFile(path) as archive:
     assert root+"GameServers.json" in names, "GameServers.json missing from IPA"
     _game_db = json.loads(archive.read(root+"GameServers.json"))
     assert _game_db["schemaVersion"] == 1 and len(_game_db["entries"]) == 13
+    # Privacy manifest must ship inside the app, not only exist in
+    # the project: App Store rejection is about the bundle.
+    assert root+"PrivacyInfo.xcprivacy" in names, "PrivacyInfo.xcprivacy missing from IPA"
+    _priv = plistlib.loads(archive.read(root+"PrivacyInfo.xcprivacy"))
+    assert _priv["NSPrivacyTracking"] is False
+    assert any(e["NSPrivacyAccessedAPIType"]=="NSPrivacyAccessedAPICategoryUserDefaults"
+               and "CA92.1" in e["NSPrivacyAccessedAPITypeReasons"]
+               for e in _priv["NSPrivacyAccessedAPITypes"])
     ats = plist.get("NSAppTransportSecurity", {})
     assert ats.get("NSAllowsArbitraryLoads") is not True, "ATS must not allow arbitrary loads"
     assert ats.get("NSAllowsLocalNetworking") is True, "ATS local networking must stay explicit"
@@ -44,6 +52,7 @@ with zipfile.ZipFile(path) as archive:
     platforms = []
     for _ in range(ncmds):
         cmd, size = struct.unpack_from("<II",code,pos)
+        assert cmd != 0x1d, "LC_CODE_SIGNATURE present in unsigned review IPA"
         if cmd == 0x32:
             platforms.append(struct.unpack_from("<I",code,pos+8)[0])
         assert size >= 8 and pos + size <= len(code)

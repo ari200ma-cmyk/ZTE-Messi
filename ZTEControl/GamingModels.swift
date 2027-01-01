@@ -285,7 +285,10 @@ enum GamingCatalog {
               (2020...2100).contains(year), (1...12).contains(month),
               (1...31).contains(day)
         else { return false }
-        return true
+        let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+        let monthDays = [31, leap ? 29 : 28, 31, 30, 31, 30,
+                         31, 31, 30, 31, 30, 31]
+        return day <= monthDays[month - 1]
     }
 
     static func isValidDatabase(_ db: GameServerDatabase) -> Bool {
@@ -295,7 +298,26 @@ enum GamingCatalog {
               Set(db.entries.map(\.game)) == Set(GamingGame.allCases.map(\.rawValue)),
               db.entries.filter(\.measurable).count == 7
         else { return false }
-        return db.entries.allSatisfy { isValidEntry($0, verifiedAt: db.verifiedAt) }
+        guard db.entries.allSatisfy({ isValidEntry($0, verifiedAt: db.verifiedAt) })
+        else { return false }
+        // Per-game distribution is part of the documented truth:
+        // swapping measurability between games kept every count
+        // above green while ranking a region estimate as documented.
+        let expected: [GamingGame: (measurable: Int, type: String)] = [
+            .fortnite: (3, "pingHost"), .cs2: (2, "valveRelay"),
+            .apex: (1, "udpBeacon"), .siege: (1, "udpBeacon"),
+            .valorant: (0, "none"), .pubg: (0, "none"),
+            .callOfDuty: (0, "none"), .overwatch2: (0, "none"),
+            .leagueOfLegends: (0, "none"), .rocketLeague: (0, "none"),
+        ]
+        // CS2's two live rows are measurable; the six estimate-only
+        // games contribute one none row each, Fortnite three.
+        return GamingGame.allCases.allSatisfy { game in
+            guard let want = expected[game] else { return false }
+            let rows = db.entries.filter { $0.game == game.rawValue }
+            return rows.filter(\.measurable).count == want.measurable
+                && rows.allSatisfy { $0.serverType == want.type }
+        }
     }
 
     static func isValidEntry(_ entry: GameServerEntry,

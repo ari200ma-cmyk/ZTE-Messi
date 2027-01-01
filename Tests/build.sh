@@ -5,6 +5,7 @@ case "${1:-}" in
     --artifact-path) exec python3 Tests/artifact_path.py ;;
     --static-only|--verify-only|"")
         python3 -c "import pathlib; [compile(p.read_text(),str(p),'exec') for p in sorted(pathlib.Path('Tests').glob('*.py'))]"
+        python3 -c "import pathlib; listed=pathlib.Path('Tests/build.sh').read_text(); missing=[p.name for p in pathlib.Path('Tests').glob('verify_*.py') if p.name not in listed]; assert not missing, f'verify scripts not run by build.sh: {missing}'"
         python3 Tests/verify_quality_tools.py
         python3 Tests/verify_project.py
         python3 Tests/verify_review.py

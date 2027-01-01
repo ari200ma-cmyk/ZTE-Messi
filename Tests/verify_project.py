@@ -51,8 +51,13 @@ assert any(e['NSPrivacyAccessedAPIType']=='NSPrivacyAccessedAPICategoryUserDefau
 # Reverse direction: a Swift file on disk that never entered the
 # project would silently not compile into the app or tests.
 _pbx_swift=set(re.findall(r'path = ([\w]+\.swift);',pbx))
-_disk_swift={p.name for p in (root/'ZTEControl').glob('*.swift')} | {p.name for p in (root/'UITests').glob('*.swift')}
+_disk_swift={p.name for p in (root/'ZTEControl').rglob('*.swift')} | {p.name for p in (root/'UITests').rglob('*.swift')}
 assert _disk_swift==_pbx_swift,(_disk_swift-_pbx_swift,_pbx_swift-_disk_swift)
+# Same reverse check for bundle resources anywhere under ZTEControl.
+_pbx_res=set(re.findall(r'path = ([\w.]+\.(?:json|xcprivacy|xcassets));',pbx))
+_disk_res={p.name for p in (root/'ZTEControl').rglob('*')
+           if (p.suffix in ('.json','.xcprivacy') and not any(part.endswith('.xcassets') for part in p.parts)) or p.suffix=='.xcassets'}
+assert _disk_res==_pbx_res,(_disk_res-_pbx_res,_pbx_res-_disk_res)
 # Every Swift file and the asset catalog must sit in a build phase,
 # not merely be referenced: a leaf file dropped from Sources would
 # silently vanish from the app (or zero out the UI tests).

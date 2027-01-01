@@ -201,7 +201,11 @@ struct NeighborCell: Identifiable, Equatable {
             let id = "\(channel)-\(pci)"
             // Duplicate rows for one identity merge conservatively:
             // either flag on any row stays set (OR).
-            guard let cell = Self(pci:pci,channel:channel,rsrp:rsrp,rsrq:rsrq,
+            // A later unverified duplicate must not erase a
+            // documented measurement for the same identity.
+            let keepRSRP = unverified ? (cells[id]?.rsrp ?? rsrp) : rsrp
+            let keepRSRQ = unverified ? (cells[id]?.rsrq ?? rsrq) : rsrq
+            guard let cell = Self(pci:pci,channel:channel,rsrp:keepRSRP,rsrq:keepRSRQ,
                                   hasUnverifiedFormat:unverified || cells[id]?.hasUnverifiedFormat == true,
                                   pciRadixAmbiguous:ambiguous || cells[id]?.pciRadixAmbiguous == true) else { continue }
             cells[id] = cell
@@ -906,6 +910,10 @@ struct RouterCapabilities {
     func merged(with newer:RouterCapabilities) -> RouterCapabilities {
         if newer.inspected { return newer }
         var result = self
+        // Capabilities proven earlier survive, but this scan did
+        // not complete: claiming inspected would announce a
+        // complete scan that never finished.
+        result.inspected = false
         result.lteBands = lteBands || newer.lteBands
         result.nrBands = nrBands || newer.nrBands
         result.modeCommand = modeCommand || newer.modeCommand
@@ -1192,7 +1200,7 @@ struct DNSSetting {
         // to accept. The reported IPv6 mode must still be known so
         // the confirmation can state what will change.
         let mode6 = f["ipv6_dns_mode"]?.trimmingCharacters(in:.whitespacesAndNewlines).lowercased()
-        guard mode6 == nil || ["auto","manual"].contains(mode6!) else { return nil }
+        guard let mode6, ["auto","manual"].contains(mode6) else { return nil }
         var body = ["goformId":"ROUTER_DNS_SETTING","dns_mode":mode,"ipv6_dns_mode":mode]
         if !dns.automatic {
             // Manual IPv4 always carries its pair, as in the
@@ -1287,7 +1295,18 @@ struct AuditSelection: Equatable {
 enum AdvancedCommand: Equatable, Identifiable {
     case mode(NetworkMode), dns(DNSChoice), lteCell(Int,Int,Bool), nrCell(Int,Int,Int,Int,Bool)
     case bridge(Bool), wan(Bool), reboot, resetBands
-    var id: String { title }
+    var id: String {
+        switch self {
+        case .mode(let mode): return "mode-" + mode.rawValue
+        case .dns(let dns): return "dns-" + (dns.automatic ? "auto" : dns.primary + "/" + dns.secondary)
+        case .lteCell(let pci,let channel,let clear): return "lteCell-\(pci)-\(channel)-\(clear)"
+        case .nrCell(let a,let b,let c,let d,let clear): return "nrCell-\(a)-\(b)-\(c)-\(d)-\(clear)"
+        case .bridge(let on): return "bridge-\(on)"
+        case .wan(let on): return "wan-\(on)"
+        case .reboot: return "reboot"
+        case .resetBands: return "resetBands"
+        }
+    }
     var title: String {
         switch self {
         case .mode(let mode): return "تغيير الوضع إلى " + mode.title

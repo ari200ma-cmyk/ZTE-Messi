@@ -13,20 +13,30 @@ import Darwin
 final class ProbeCancellation: @unchecked Sendable {
     private let lock = NSLock()
     private var cancelled = false
-    private var handlers: [() -> Void] = []
+    private var handlers: [Int: () -> Void] = [:]
+    private var nextHandlerID = 0
     var isCancelled: Bool { lock.lock(); defer { lock.unlock() }; return cancelled }
-    func onCancel(_ handler: @escaping () -> Void) {
+    @discardableResult
+    func onCancel(_ handler: @escaping () -> Void) -> Int {
         lock.lock()
-        if cancelled { lock.unlock(); handler(); return }
-        handlers.append(handler)
+        if cancelled { lock.unlock(); handler(); return -1 }
+        nextHandlerID += 1
+        handlers[nextHandlerID] = handler
+        let id = nextHandlerID
         lock.unlock()
+        return id
+    }
+    /// Finished samples unregister so a long discovery does not
+    /// retain every waiter/connection until the whole round ends.
+    func removeHandler(_ id: Int) {
+        lock.lock(); handlers[id] = nil; lock.unlock()
     }
     func cancel() {
         lock.lock()
         guard !cancelled else { lock.unlock(); return }
         cancelled = true
-        let pending = handlers
-        handlers = []
+        let pending = Array(handlers.values)
+        handlers = [:]
         lock.unlock()
         pending.forEach { $0() }
     }
@@ -97,7 +107,8 @@ enum NetworkProbe {
                 default: break
                 }
             }
-            token?.onCancel { queue.async { waiter.finish(.cancelled) } }
+            let handlerID = token?.onCancel { queue.async { waiter.finish(.cancelled) } } ?? -1
+            waiter.onFinish = { token?.removeHandler(handlerID) }
             connection.start(queue: queue)
             queue.asyncAfter(deadline: .now() + 3) { waiter.finish(.timeout) }
         }
@@ -128,7 +139,8 @@ enum NetworkProbe {
                 default: break
                 }
             }
-            token?.onCancel { queue.async { waiter.finish(.cancelled) } }
+            let handlerID = token?.onCancel { queue.async { waiter.finish(.cancelled) } } ?? -1
+            waiter.onFinish = { token?.removeHandler(handlerID) }
             connection.start(queue: queue)
             queue.asyncAfter(deadline: .now() + 2) { waiter.finish(.timeout) }
         }
@@ -165,7 +177,8 @@ enum NetworkProbe {
                 default: break
                 }
             }
-            token?.onCancel { queue.async { waiter.finish(.cancelled) } }
+            let handlerID = token?.onCancel { queue.async { waiter.finish(.cancelled) } } ?? -1
+            waiter.onFinish = { token?.removeHandler(handlerID) }
             connection.start(queue: queue)
             queue.asyncAfter(deadline: .now() + 2) { waiter.finish(.timeout) }
         }
@@ -224,7 +237,8 @@ enum NetworkProbe {
         if token?.isCancelled == true { return nil }
         return await withCheckedContinuation { continuation in
             let waiter = ResolveWaiter(continuation: continuation)
-            token?.onCancel { waiter.finish(nil) }
+            let handlerID = token?.onCancel { waiter.finish(nil) } ?? -1
+            waiter.onFinish = { token?.removeHandler(handlerID) }
             DispatchQueue.global(qos: .utility).asyncAfter(
                 deadline: .now() + timeoutSeconds) { waiter.finish(nil) }
             DispatchQueue.global(qos: .utility).async {
@@ -252,12 +266,14 @@ private final class ProbeWaiter: @unchecked Sendable {
     var elapsedMS: Double {
         Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000
     }
+    var onFinish: (() -> Void)?
     func markSent() { start = DispatchTime.now().uptimeNanoseconds }
     func finish(_ result: EchoResult) {
         guard let continuation else { return }
         self.continuation = nil
         connection.stateUpdateHandler = nil
         connection.cancel()
+        onFinish?(); onFinish = nil
         continuation.resume(returning: result)
     }
 }
@@ -265,6 +281,7 @@ private final class ProbeWaiter: @unchecked Sendable {
 private final class ResolveWaiter: @unchecked Sendable {
     private let lock = NSLock()
     private var continuation: CheckedContinuation<(ip: String, ms: Double?)?, Never>?
+    var onFinish: (() -> Void)?
     init(continuation: CheckedContinuation<(ip: String, ms: Double?)?, Never>) {
         self.continuation = continuation
     }
@@ -273,6 +290,7 @@ private final class ResolveWaiter: @unchecked Sendable {
         let pending = continuation
         continuation = nil
         lock.unlock()
+        if pending != nil { onFinish?(); onFinish = nil }
         pending?.resume(returning: value)
     }
 }
@@ -372,7 +390,7 @@ enum ICMPEchoPacket {
 }
 
 extension NetworkProbe {
-    static func wifiInterface() async -> UInt32? {
+    static func wifiInterface(timeoutSeconds: Double = 2) async -> UInt32? {
         await withCheckedContinuation { continuation in
             let monitor = NWPathMonitor(requiredInterfaceType:.wifi)
             let queue = DispatchQueue(label:"zte.echo.wifi")
@@ -386,7 +404,7 @@ extension NetworkProbe {
                 wait.finish(index == 0 ? nil : index)
             }
             monitor.start(queue:queue)
-            queue.asyncAfter(deadline:.now()+2) { wait.finish(nil) }
+            queue.asyncAfter(deadline:.now()+max(0.05,timeoutSeconds)) { wait.finish(nil) }
         }
     }
 

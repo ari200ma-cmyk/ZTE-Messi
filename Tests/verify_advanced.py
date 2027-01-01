@@ -148,5 +148,8 @@ print('PASS: gaming review fixes, semantic database gate, honest sources')
 for _scale in _re.findall(r'\.chart\w*Scale\(([^)]*)\)', _all_swift):
     assert ': Color]' not in _scale and 'Dictionary' not in _scale, _scale
 assert '[String: Color]' not in _all_swift, 'dictionary color scale (build 53)'
+# An inferred dictionary literal assigned then passed to a scale
+# evades the typed check above; forbid Color-valued literals too.
+assert not _re.search(r'=\s*\[[^\]]*:\s*Color\.', _all_swift), 'inferred color dictionary (build 53)'
 assert 'KeyValuePairs<String, Color>' in _views
 print('PASS: charts scales use KeyValuePairs, not dictionaries')
