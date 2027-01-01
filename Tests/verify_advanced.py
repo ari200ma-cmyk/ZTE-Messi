@@ -142,3 +142,11 @@ assert 'ليس خدمة Speedtest.net' in _checks_gaming
 assert 'GamingStore()' in _checks_gaming
 assert 'sampleTCP(host: "192.168.0.1"' in _checks_gaming
 print('PASS: gaming review fixes, semantic database gate, honest sources')
+
+# Build #53: Charts scales take KeyValuePairs, never a Dictionary.
+# A typed [String: Color] cannot convert; guard every scale call.
+for _scale in _re.findall(r'\.chart\w*Scale\(([^)]*)\)', _all_swift):
+    assert ': Color]' not in _scale and 'Dictionary' not in _scale, _scale
+assert '[String: Color]' not in _all_swift, 'dictionary color scale (build 53)'
+assert 'KeyValuePairs<String, Color>' in _views
+print('PASS: charts scales use KeyValuePairs, not dictionaries')

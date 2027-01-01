@@ -1159,8 +1159,10 @@ struct GamingSpeedtestView: View {
     private var speedChart: some View {
         let records: [(offset: Int, element: SpeedRecord)] =
             Array(gaming.speedRecords.reversed().enumerated())
-        let scale: [String: Color] = ["تحميل": MessiDesign.accent,
-                                      "رفع": MessiDesign.nr]
+        // KeyValuePairs literal, not a Dictionary: the Charts
+        // scale API takes KeyValuePairs (build #53).
+        let scale: KeyValuePairs<String, Color> =
+            ["تحميل": MessiDesign.accent, "رفع": MessiDesign.nr]
         return Chart {
             ForEach(records, id: \.element.id) { index, record in
                 if let down = record.downloadMbps {

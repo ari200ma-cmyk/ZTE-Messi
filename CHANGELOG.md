@@ -6,6 +6,14 @@
 
 ## Unreleased — فرع feature/gaming-ping (PR مسودة #4)
 
+- **إصلاح فشل بناء #53**: مقياس ألوان رسم السرعة كان قاموسًا
+  `[String: Color]` و`chartForegroundStyleScale` يقبل
+  `KeyValuePairs` فقط؛ صار `KeyValuePairs<String, Color>`
+  بنفس القيم والترتيب، وأُضيفت بوابة ثابتة تمنع أي قاموس
+  ألوان في مقاييس Charts. فحص عميق لكل Charts (4 رسوم،
+  9 علامات، مقياسان) والأنواع العامة في الواجهة وتوافق
+  iOS 16 وبوابات workflow: لا مؤكد آخر.
+
 - **إصلاح فشل بناء #52**: المترجم عجز عن فحص نوع تعبير
   `Text` في `DashboardView.swift:236` (سلسلة `+` مع ثلاثة
   `map/??` وتنسيق تاريخ). استُخرج `probeLine` بمتغيرات
