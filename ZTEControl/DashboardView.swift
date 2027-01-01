@@ -18,6 +18,7 @@ struct DashboardView: View {
     @State private var notice = ""
     @AppStorage("messi.dashboard.professional") private var professional = false
     @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .largeTitle) private var generationSize: CGFloat = 42
 
     private var mock: Bool { DashboardFixture.enabled }
     private var fields: [String:String] { mock ? DashboardFixture.fields : store.fields }
@@ -127,7 +128,8 @@ struct DashboardView: View {
                 VStack(alignment:.leading,spacing:6) {
                     if fresh { MessiStatusPill(text:"متصل الآن") }
                     Text(provider?.isEmpty == false ? provider! : "المشغل غير مبلّغ")
-                        .font(.title3.bold())
+                        .font(.title.bold())
+                        .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("home-provider")
                     Label(state,systemImage:fresh ? "checkmark.circle.fill" : "info.circle")
                         .font(.subheadline.weight(.semibold))
@@ -146,12 +148,29 @@ struct DashboardView: View {
                 }
                 Spacer(minLength:0)
                 VStack(spacing:4) {
-                    Image(systemName:"cellularbars").font(.system(size:30))
+                    Image(systemName:"cellularbars").font(.title)
                         .foregroundStyle(MessiDesign.accent).accessibilityHidden(true)
-                    Text(generation).font(.system(size:38,weight:.bold,design:.rounded))
-                        .foregroundStyle(fresh && snapshot.liveNR ? MessiDesign.nr : MessiDesign.lte)
+                    Text(generation)
+                        .font(.system(size:generationSize,weight:.bold,design:.rounded))
+                        .foregroundStyle(LinearGradient(
+                            colors:[MessiDesign.lte,MessiDesign.nr],
+                            startPoint:.leading,endPoint:.trailing))
                         .environment(\.layoutDirection,.leftToRight)
                         .accessibilityIdentifier("home-active-radios")
+                    // SA/NSA only from the reported attachment; never
+                    // inferred from the configured mode alone.
+                    if fresh && snapshot.liveNR
+                        && (snapshot.attachment == .sa || snapshot.attachment == .nsa) {
+                        Text(snapshot.attachment == .sa ? "SA" : "NSA")
+                            .font(.caption.bold().monospacedDigit())
+                            .foregroundStyle(.black)
+                            .padding(.horizontal,9).padding(.vertical,3)
+                            .background(MessiDesign.nr,in:RoundedRectangle(cornerRadius:7))
+                            .environment(\.layoutDirection,.leftToRight)
+                            .accessibilityLabel(snapshot.attachment == .sa
+                                                ? "وضع 5G مستقل SA" : "وضع 5G غير مستقل NSA")
+                            .accessibilityIdentifier("home-attachment")
+                    }
                     if !data.primary.isEmpty {
                         Text(data.primary.map { $0.band ?? "—" }.joined(separator:" + "))
                             .font(.caption.bold().monospacedDigit()).foregroundStyle(.secondary)
@@ -169,11 +188,25 @@ struct DashboardView: View {
                 Label("وضع قراءة فقط · الطراز غير مؤكد",systemImage:"lock").font(.caption)
             }
             Divider().overlay(MessiDesign.cardBorder)
-            LazyVGrid(columns:[GridItem(.adaptive(minimum:typeSize.isAccessibilitySize ? 150 : 76),spacing:8)],spacing:8) {
-                stat("التنزيل","arrow.down",fresh ? meter.down : nil,"Mbps")
-                stat("الرفع","arrow.up",fresh ? meter.up : nil,"Mbps")
-                stat("مدة الجلسة","clock",nil,nil,text:fresh ? sessionText : nil)
-                stat("حرارة الجهاز","thermometer.medium",nil,nil,text:fresh ? temperatureText : nil)
+            if typeSize.isAccessibilitySize {
+                LazyVGrid(columns:[GridItem(.flexible(),spacing:8),GridItem(.flexible(),spacing:8)],spacing:10) {
+                    stat("التنزيل","arrow.down",fresh ? meter.down : nil,"Mbps")
+                    stat("الرفع","arrow.up",fresh ? meter.up : nil,"Mbps")
+                    stat("مدة الجلسة","clock",nil,nil,text:fresh ? sessionText : nil)
+                    stat("حرارة الجهاز","thermometer.medium",nil,nil,text:fresh ? temperatureText : nil)
+                }
+            } else {
+                // One row of four stats split by vertical dividers,
+                // as in the approved status card.
+                HStack(alignment:.top,spacing:8) {
+                    stat("التنزيل","arrow.down",fresh ? meter.down : nil,"Mbps")
+                    Divider().frame(height:44).overlay(MessiDesign.cardBorder)
+                    stat("الرفع","arrow.up",fresh ? meter.up : nil,"Mbps")
+                    Divider().frame(height:44).overlay(MessiDesign.cardBorder)
+                    stat("مدة الجلسة","clock",nil,nil,text:fresh ? sessionText : nil)
+                    Divider().frame(height:44).overlay(MessiDesign.cardBorder)
+                    stat("حرارة الجهاز","thermometer.medium",nil,nil,text:fresh ? temperatureText : nil)
+                }
             }
             if let probe = data.probe {
                 Text("زمن الرد " + (probe.summary.average.map(technicalNumber) ?? "—") + " ms · تذبذب " +
@@ -206,7 +239,7 @@ struct DashboardView: View {
         return raw.flatMap { $0.isEmpty ? nil : $0 + "°" }
     }
     private func stat(_ title:String,_ icon:String,_ value:Double?,_ unit:String?,text:String? = nil) -> some View {
-        VStack(alignment:.leading,spacing:3) {
+        VStack(alignment:.center,spacing:3) {
             Label(title,systemImage:icon).font(.caption2).foregroundStyle(.secondary)
             if let text {
                 Text(text).font(.subheadline.bold().monospacedDigit())
@@ -219,7 +252,7 @@ struct DashboardView: View {
             } else {
                 Text("غير متاح").font(.caption).foregroundStyle(.secondary)
             }
-        }.frame(maxWidth:.infinity,alignment:.leading)
+        }.frame(maxWidth:.infinity,alignment:.center)
             .accessibilityElement(children:.combine)
     }
 
@@ -233,15 +266,24 @@ struct DashboardView: View {
                 MessiSectionHeader(title:"وضع الشبكة",icon:"globe",tint:MessiDesign.nr)
                 Text("تبديل 4G و5G").font(.caption).foregroundStyle(.secondary)
             }
-            HStack(spacing:8) {
+            // One segmented bar holding all three modes, as in the
+            // mockup, instead of three separate buttons.
+            HStack(spacing:0) {
                 modeButton("تلقائي",[.auto,.autoAlt,.networkAuto].first { modes.contains($0) },
                            selected:confirmed.map { [.auto,.autoAlt,.networkAuto].contains($0) } ?? false)
+                Divider().frame(height:26).overlay(MessiDesign.cardBorder)
                 // The NSA button sends NSA only; SA is a different
                 // mode and must never hide behind this label.
                 modeButton("5G NSA",modes.contains(.nsa) ? .nsa : nil,
                            selected:confirmed == .nsa)
+                Divider().frame(height:26).overlay(MessiDesign.cardBorder)
                 modeButton("4G فقط",modes.first { $0 == .lte },selected:confirmed == .lte)
-            }
+            }.padding(4)
+                .background(MessiDesign.tile,in:RoundedRectangle(cornerRadius:15))
+                .overlay(RoundedRectangle(cornerRadius:15)
+                    .stroke(MessiDesign.cardBorder,lineWidth:1.2))
+                .accessibilityElement(children:.contain)
+                .accessibilityLabel("وضع الشبكة")
             if confirmed == .sa {
                 Text("الوضع الحالي 5G SA فقط، وهو مختلف عن 5G NSA.")
                     .font(.caption).foregroundStyle(.orange)
@@ -256,7 +298,7 @@ struct DashboardView: View {
             if !store.advancedResult.isEmpty {
                 Text(store.advancedResult).font(.footnote).foregroundStyle(MessiDesign.accent)
             }
-        }.glowCard(tint:MessiDesign.nr)
+        }.surface(tint:MessiDesign.nr)
     }
 
     private func modeButton(_ title:String,_ mode:NetworkMode?,selected:Bool) -> some View {
@@ -269,10 +311,14 @@ struct DashboardView: View {
                 Text(title).font(.subheadline.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.7)
             }.foregroundStyle(selected ? Color.black : Color.white)
                 .frame(maxWidth:.infinity,minHeight:46)
-                .background(selected ? MessiDesign.accent : MessiDesign.tile,
-                            in:RoundedRectangle(cornerRadius:13))
-                .overlay(RoundedRectangle(cornerRadius:13)
-                    .stroke(selected ? Color.white.opacity(0.6) : MessiDesign.cardBorder,lineWidth:1))
+                .background {
+                    if selected {
+                        RoundedRectangle(cornerRadius:11)
+                            .fill(LinearGradient(colors:[MessiDesign.lte,MessiDesign.accent],
+                                                 startPoint:.leading,endPoint:.trailing))
+                    }
+                }
+                .contentShape(RoundedRectangle(cornerRadius:11))
         }.buttonStyle(.plain)
             .disabled(mode == nil || !store.canApply)
             .opacity(mode == nil ? 0.45 : 1)
@@ -345,7 +391,7 @@ struct DashboardView: View {
                     .font(.caption.weight(.semibold)).frame(minHeight:44)
             }.foregroundStyle(MessiDesign.nr)
                 .accessibilityIdentifier("home-bands-full")
-        }.glowCard(tint:MessiDesign.accent)
+        }.surface(tint:MessiDesign.accent)
     }
 
     private var resultText: String {
@@ -355,7 +401,7 @@ struct DashboardView: View {
 
     private func bandGrid(nr:Bool,extras:Bool = false) -> some View {
         var probe = BandDraft(); probe.isNR = nr
-        let bands = extras ? probe.extras : probe.common
+        let bands = (extras ? probe.extras : probe.common).sorted()
         let tint = nr ? MessiDesign.nr : MessiDesign.lte
         let choice = nr ? draft.nr : draft.lte
         return VStack(alignment:.leading,spacing:8) {
@@ -376,7 +422,7 @@ struct DashboardView: View {
                 }.font(.caption.weight(.semibold)).foregroundStyle(tint).frame(minHeight:44)
                     .accessibilityIdentifier((nr ? "home-all-5G" : "home-select-all") + (extras ? "-extras" : ""))
             }
-            LazyVGrid(columns:bandColumns,spacing:8) {
+            LazyVGrid(columns:bandColumns,spacing:6) {
                 ForEach(bands,id:\.self) { band in
                     bandChip(band,nr:nr,tint:tint,choice:choice)
                 }
@@ -385,8 +431,10 @@ struct DashboardView: View {
     }
 
     private var bandColumns: [GridItem] {
-        let count: Int = typeSize.isAccessibilitySize ? 3 : 5
-        return Array(repeating:GridItem(.flexible(),spacing:8),count:count)
+        // Six columns as in the mockup; fewer only at accessibility
+        // Dynamic Type sizes, where six would crush the labels.
+        let count: Int = typeSize.isAccessibilitySize ? 3 : 6
+        return Array(repeating:GridItem(.flexible(),spacing:6),count:count)
     }
 
     private func bandChip(_ band:Int,nr:Bool,tint:Color,choice:BandChoice) -> some View {
@@ -454,7 +502,10 @@ struct DashboardView: View {
             if data.primary.isEmpty {
                 Text("لا توجد قراءة مؤكدة").foregroundStyle(.secondary)
             }
-            ForEach(data.primary) { cell in
+            // Plain rows split by dividers, no tile per carrier; the
+            // PCI value sits in its own small box as in the mockup.
+            ForEach(Array(data.primary.enumerated()),id:\.element.id) { index,cell in
+                if index > 0 { Divider().overlay(MessiDesign.cardBorder) }
                 HStack(spacing:10) {
                     Text(cell.nr ? "5G" : "4G").font(.caption.bold().monospacedDigit()).foregroundStyle(.black)
                         .padding(.horizontal,9).padding(.vertical,4)
@@ -471,16 +522,18 @@ struct DashboardView: View {
                             .environment(\.layoutDirection,.leftToRight)
                     }
                     Spacer()
-                    VStack(alignment:.trailing,spacing:2) {
+                    VStack(spacing:1) {
                         Text("PCI").font(.caption2).foregroundStyle(.secondary)
-                        Text(cell.pci.map(String.init) ?? "—").font(.subheadline.bold().monospacedDigit())
-                    }.environment(\.layoutDirection,.leftToRight)
-                }.padding(12)
-                    .background(MessiDesign.tile,in:RoundedRectangle(cornerRadius:15))
-                    .overlay(RoundedRectangle(cornerRadius:15)
-                        .stroke((cell.nr ? MessiDesign.nr : MessiDesign.lte).opacity(0.35),lineWidth:1))
+                        Text(cell.pci.map(String.init) ?? "—")
+                            .font(.subheadline.bold().monospacedDigit())
+                    }.padding(.horizontal,10).padding(.vertical,6)
+                        .background(MessiDesign.tile,in:RoundedRectangle(cornerRadius:10))
+                        .overlay(RoundedRectangle(cornerRadius:10)
+                            .stroke(MessiDesign.cardBorder,lineWidth:1.2))
+                        .environment(\.layoutDirection,.leftToRight)
+                }.accessibilityElement(children:.combine)
             }
-        }.glowCard(tint:MessiDesign.accent)
+        }.surface(tint:MessiDesign.accent)
     }
 
     private func qualityCard(_ data:DashboardEvidence) -> some View {
@@ -492,25 +545,30 @@ struct DashboardView: View {
             if data.primary.isEmpty {
                 Text("لا توجد قراءة مؤكدة").foregroundStyle(.secondary)
             }
-            ForEach(data.primary) { cell in
+            if professional {
+                ForEach(data.primary) { cell in
+                    Text((cell.nr ? "5G" : "4G") + " · " + (cell.band ?? "—"))
+                        .font(.subheadline.bold()).foregroundStyle(cell.nr ? MessiDesign.nr : MessiDesign.lte)
+                        .environment(\.layoutDirection,.leftToRight)
+                    SignalCard(cell:cell)
+                }
+            } else if let cell = data.primary.first {
+                // One 2x2 gauge group for the primary carrier, as in
+                // the mockup; every carrier stays one tap away below.
                 Text((cell.nr ? "5G" : "4G") + " · " + (cell.band ?? "—"))
                     .font(.subheadline.bold()).foregroundStyle(cell.nr ? MessiDesign.nr : MessiDesign.lte)
                     .environment(\.layoutDirection,.leftToRight)
-                if professional {
-                    SignalCard(cell:cell)
-                } else {
-                    LazyVGrid(columns:[GridItem(.flexible(),spacing:10),GridItem(.flexible(),spacing:10)],spacing:10) {
-                        ForEach(SignalMetric.allCases,id:\.self) { metric in
-                            MessiGauge(metric:metric,value:cell.metrics[metric],
-                                       tint:cell.nr ? MessiDesign.nr : MessiDesign.lte)
-                        }
+                LazyVGrid(columns:[GridItem(.flexible(),spacing:10),GridItem(.flexible(),spacing:10)],spacing:10) {
+                    ForEach(SignalMetric.allCases,id:\.self) { metric in
+                        MessiGauge(metric:metric,value:cell.metrics[metric],
+                                   tint:cell.nr ? MessiDesign.nr : MessiDesign.lte)
                     }
                 }
             }
             if store.connected != nil {
                 NavigationLink("كل الحوامل وقياساتها") { CarrierList(store:store) }.frame(minHeight:44)
             }
-        }.glowCard(tint:MessiDesign.nr)
+        }.surface(tint:MessiDesign.nr)
     }
 
     private func recommendation(_ text:String) -> some View {
@@ -518,7 +576,7 @@ struct DashboardView: View {
             MessiSectionHeader(title:"ملاحظة من القراءة الحالية",icon:"lightbulb",tint:MessiDesign.warning)
             Text(text).font(.footnote)
             NavigationLink("قارن من شاشة التوجيه") { AimingView(store:store) }.frame(minHeight:44)
-        }.glowCard(tint:MessiDesign.warning)
+        }.surface(tint:MessiDesign.warning)
     }
 
     private var quickLinks: some View {
@@ -556,8 +614,7 @@ struct DashboardView: View {
                 .fixedSize(horizontal:false,vertical:true).multilineTextAlignment(.center)
         }.frame(maxWidth:.infinity,minHeight:72).padding(8)
             .background(MessiDesign.panel,in:RoundedRectangle(cornerRadius:18))
-            .overlay(RoundedRectangle(cornerRadius:18).stroke(tint.opacity(0.45),lineWidth:1.1))
-            .shadow(color:tint.opacity(0.18),radius:10)
+            .overlay(RoundedRectangle(cornerRadius:18).stroke(tint.opacity(0.65),lineWidth:1.2))
     }
 }
 

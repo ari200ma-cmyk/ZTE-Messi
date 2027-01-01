@@ -41,7 +41,7 @@ for carrier, expected in {"STC":{40,77,78},"Mobily":{41,77,78},"Zain":{41,78}}.i
     assert set(map(int,match.group(1).split(",")))==expected
     assert expected <= nr_bands
 assert 'draft.presets' in ui and 'RouterProtocol.saudiNRCores' in profile
-assert '[77,78,41,40,28,1]' in profile and 'draft.current.toggle(band)' in ui
+assert '[1,28,40,41,77,78]' in profile and '[1,3,7,8,20,28,38,40,41]' in profile and 'draft.current.toggle(band)' in ui
 assert '3.3–4.2 GHz' in api and '3.3–3.8 GHz' in api
 
 assert 'kSecAttrAccessibleWhenUnlockedThisDeviceOnly' in profile

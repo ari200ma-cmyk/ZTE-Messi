@@ -472,8 +472,10 @@ struct AdvancedView: View {
             entry("DNS الثانوي اختياري، مثال 8.8.8.8",value:$dns2)
             HStack {
                 Button("تعبئة Cloudflare") { dns1 = "1.1.1.1"; dns2 = "1.0.0.1" }
+                    .frame(minHeight:44)
                 Spacer()
                 Button("تعبئة Google") { dns1 = "8.8.8.8"; dns2 = "8.8.4.4" }
+                    .frame(minHeight:44)
             }.font(.caption)
             Button("تطبيق DNS") {
                 if let dns = DNSChoice(primary:dns1,secondary:dns2,automatic:false) { stage(.dns(dns)) }
@@ -531,7 +533,9 @@ struct AdvancedView: View {
             } else { Text("وضع الجسر غير مؤكد لهذا الفيرموير.").font(.caption).foregroundStyle(.secondary) }
             Text(store.restartHint).font(.caption).foregroundStyle(.secondary).accessibilityIdentifier("restart-reason")
             Button("إعادة تشغيل الراوتر",role:.destructive) { stage(.reboot) }
-                .buttonStyle(.bordered).tint(MessiDesign.danger).disabled(!store.canRestart)
+                .buttonStyle(.bordered).controlSize(.large)
+                .tint(MessiDesign.danger).disabled(!store.canRestart)
+                .frame(minHeight:44)
                 .accessibilityIdentifier("restart-router")
                 .accessibilityHint(Text(store.restartHint))
         }
@@ -563,7 +567,9 @@ struct AdvancedView: View {
                         .accessibilityIdentifier("nr-lock-current")
                 }
                 Button("إدخال يدوي لخلية أخرى") { nrDraft = NRLockDraft() }
-                    .buttonStyle(.bordered).accessibilityIdentifier("nr-lock-manual")
+                    .buttonStyle(.bordered).controlSize(.large)
+                    .frame(minHeight:44)
+                    .accessibilityIdentifier("nr-lock-manual")
             } else {
                 Text("إدخال يدوي · قد تختلف الخلية عن الخلية المتصلة.").font(.footnote)
             }

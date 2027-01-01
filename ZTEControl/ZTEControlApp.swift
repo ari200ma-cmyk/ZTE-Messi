@@ -200,8 +200,8 @@ struct ContentView: View {
             navButton(.services,"خدمات","square.grid.2x2","nav-services")
             navButton(.settings,"الإعدادات",MessiDesign.Symbol.settings,"nav-settings")
         }.padding(6)
-            .background(.ultraThinMaterial,in:Capsule())
-            .overlay(Capsule().stroke(MessiDesign.cardBorder,lineWidth:1))
+            .background(MessiDesign.panel.opacity(0.97),in:Capsule())
+            .overlay(Capsule().stroke(MessiDesign.cardBorder,lineWidth:1.2))
             .shadow(color:.black.opacity(0.45),radius:16,y:6)
             .padding(.horizontal,18).padding(.bottom,8)
     }
@@ -211,9 +211,12 @@ struct ContentView: View {
             VStack(spacing:3) {
                 Image(systemName:icon).font(.body.weight(.semibold))
                 Text(title).font(.caption2.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.7)
-            }.foregroundStyle(selected ? Color.black : Color.white)
+            }.foregroundStyle(Color.white)
                 .frame(maxWidth:.infinity,minHeight:52)
-                .background(selected ? MessiDesign.accent : Color.clear,in:Capsule())
+                .background {
+                    if selected { Capsule().fill(MessiDesign.selectedGradient) }
+                }
+                .contentShape(Capsule())
         }.buttonStyle(.plain)
             .accessibilityIdentifier(id)
             .accessibilityLabel(title)
@@ -239,10 +242,10 @@ struct ContentView: View {
                         Text("هذه معلومات محلية للتشخيص، ولا تؤكد وحدها الوصول للراوتر أو سرعة الإنترنت.")
                             .font(.caption).foregroundStyle(.secondary)
                     }.padding(.top,8)
-                }.glowCard(tint:MessiDesign.nr)
+                }.surface(tint:MessiDesign.nr)
                 NavigationLink { RouterPrivacyView() } label: {
                     Label("الخصوصية",systemImage:"hand.raised").frame(minHeight:44)
-                }.glowCard(tint:MessiDesign.violet)
+                }.surface(tint:MessiDesign.violet)
                 if !store.message.isEmpty { Text(store.message).font(.footnote).foregroundStyle(.secondary) }
             }.padding(.horizontal,16).padding(.top,8).padding(.bottom,16)
         }.background(MessiDesign.canvas)
@@ -278,7 +281,7 @@ struct ContentView: View {
                 settingStat("عنوان IP",store.connected?.address)
                 settingStat("الحالة",connected ? (store.readOnlyReason ?? (store.readingFresh ? "مستقر" : "قراءة سابقة")) : "غير متصل")
             }
-        }.glowCard(tint:MessiDesign.accent)
+        }.surface(tint:MessiDesign.accent)
     }
     private var sessionDuration: String? {
         guard let seconds = store.traffic.sessionSeconds else { return nil }
@@ -302,7 +305,7 @@ struct ContentView: View {
             infoRow("إصدار المشغل",store.details["cr_version"])
             infoRow("إصدار الواجهة",store.details["web_version"])
             infoRow("عتاد الجهاز",store.details["hardware_version"])
-        }.glowCard(tint:MessiDesign.nr)
+        }.surface(tint:MessiDesign.nr)
     }
 
     private func deviceCard(_ p:RouterProfile) -> some View {
@@ -320,20 +323,23 @@ struct ContentView: View {
                 .font(.caption).foregroundStyle(.secondary)
             Button("قطع الاتصال بالتطبيق",role:.destructive) { Task { await store.disconnect() } }
                 .disabled(store.busy).frame(minHeight:44)
-        }.glowCard(tint:MessiDesign.lte)
+        }.surface(tint:MessiDesign.lte)
     }
 
     private var connectionSettings: some View {
         VStack(alignment:.leading,spacing:12) {
             MessiSectionHeader(title:"إعدادات الاتصال",icon:"slider.horizontal.3",tint:MessiDesign.violet)
+            Text("عرض الرئيسية").font(.subheadline.weight(.semibold))
+                .accessibilityAddTraits(.isHeader)
             Picker("عرض الرئيسية",selection:$professional) {
                 Text("مبسّط").tag(false)
                 Text("محترف").tag(true)
-            }.pickerStyle(.segmented)
+            }.pickerStyle(.segmented).frame(minHeight:44)
+                .accessibilityLabel("عرض الرئيسية")
             NavigationLink { AdvancedView(store:store,controlsFirst:true,fromDeviceList:true) } label: {
                 Label("إدارة الراوتر",systemImage:MessiDesign.Symbol.settings).frame(minHeight:44)
             }.accessibilityIdentifier("router-management")
-        }.glowCard(tint:MessiDesign.violet)
+        }.surface(tint:MessiDesign.violet)
     }
 
     private var profilesCard: some View {
@@ -376,7 +382,7 @@ struct ContentView: View {
                 Label("إضافة راوتر",systemImage:"plus").frame(maxWidth:.infinity,minHeight:44)
             }.buttonStyle(.bordered).tint(MessiDesign.accent).disabled(store.busy)
                 .accessibilityIdentifier("router-add-settings")
-        }.glowCard(tint:MessiDesign.accent)
+        }.surface(tint:MessiDesign.accent)
     }
 
     private func infoRow(_ label:String,_ value:String?) -> some View {
@@ -517,8 +523,7 @@ struct ServicesView: View {
                 .background(LinearGradient(colors:[tint.opacity(0.1),MessiDesign.panel],
                                            startPoint:.topTrailing,endPoint:.bottomLeading),
                             in:RoundedRectangle(cornerRadius:20))
-                .overlay(RoundedRectangle(cornerRadius:20).stroke(tint.opacity(0.5),lineWidth:1.1))
-                .shadow(color:tint.opacity(0.16),radius:10)
+                .overlay(RoundedRectangle(cornerRadius:20).stroke(tint.opacity(0.65),lineWidth:1.2))
         }.buttonStyle(.plain)
             .accessibilityLabel(title + "، " + subtitle + (badge.map { "، " + $0 } ?? "") + (blocked.map { "، " + $0 } ?? ""))
     }
@@ -550,7 +555,7 @@ struct ServicesView: View {
             }.buttonStyle(.bordered).tint(MessiDesign.danger)
                 .disabled(!store.canRestart)
                 .accessibilityIdentifier("services-restart-router")
-        }.glowCard(tint:MessiDesign.danger)
+        }.surface(tint:MessiDesign.danger)
     }
 }
 
@@ -623,14 +628,14 @@ struct SignalCard: View {
                 VStack(alignment:.leading,spacing:5) {
                     Text(title).font(.headline).foregroundStyle(color).accessibilityIdentifier("signal-" + generation)
                     if let band = cell.band {
-                        Text(band).font(.system(size:35,weight:.bold,design:.rounded))
+                        Text(band).font(.system(.title,design:.rounded).bold())
                     } else {
                         Text("التردد غير معروف").font(.subheadline)
                             .accessibilityIdentifier("signal-" + generation + "-band-unknown")
                     }
                 }
                 Spacer()
-                Image(systemName:"cellularbars").font(.system(size:34)).foregroundStyle(color)
+                Image(systemName:"cellularbars").font(.title).foregroundStyle(color)
             }
             HStack(spacing:10) {
                 meta("القناة",cell.channel.map { String($0) })
@@ -1020,7 +1025,7 @@ struct BandView: View {
                 Text("وضع الشبكة الحالي يمنع الدمج.").foregroundStyle(.orange)
             }
             Button { stage(true) } label: {
-                Label("تطبيق الجيلين معًا",systemImage:"link").frame(maxWidth:.infinity,minHeight:34)
+                Label("تطبيق الجيلين معًا",systemImage:"link").frame(maxWidth:.infinity,minHeight:44)
             }.buttonStyle(.bordered).tint(MessiDesign.nr)
                 .disabled(!store.ready || !draft.bothReady || snapshot.modeBlocksDual)
         }.surface()

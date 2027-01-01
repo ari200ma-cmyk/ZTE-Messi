@@ -162,9 +162,12 @@ struct AimingView: View {
                 let primary = cells.first { !$0.secondary && $0.active } ?? cells.first { $0.active }
                 hero(primary)
                 guidance
+                Text("نافذة القياس").font(.subheadline.weight(.semibold))
+                    .accessibilityAddTraits(.isHeader)
                 Picker("نافذة القياس",selection:$seconds) {
                     ForEach([10,30,60],id:\.self) { Text("\($0) ث").tag($0) }
-                }.pickerStyle(.segmented)
+                }.pickerStyle(.segmented).frame(minHeight:44)
+                    .accessibilityLabel("نافذة القياس")
                 Toggle("إظهار الحوامل الثانوية",isOn:$secondaries)
                 if DashboardFixture.enabled {
                     Text("معاينة محلية · بيانات تجريبية").font(.caption).foregroundStyle(.secondary)
@@ -188,7 +191,7 @@ struct AimingView: View {
                                            suffix:cell.secondary ? "-" + cell.id : "")
                             }
                         }
-                    }.glowCard(tint:cell.nr ? MessiDesign.nr : MessiDesign.lte)
+                    }.surface(tint:cell.nr ? MessiDesign.nr : MessiDesign.lte)
                 }
                 Text("حرّك الراوتر ببطء وقارن القراءات. السهم يوضح الفرق عن القراءة السابقة، ولا يحدد اتجاه البرج. ينقطع الرسم إذا غابت القراءة أو تغيّرت الخلية.")
                     .font(.footnote).foregroundStyle(.secondary)
@@ -218,7 +221,7 @@ struct AimingView: View {
                         }
                     }
                     Text(rsrp.map(technicalNumber) ?? "—")
-                        .font(.system(size:54,weight:.bold,design:.rounded))
+                        .font(.system(.largeTitle,design:.rounded).bold())
                         .foregroundStyle(tint).environment(\.layoutDirection,.leftToRight)
                         .accessibilityIdentifier("aim-hero-rsrp")
                     Text("dBm · RSRP" + (cell.map { " · " + ($0.band ?? "") } ?? ""))
@@ -231,13 +234,15 @@ struct AimingView: View {
                 }
                 Spacer(minLength:0)
                 ZStack {
-                    Circle().stroke(Color.white.opacity(0.1),lineWidth:10)
-                    Circle().trim(from:0,to:gaugeFraction(rsrp))
+                    Circle().trim(from:0,to:0.75)
+                        .stroke(Color.white.opacity(0.14),
+                                style:StrokeStyle(lineWidth:10,lineCap:.round))
+                        .rotationEffect(.degrees(135))
+                    Circle().trim(from:0,to:0.75 * gaugeFraction(rsrp))
                         .stroke(LinearGradient(colors:[MessiDesign.lte,MessiDesign.nr],
                                                startPoint:.leading,endPoint:.trailing),
                                 style:StrokeStyle(lineWidth:10,lineCap:.round))
-                        .rotationEffect(.degrees(-90))
-                        .shadow(color:tint.opacity(0.55),radius:10)
+                        .rotationEffect(.degrees(135))
                     VStack(spacing:2) {
                         Image(systemName:"cellularbars").foregroundStyle(tint)
                         Text("RSRP").font(.caption2.bold()).foregroundStyle(.secondary)
@@ -283,7 +288,7 @@ struct AimingView: View {
                 .environment(\.layoutDirection,.leftToRight)
         }.frame(maxWidth:.infinity,alignment:.leading).padding(12)
             .background(MessiDesign.tile,in:RoundedRectangle(cornerRadius:15))
-            .overlay(RoundedRectangle(cornerRadius:15).stroke(tint.opacity(0.35),lineWidth:1))
+            .overlay(RoundedRectangle(cornerRadius:15).stroke(tint.opacity(0.6),lineWidth:1.2))
     }
     private var guidance: some View {
         VStack(alignment:.leading,spacing:10) {
@@ -297,7 +302,7 @@ struct AimingView: View {
                     Text(step).font(.subheadline.weight(.medium))
                 }
             }
-        }.glowCard(tint:MessiDesign.nr)
+        }.surface(tint:MessiDesign.nr)
     }
 }
 
@@ -426,35 +431,42 @@ struct CellsView: View {
                 MessiScreenHeader(title:"الخلايا المجاورة")
                 summary(visibleRows)
                 filterChips
+                Text("القائمة").font(.subheadline.weight(.semibold))
+                    .accessibilityAddTraits(.isHeader)
                 Picker("القائمة",selection:Binding(get:{ min(section,2) },set:{ section = $0 })) {
                     Text("الحالية").tag(0)
                     Text("المجاورة").tag(1)
                     Text("السجل").tag(2)
-                }.pickerStyle(.segmented)
+                }.pickerStyle(.segmented).frame(minHeight:44)
+                    .accessibilityLabel("القائمة")
                 if section == 2 || section == 3 {
+                    Text("نوع السجل").font(.subheadline.weight(.semibold))
+                        .accessibilityAddTraits(.isHeader)
                     Picker("نوع السجل",selection:$section) {
                         Text("الخلايا المتصلة").tag(2)
                         Text("الجوار المبلّغ عنه").tag(3)
-                    }.pickerStyle(.segmented).accessibilityIdentifier("cell-history-source")
+                    }.pickerStyle(.segmented).frame(minHeight:44)
+                        .accessibilityLabel("نوع السجل")
+                        .accessibilityIdentifier("cell-history-source")
                 }
                 HStack {
                     Picker("الإشارة",selection:$metric) {
                         ForEach((section == 1 || section == 3) ? [SignalMetric.rsrp,.rsrq] : SignalMetric.allCases,id:\.self) {
                             Text($0.rawValue).tag($0)
                         }
-                    }.pickerStyle(.menu).frame(minHeight:44)
+                    }.pickerStyle(.menu).frame(minHeight:44).accessibilityLabel("الإشارة")
                     if section > 0 {
                         Picker("الترتيب",selection:$recentFirst) {
                             Text("أقوى إشارة").tag(false)
                             Text("الأحدث").tag(true)
-                        }.pickerStyle(.menu).frame(minHeight:44)
+                        }.pickerStyle(.menu).frame(minHeight:44).accessibilityLabel("الترتيب")
                     }
                 }.onChange(of:section) { value in
                     if (value == 1 || value == 3) && metric != .rsrp && metric != .rsrq { metric = .rsrp }
                 }
                 Toggle("إخفاء الخلايا دون " + metric.rawValue,isOn:$onlyMeasured).font(.subheadline)
                 if section == 1 {
-                    NeighborControls(store:store).glowCard(tint:MessiDesign.nr)
+                    NeighborControls(store:store).surface(tint:MessiDesign.nr)
                     if store.scanUntil != nil || store.scanFinished {
                         Text("نتائج الفحص · \(store.neighbors.count)").font(.footnote)
                             .accessibilityIdentifier("neighbor-scan-results")
@@ -469,7 +481,7 @@ struct CellsView: View {
                     if !store.advancedResult.isEmpty { Text(store.advancedResult).font(.footnote) }
                     if let command = store.lastAdvancedCommand { Text(command.readback(store.fields)).font(.caption) }
                 }
-                if visibleRows.isEmpty { Text("لا توجد بيانات مطابقة").glowCard(tint:MessiDesign.warning) }
+                if visibleRows.isEmpty { Text("لا توجد بيانات مطابقة").surface(tint:MessiDesign.warning) }
                 ForEach(Array(visibleRows.enumerated()),id:\.element.id) { index,row in
                     cellCard(row,best:index == 0 && !recentFirst && row.metrics[metric] != nil && (section >= 2 || store.readingFresh))
                 }
@@ -631,7 +643,7 @@ struct CellsView: View {
                      : "قفل خلية 5G غير مؤكد في هذا الفيرموير")
                     .font(.caption).foregroundStyle(.secondary)
             }
-        }.glowCard(tint:best ? MessiDesign.accent : tint)
+        }.surface(tint:best ? MessiDesign.accent : tint)
     }
 
     private func metricTile(_ metric:SignalMetric,_ value:Double?,_ tint:Color) -> some View {
@@ -645,7 +657,7 @@ struct CellsView: View {
                 .environment(\.layoutDirection,.leftToRight)
         }.frame(maxWidth:.infinity,alignment:.leading).padding(10)
             .background(MessiDesign.tile,in:RoundedRectangle(cornerRadius:13))
-            .overlay(RoundedRectangle(cornerRadius:13).stroke(tint.opacity(0.3),lineWidth:1))
+            .overlay(RoundedRectangle(cornerRadius:13).stroke(tint.opacity(0.55),lineWidth:1.2))
             .accessibilityElement(children:.combine)
     }
     private func metricFraction(_ metric:SignalMetric,_ value:Double?) -> Double {

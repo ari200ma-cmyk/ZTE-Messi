@@ -23,8 +23,22 @@ enum MessiDesign {
 
     static let cardPadding: CGFloat = 16
     static let cardRadius: CGFloat = 22
-    /// Hairline card outline; decorative only, never carries meaning.
-    static let cardBorder = Color.white.opacity(0.09)
+    /// Card outline, clearly visible on the dark canvas; decorative
+    /// only, never the sole carrier of meaning.
+    static let cardBorder = Color.white.opacity(0.24)
+    /// Deep green-to-teal gradient for the floating bar's selected
+    /// item, dark enough for white text (the bright accent is not).
+    static let selectedDeep = Color(red: 0.13, green: 0.52, blue: 0.3)
+    static let selectedTeal = Color(red: 0.08, green: 0.42, blue: 0.52)
+    static var selectedGradient: LinearGradient {
+        LinearGradient(colors: [selectedDeep, selectedTeal],
+                       startPoint: .topLeading, endPoint: .bottomTrailing)
+    }
+    /// Bright gradient for primary apply actions (dark text on top).
+    static var applyGradient: LinearGradient {
+        LinearGradient(colors: [lte, accent, nr],
+                       startPoint: .leading, endPoint: .trailing)
+    }
 
     enum Symbol {
         static let home = "house"
@@ -58,7 +72,7 @@ extension View {
             .background(MessiDesign.panel, in: RoundedRectangle(cornerRadius: MessiDesign.cardRadius))
             .overlay(
                 RoundedRectangle(cornerRadius: MessiDesign.cardRadius)
-                    .stroke(tint.opacity(0.45), lineWidth: 1)
+                    .stroke(tint.opacity(0.65), lineWidth: 1.2)
             )
     }
 }
@@ -111,7 +125,15 @@ struct ApplyBandStyle: ButtonStyle {
             .foregroundStyle(enabled ? Color.black : Color.white)
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
-            .background(enabled ? tint : MessiDesign.panel, in: RoundedRectangle(cornerRadius: 16))
+            .background {
+                if enabled {
+                    RoundedRectangle(cornerRadius: 16)
+                        .fill(LinearGradient(colors: [tint, MessiDesign.accent],
+                                             startPoint: .leading, endPoint: .trailing))
+                } else {
+                    RoundedRectangle(cornerRadius: 16).fill(MessiDesign.panel)
+                }
+            }
             .overlay(
                 RoundedRectangle(cornerRadius: 16)
                     .stroke(enabled ? Color.clear : MessiDesign.cardBorder, lineWidth: 1)
@@ -150,21 +172,30 @@ extension View {
 /// the antenna mark in a glowing rounded square.
 struct MessiScreenHeader: View {
     let title: String
-    var subtitle: String = "ZTE MC801A • الإصدار " + (Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "")
+    var subtitle: String = "الإصدار "
+        + (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")
+        + " • ZTE MC801A"
     var body: some View {
         HStack(alignment: .center, spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.title2.bold()).accessibilityAddTraits(.isHeader)
-                Text(subtitle).font(.caption).foregroundStyle(.secondary)
-                    .environment(\.layoutDirection, .leftToRight)
-            }
-            Spacer(minLength: 0)
+            // Leading in RTL is the physical right, matching the
+            // approved mockups: antenna mark first, then the title.
             Image(systemName: MessiDesign.Symbol.antenna)
                 .font(.title2.weight(.semibold)).foregroundStyle(MessiDesign.accent)
                 .frame(width: 52, height: 52)
                 .background(MessiDesign.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 15))
-                .overlay(RoundedRectangle(cornerRadius: 15).stroke(MessiDesign.nr.opacity(0.6), lineWidth: 1.2))
+                .overlay(RoundedRectangle(cornerRadius: 15)
+                    .stroke(LinearGradient(colors: [MessiDesign.accent, MessiDesign.nr],
+                                           startPoint: .topLeading, endPoint: .bottomTrailing),
+                            lineWidth: 1.4))
                 .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.title2.bold())
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.isHeader)
+                Text(subtitle).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    .lineLimit(1).minimumScaleFactor(0.8)
+            }
+            Spacer(minLength: 0)
         }
     }
 }
@@ -173,10 +204,19 @@ struct MessiScreenHeader: View {
 struct MessiGauge: View {
     let metric: SignalMetric
     let value: Double?
+    /// Kept for call-site compatibility; the ring color is fixed per
+    /// metric as in the mockups (RSRP/RSRQ green, SINR/RSSI sky) so a
+    /// metric reads the same on every carrier.
     let tint: Color
+    @ScaledMetric(relativeTo: .title3) private var gaugeSize: CGFloat = 96
+    private var fixedTint: Color {
+        switch metric {
+        case .rsrp, .rsrq: return MessiDesign.lte
+        case .sinr, .rssi: return MessiDesign.nr
+        }
+    }
     private var fraction: Double {
         guard let value else { return 0 }
-        let range = metric.range
         let lo: Double, hi: Double
         switch metric {
         case .rsrp: lo = -125; hi = -75
@@ -184,7 +224,6 @@ struct MessiGauge: View {
         case .rsrq: lo = -20; hi = -5
         case .rssi: lo = -110; hi = -50
         }
-        _ = range
         return min(1, max(0, (value - lo) / (hi - lo)))
     }
     private var verdict: String {
@@ -192,27 +231,34 @@ struct MessiGauge: View {
         return fraction > 0.66 ? "ممتاز" : fraction > 0.4 ? "جيد" : fraction > 0.2 ? "متوسط" : "ضعيف"
     }
     var body: some View {
-        VStack(spacing: 6) {
+        // One group of four gauges inside the quality card: no tile
+        // per gauge. The arc sweeps 270 degrees with the gap at the
+        // bottom, and the verdict badge overlaps the ring's foot.
+        ZStack(alignment: .bottom) {
             ZStack {
-                Circle().stroke(Color.white.opacity(0.1), lineWidth: 7)
-                Circle().trim(from: 0, to: max(0.02, fraction))
-                    .stroke(tint, style: StrokeStyle(lineWidth: 7, lineCap: .round))
-                    .rotationEffect(.degrees(-90))
-                    .shadow(color: tint.opacity(0.6), radius: 6)
+                Circle().trim(from: 0, to: 0.75)
+                    .stroke(Color.white.opacity(0.14),
+                            style: StrokeStyle(lineWidth: 7, lineCap: .round))
+                    .rotationEffect(.degrees(135))
+                Circle().trim(from: 0, to: 0.75 * max(0.02, fraction))
+                    .stroke(fixedTint, style: StrokeStyle(lineWidth: 7, lineCap: .round))
+                    .rotationEffect(.degrees(135))
                 VStack(spacing: 1) {
                     Text(metric.rawValue).font(.caption2.bold()).foregroundStyle(.secondary)
                     Text(value.map(technicalNumber) ?? "—")
-                        .font(.system(.title3, design: .rounded).bold()).lineLimit(1).minimumScaleFactor(0.6)
+                        .font(.system(.title3, design: .rounded).bold())
+                        .lineLimit(1).minimumScaleFactor(0.6)
                     Text(metric.unit).font(.caption2).foregroundStyle(.secondary)
                 }.environment(\.layoutDirection, .leftToRight)
-            }.frame(width: 92, height: 92)
-            Text(verdict).font(.caption2.weight(.semibold)).foregroundStyle(tint)
+            }.frame(width: gaugeSize, height: gaugeSize)
+            Text(verdict).font(.caption2.weight(.semibold))
+                .foregroundStyle(value == nil ? Color.secondary : fixedTint)
                 .padding(.horizontal, 10).padding(.vertical, 3)
-                .background(tint.opacity(0.14), in: Capsule())
+                .background(MessiDesign.panel, in: Capsule())
+                .overlay(Capsule().stroke(fixedTint.opacity(0.65), lineWidth: 1))
+                .offset(y: 10)
         }.frame(maxWidth: .infinity)
-            .padding(.vertical, 12)
-            .background(MessiDesign.tile, in: RoundedRectangle(cornerRadius: 18))
-            .overlay(RoundedRectangle(cornerRadius: 18).stroke(tint.opacity(0.3), lineWidth: 1))
+            .padding(.top, 6).padding(.bottom, 14)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(metric.rawValue)
             .accessibilityValue(value.map { technicalNumber($0) + " " + metric.unit + "، " + verdict } ?? "غير متاح")
@@ -229,18 +275,36 @@ struct MessiBandChip: View {
     let tap: () -> Void
     var body: some View {
         Button(action: tap) {
-            HStack(spacing: 4) {
-                Text(name).font(.subheadline.bold().monospacedDigit()).lineLimit(1).minimumScaleFactor(0.7)
+            HStack(spacing: 3) {
+                Text(name).font(.subheadline.bold().monospacedDigit())
+                    .lineLimit(1).minimumScaleFactor(0.65)
                 if unverified { Text("؟").font(.caption.bold()).accessibilityHidden(true) }
-                if active { Circle().fill(chosen ? Color.black.opacity(0.55) : tint).frame(width: 6, height: 6) }
             }
             .foregroundStyle(chosen ? Color.black : Color.white)
             .frame(maxWidth: .infinity, minHeight: 44)
-            .background(chosen ? tint : MessiDesign.tile, in: RoundedRectangle(cornerRadius: 13))
+            .background {
+                if chosen {
+                    RoundedRectangle(cornerRadius: 13)
+                        .fill(LinearGradient(colors: [tint, tint.opacity(0.72)],
+                                             startPoint: .topLeading, endPoint: .bottomTrailing))
+                } else {
+                    RoundedRectangle(cornerRadius: 13).fill(MessiDesign.tile)
+                }
+            }
             .overlay(RoundedRectangle(cornerRadius: 13)
-                .stroke(chosen ? Color.white.opacity(0.7) : tint.opacity(active ? 0.75 : 0.3),
-                        lineWidth: active ? 1.6 : 1))
-            .shadow(color: chosen ? tint.opacity(0.45) : .clear, radius: 8)
+                .stroke(chosen ? Color.white.opacity(0.75) : tint.opacity(active ? 0.9 : 0.55),
+                        lineWidth: active ? 1.6 : 1.2))
+            // Active marker: a dot in the chip's top corner, as in
+            // the mockups, instead of widening the label.
+            .overlay(alignment: .topTrailing) {
+                if active {
+                    Circle().fill(chosen ? Color.black.opacity(0.55) : tint)
+                        .frame(width: 6, height: 6)
+                        .padding(5)
+                        .accessibilityHidden(true)
+                }
+            }
+            .contentShape(RoundedRectangle(cornerRadius: 13))
         }.buttonStyle(.plain)
             .environment(\.layoutDirection, .leftToRight)
             .accessibilityLabel(name + (active ? "، نشط" : "") + (unverified ? "، دعم الفيرموير غير مؤكد" : ""))
@@ -258,49 +322,68 @@ struct BandConfirmSheet: View {
     let confirm: () -> Void
     let cancel: () -> Void
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
     var body: some View {
+        // Centered card over a dimmed backdrop, as in the mockup,
+        // instead of a full-width sheet surface.
         ScrollView {
-        VStack(spacing: 18) {
-            Image(systemName: "checkmark.square")
-                .font(.system(size: 44)).foregroundStyle(MessiDesign.accent)
-                .frame(width: 84, height: 84)
-                .background(MessiDesign.accent.opacity(0.1), in: RoundedRectangle(cornerRadius: 22))
-                .overlay(RoundedRectangle(cornerRadius: 22).stroke(MessiDesign.accent.opacity(0.6), lineWidth: 1.4))
-                .shadow(color: MessiDesign.accent.opacity(0.35), radius: 14)
-                .accessibilityHidden(true)
-            VStack(spacing: 6) {
-                Text("تأكيد التطبيق").font(.title2.bold()).accessibilityAddTraits(.isHeader)
-                Text("سيتم تطبيق قفل الترددات التالي:").foregroundStyle(.secondary)
-            }
-            if both || !draft.isNR { bandRow(nr: false) }
-            if both || draft.isNR { bandRow(nr: true) }
-            Text(note).font(.footnote).foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-            HStack(spacing: 12) {
-                Button {
-                    dismiss(); confirm()
-                } label: {
-                    Label("تأكيد وتطبيق", systemImage: "checkmark.circle")
-                        .font(.headline).frame(maxWidth: .infinity, minHeight: 52)
-                }.buttonStyle(ApplyBandStyle(tint: MessiDesign.accent))
-                    .accessibilityIdentifier("confirm-apply-bands")
-                Button("إلغاء") { dismiss(); cancel() }
-                    .font(.headline).frame(minWidth: 96, minHeight: 52)
-                    .background(MessiDesign.tile, in: RoundedRectangle(cornerRadius: 16))
-                    .overlay(RoundedRectangle(cornerRadius: 16).stroke(MessiDesign.cardBorder, lineWidth: 1))
-                    .accessibilityIdentifier("cancel-apply-bands")
-            }
-        }.padding(24)
+            VStack(spacing: 18) {
+                Image(systemName: "checkmark.square")
+                    .font(.largeTitle).foregroundStyle(MessiDesign.accent)
+                    .frame(width: 84, height: 84)
+                    .background(MessiDesign.accent.opacity(0.1), in: RoundedRectangle(cornerRadius: 22))
+                    .overlay(RoundedRectangle(cornerRadius: 22)
+                        .stroke(MessiDesign.accent.opacity(0.7), lineWidth: 1.4))
+                    .accessibilityHidden(true)
+                VStack(spacing: 6) {
+                    Text("تأكيد التطبيق").font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                    Text("سيتم تطبيق قفل الترددات التالي:")
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .multilineTextAlignment(.center)
+                }
+                if both || !draft.isNR { bandRow(nr: false) }
+                if both || draft.isNR { bandRow(nr: true) }
+                Text(note).font(.footnote).foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 12) {
+                    Button {
+                        dismiss(); confirm()
+                    } label: {
+                        Label("تأكيد وتطبيق", systemImage: "checkmark.circle")
+                            .font(.headline).frame(maxWidth: .infinity, minHeight: 52)
+                    }.buttonStyle(ApplyBandStyle(tint: MessiDesign.accent))
+                        .accessibilityIdentifier("confirm-apply-bands")
+                    Button("إلغاء") { dismiss(); cancel() }
+                        .font(.headline).frame(minWidth: 96, minHeight: 52)
+                        .background(MessiDesign.tile, in: RoundedRectangle(cornerRadius: 16))
+                        .overlay(RoundedRectangle(cornerRadius: 16)
+                            .stroke(MessiDesign.cardBorder, lineWidth: 1.2))
+                        .accessibilityIdentifier("cancel-apply-bands")
+                }
+            }.padding(24)
+                .frame(maxWidth: .infinity)
+                .background(MessiDesign.panel, in: RoundedRectangle(cornerRadius: 28))
+                .overlay(RoundedRectangle(cornerRadius: 28)
+                    .stroke(MessiDesign.accent.opacity(0.55), lineWidth: 1.2))
+                .padding(.horizontal, 16)
+                .padding(.vertical, 24)
         }
-            .frame(maxWidth: .infinity)
-            .background(MessiDesign.panel)
-            .environment(\.layoutDirection, .rightToLeft)
-            .presentationDetents([.medium, .large])
-            .presentationDragIndicator(.visible)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color.black.opacity(0.45))
+        .environment(\.layoutDirection, .rightToLeft)
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+        .presentationBackground(.clear)
     }
     private func bandRow(nr: Bool) -> some View {
         let choice = nr ? draft.nr : draft.lte
         let tint = nr ? MessiDesign.nr : MessiDesign.lte
+        // Fixed-size chips in a fixed column count, ascending, so the
+        // confirmation reads exactly like the selection grid.
+        let columns = Array(repeating: GridItem(.fixed(78), spacing: 8),
+                            count: typeSize.isAccessibilitySize ? 2 : 4)
         return VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text(nr ? "5G" : "4G").font(.caption.bold().monospacedDigit()).foregroundStyle(.black)
@@ -314,12 +397,21 @@ struct BandConfirmSheet: View {
             } else if choice.values.isEmpty {
                 Text("دون تغيير").font(.subheadline).foregroundStyle(.secondary)
             } else {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 74), spacing: 8)], spacing: 8) {
+                LazyVGrid(columns: columns, alignment: .leading, spacing: 8) {
                     ForEach(choice.values.sorted(), id: \.self) { band in
-                        Text((nr ? "n" : "B") + String(band) + (nr && RouterProtocol.unverifiedNRBands.contains(band) ? " ؟" : ""))
+                        Text((nr ? "n" : "B") + String(band)
+                             + (nr && RouterProtocol.unverifiedNRBands.contains(band) ? " ؟" : ""))
                             .font(.headline.monospacedDigit()).foregroundStyle(.black)
-                            .frame(maxWidth: .infinity, minHeight: 44)
-                            .background(tint, in: RoundedRectangle(cornerRadius: 13))
+                            .frame(width: 78, height: 44)
+                            .background(LinearGradient(colors: [tint, tint.opacity(0.72)],
+                                                       startPoint: .topLeading,
+                                                       endPoint: .bottomTrailing),
+                                        in: RoundedRectangle(cornerRadius: 13))
+                            .overlay(alignment: .topTrailing) {
+                                Circle().fill(Color.black.opacity(0.35))
+                                    .frame(width: 6, height: 6).padding(5)
+                                    .accessibilityHidden(true)
+                            }
                             .environment(\.layoutDirection, .leftToRight)
                     }
                 }

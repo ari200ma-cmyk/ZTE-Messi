@@ -123,34 +123,35 @@ final class RouterUITests: XCTestCase {
     func testWideBandsShowTheAppliedMaskSeparatelyFromDraft() {
         let app = launch(["-offline-radio","-wide-fixture","-band-fixture"])
         openBands(app)
-        let cards = ["B3","B1","B40","B8"].map { app.buttons["band-" + $0] }
+        // Common bands are ascending: B1, B3, B7, B8 across the row.
+        let cards = ["B1","B3","B7","B8"].map { app.buttons["band-" + $0] }
         XCTAssertTrue(cards[0].waitForExistence(timeout:8))
         for index in 0..<(cards.count-1) {
             XCTAssertTrue(cards[index].isHittable)
             XCTAssertGreaterThanOrEqual(cards[index].frame.height,44)
             assertRTLRow(right:cards[index].frame,left:cards[index+1].frame)
         }
-        XCTAssertTrue(cards[1].label.contains("مطبّق"))
-        XCTAssertTrue(cards[1].label.contains("ثانوي"))
+        XCTAssertTrue(cards[0].label.contains("مطبّق"))
+        XCTAssertTrue(cards[0].label.contains("ثانوي"))
         // The draft is seeded from the configured mask (B1 + B3) on appear,
         // so both applied bands start selected for editing.
         XCTAssertTrue(cards[0].isSelected && cards[1].isSelected)
         retainScreenshot("rtl-bands-430pt-applied",in:app)
         app.buttons["تحرير القناع"].tap()
         XCTAssertTrue(cards[0].isSelected && cards[1].isSelected)
-        cards[1].tap()
-        XCTAssertTrue(cards[0].isSelected)
-        XCTAssertFalse(cards[1].isSelected)
-        XCTAssertTrue(cards[1].label.contains("مطبّق"))
+        cards[0].tap()
+        XCTAssertTrue(cards[1].isSelected)
+        XCTAssertFalse(cards[0].isSelected)
+        XCTAssertTrue(cards[0].label.contains("مطبّق"))
         let comparison = app.staticTexts["draft-comparison"]
         XCTAssertTrue(comparison.label.contains("مختلفة"))
         XCTAssertEqual(app.staticTexts["draft-bands"].label,"B3")
-        cards[1].tap()
-        XCTAssertTrue(comparison.label.contains("يطابق"))
         cards[0].tap()
-        XCTAssertTrue(cards[1].isSelected && !cards[0].isSelected)
+        XCTAssertTrue(comparison.label.contains("يطابق"))
+        cards[1].tap()
+        XCTAssertTrue(cards[0].isSelected && !cards[1].isSelected)
         XCTAssertEqual(app.staticTexts["draft-bands"].label,"B1")
-        XCTAssertTrue(cards[0].label.contains("أساسي") && cards[1].label.contains("ثانوي"))
+        XCTAssertTrue(cards[1].label.contains("أساسي") && cards[0].label.contains("ثانوي"))
         XCTAssertTrue(cards[0].label.contains("مطبّق") && cards[1].label.contains("مطبّق"))
     }
 
@@ -166,9 +167,9 @@ final class RouterUITests: XCTestCase {
         XCTAssertGreaterThan(lte.frame.midX,nr.frame.midX)
         XCTAssertTrue(app.buttons["nav-home"].isSelected)
 
-        let first = app.buttons["band-B3"]
-        let second = app.buttons["band-B1"]
-        let third = app.buttons["band-B40"]
+        let first = app.buttons["band-B1"]
+        let second = app.buttons["band-B3"]
+        let third = app.buttons["band-B7"]
         let fourth = app.buttons["band-B8"]
         let actionBar = app.descendants(matching:.any)["band-action-bar"].firstMatch
         XCTAssertTrue(actionBar.exists)
@@ -208,7 +209,7 @@ final class RouterUITests: XCTestCase {
         XCTAssertEqual(topRight.midX,bottomRight.midX,accuracy:2)
         XCTAssertEqual(topLeft.midX,bottomLeft.midX,accuracy:2)
         XCTAssertGreaterThanOrEqual(topRight.height,44)
-        XCTAssertTrue(first.label.contains("B3"))
+        XCTAssertTrue(first.label.contains("B1"))
         XCTAssertTrue(first.label.contains("نشط"))
         first.tap()
         XCTAssertTrue(first.isSelected)
@@ -219,7 +220,7 @@ final class RouterUITests: XCTestCase {
     func testCompactBandSnapshotsAtFixedScrollPositions() {
         for (argument,target,name) in [
             ("-bands-capture-shortcuts","band-auto","rtl-band-shortcuts-320pt-accessibility2"),
-            ("-bands-capture-grid","band-B3","rtl-band-grid-320pt-accessibility2")
+            ("-bands-capture-grid","band-B1","rtl-band-grid-320pt-accessibility2")
         ] {
             let app = launch(["-offline-radio","-ui-toolkit-large-type",argument])
             openBands(app)

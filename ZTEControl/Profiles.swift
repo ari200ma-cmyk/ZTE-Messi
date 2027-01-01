@@ -1466,7 +1466,8 @@ struct BandDraft: Equatable {
     }
     static let ltePresets: [String:Set<Int>] = ["STC":[1,3,8,28,40],"Mobily":[1,3,20,38,41]]
     var presets: [String:Set<Int>] { isNR ? RouterProtocol.saudiNRCores : Self.ltePresets }
-    var common: [Int] { isNR ? [77,78,41,40,28,1] : [3,1,40,8,28,20,41,38,7] }
+    /// Common bands in ascending order, matching the mockup grids.
+    var common: [Int] { isNR ? [1,28,40,41,77,78] : [1,3,7,8,20,28,38,40,41] }
     var extras: [Int] { (isNR ? RouterProtocol.nrBands : RouterProtocol.lteBands).filter { !common.contains($0) } }
     var generation: String { isNR ? "5G" : "4G" }
     var bothReady: Bool { lte.valid && nr.valid }
