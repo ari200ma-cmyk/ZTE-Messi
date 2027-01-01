@@ -472,10 +472,10 @@ struct ServicesView: View {
                 serviceRow("الخلايا المجاورة","قراءات الجوار كما يبلّغها الراوتر","dot.radiowaves.left.and.right",MessiDesign.nr,
                            badge:neighborBadge,
                            blocked:nil) { CellsView(store:store,initialSection:1) }
-                serviceRow("قياس السرعة","حركة الشبكة الفعلية واختبار Fast.com","speedometer",MessiDesign.orange,
+                serviceRow("قياس السرعة","Speedtest داخلي عبر Cloudflare وحركة الشبكة","speedometer",MessiDesign.orange,
                            badge:store.readingFresh ? store.traffic.down.map { technicalNumber($0) + " Mbps" } : nil,
                            blocked:nil) { SpeedServiceView(store:store,focus:.speed) }
-                serviceRow("PING","قياس زمن الاستجابة والاستقرار","waveform.path.ecg",MessiDesign.blue,
+                serviceRow("Gaming Ping","بنق الألعاب والخوادم والمدن","waveform.path.ecg",MessiDesign.blue,
                            badge:pingBadge,
                            blocked:nil) { SpeedServiceView(store:store,focus:.ping) }
                 serviceRow("توجيه الأنتينا","مقارنة الإشارة أثناء تحريك الراوتر",MessiDesign.Symbol.antenna,MessiDesign.accent,
@@ -636,7 +636,7 @@ private struct SpeedServiceView: View {
                 VStack(spacing:14) {
                     TrafficCard(meter:store.traffic,fresh:store.readingFresh,reset:store.resetPeaks)
                         .id("speed")
-                    GamingView(store:store).id("ping")
+                    GamingHubView(store:store,initialSection:focus == .ping ? .ping : .speed).id("ping")
                 }.padding()
             }.navigationTitle(focus == .ping ? "اختبار PING" : "قياس السرعة")
             .background(MessiDesign.canvas)

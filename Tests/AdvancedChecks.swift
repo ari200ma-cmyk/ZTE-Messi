@@ -1260,3 +1260,111 @@ private actor IdentityWire {
     await api.disconnect()
     print("Partial identity: missing field re-read, session preserved")
 }
+
+@MainActor func verifyGamingModels() throws {
+    // Catalog shape: ten games, eight cities, seven Cloudflare PoPs.
+    precondition(GamingGame.allCases.count == 10 && GamingCity.allCases.count == 8)
+    precondition(GamingCity.allCases.filter { $0.cloudflarePoP != nil }.count == 7)
+    precondition(GamingCity.abuDhabi.cloudflarePoP == nil)
+    precondition(GamingCity.fromPoP("DXB") == .dubai && GamingCity.fromPoP("auh") == nil)
+    precondition(GamingCatalog.sampleCount == 30)
+
+    // Only documented targets are presented as game infrastructure.
+    let fortnite = GamingCatalog.targets(for: .fortnite)
+    precondition(fortnite.count == 1 && fortnite[0].host == "ping-bah.ds.on.epicgames.com")
+    precondition(fortnite[0].kind == .officialICMP && fortnite[0].city == .manama)
+    precondition(fortnite[0].methods == [.icmp])
+    for game in GamingGame.allCases where game != .fortnite {
+        let targets = GamingCatalog.targets(for: game)
+        precondition(targets.count == 1 && targets[0].kind == .regionEstimate, game.rawValue)
+        precondition(targets[0].kind.label.contains("ليس سيرفر اللعبة"))
+    }
+    precondition(GamingGame.cs2.steamAppID == 730 && GamingGame.dota2.steamAppID == 570)
+    precondition(GamingGame.siege.evidenceNote.contains("PlayFab"))
+    precondition(GamingCatalog.dnsResolvers.allSatisfy { $0.methods == [.udpDNS] && PublicIPv4.isPublic($0.host) })
+
+    // Public-IPv4 guard: LAN/loopback/link-local/CGNAT/reserved refused.
+    for good in ["1.1.1.1", "8.8.8.8", "185.60.112.1", "100.63.0.1", "172.32.0.1"] {
+        precondition(PublicIPv4.isPublic(good), good)
+    }
+    for bad in ["192.168.0.1", "10.0.0.1", "172.16.0.1", "127.0.0.1", "169.254.1.1",
+                "100.64.0.1", "0.0.0.0", "224.0.0.1", "255.255.255.255", "192.0.2.1",
+                "198.51.100.1", "203.0.113.1", "01.2.3.4", "1.2.3", "1.2.3.4.5",
+                "example.com", "", "1.1.1.256"] {
+        precondition(!PublicIPv4.isPublic(bad), bad)
+    }
+
+    // Valve SDR parsing: Gulf pops only, public only, one per pop.
+    let sdr = Data("""
+    {"pops":{
+      "dxb":{"relays":[{"ipv4":"185.25.182.1","port_range":[27015,27030]},
+                       {"ipv4":"185.25.182.2","port_range":[27015,27030]}]},
+      "fuj":{"relays":[{"ipv4":"192.168.1.1","port_range":[27015,27030]},
+                       {"ipv4":"185.25.183.1"}]},
+      "fra":{"relays":[{"ipv4":"185.25.184.1","port_range":[27015,27030]}]}
+    }}
+    """.utf8)
+    let relays = ValveSDRConfig.relays(from: sdr)
+    precondition(relays.count == 2)
+    precondition(relays.first { $0.pop == "dxb" }?.ipv4 == "185.25.182.1")
+    precondition(relays.first { $0.pop == "dxb" }?.portRange == 27015...27030)
+    precondition(relays.first { $0.pop == "fuj" }?.ipv4 == "185.25.183.1")
+    precondition(relays.allSatisfy { $0.target.kind == .valveRelay && $0.target.methods == [.icmp] })
+    precondition(ValveSDRConfig.relays(from: Data("not json".utf8)).isEmpty)
+    precondition(ValveSDRConfig.relays(from: Data("{}".utf8)).isEmpty)
+    precondition(ValveSDRConfig.url(appID: 730)?.absoluteString.contains("appid=730") == true)
+
+    // DNS probe framing.
+    let query = DNSProbePacket.query(id: 0x1234)!
+    precondition(query.count == 12 + 15 + 5 && query[0] == 0x12 && query[1] == 0x34)
+    var reply = query; reply[2] = 0x81
+    precondition(DNSProbePacket.matches(reply, id: 0x1234))
+    precondition(!DNSProbePacket.matches(query, id: 0x1234))
+    precondition(!DNSProbePacket.matches(reply, id: 0x9999))
+    precondition(DNSProbePacket.query(id: 1, name: "bad..name") == nil)
+
+    // Cloudflare helpers and honest source labelling.
+    precondition(CloudflareSpeed.colo(fromTrace: "fl=1\ncolo=DXB\nip=203.0.113.9\n") == "DXB")
+    precondition(CloudflareSpeed.colo(fromTrace: "fl=1\n") == nil)
+    precondition(CloudflareSpeed.mbps(bytes: 1_000_000, seconds: 1) == 8)
+    precondition(CloudflareSpeed.mbps(bytes: 0, seconds: 1) == nil)
+    precondition(CloudflareSpeed.maximumBytes < 75_000_000)
+    precondition(CloudflareSpeed.disclaimer.contains("ليس Speedtest.net"))
+    precondition(CloudflareSpeed.disclaimer.contains("Fast.com"))
+
+    // Full statistics over 30 samples with timeouts as loss.
+    var samples: [Double?] = (1...27).map { Double($0 * 10) }
+    samples += [nil, nil, nil]
+    let summary = ProbeSummary(samples: samples)
+    precondition(summary.sent == 30 && summary.received == 27)
+    precondition(summary.packetLossPercent == 10)
+    precondition(summary.minimum == 10 && summary.maximum == 270)
+    precondition(summary.median == 140)
+    precondition(summary.average == 140)
+    precondition(summary.p95 == 260)
+    precondition(summary.jitter == 10)
+    let even = ProbeSummary(samples: [10, 20, 30, 40])
+    precondition(even.median == 25 && even.p95 == 40)
+    let empty = ProbeSummary(samples: [])
+    precondition(empty.median == nil && empty.p95 == nil && empty.packetLossPercent == nil)
+    let allLost = ProbeSummary(samples: [nil, nil])
+    precondition(allLost.packetLossPercent == 100 && allLost.median == nil)
+
+    // Old gaming.v1 records (no metadata fields) still decode, and new
+    // records round-trip their estimate/official labelling.
+    let oldJSON = Data("""
+    [{"id":"\(UUID().uuidString)","date":0,"target":"1.1.1.1","kind":"ICMP",
+      "context":null,"label":"old","samples":[20,null,22]}]
+    """.utf8)
+    let old = try JSONDecoder().decode([GameRecord].self, from: oldJSON)
+    precondition(old.count == 1 && old[0].serverID == nil && old[0].targetKind == nil)
+    let estimate = GameRecord(target: GamingCatalog.regionEstimate(for: .valorant),
+                              kind: .udpDNS, context: nil, label: "x",
+                              samples: [30, 31])
+    let decoded = try JSONDecoder().decode(
+        GameRecord.self, from: JSONEncoder().encode(estimate))
+    precondition(decoded.targetKind == .regionEstimate && decoded.gameTitle == "Valorant")
+    precondition(decoded.kind == .udpDNS && decoded.target == "1.1.1.1:443")
+    precondition(!estimate.comparable(old[0]))
+    print("Gaming model checks passed")
+}

@@ -124,6 +124,7 @@ import Foundation
         try await verifyResetSessionContinuity()
         try await verifyStaleLTEConfirmation()
         try verifyAdvancedModels()
+        try verifyGamingModels()
         try await verifyAdvancedTransport()
         try await verifyTransport()
         try await verifyBandDiscoveryRegression()

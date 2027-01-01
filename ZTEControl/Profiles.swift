@@ -153,12 +153,22 @@ enum FixtureClock {
         gameRecords = []
         if let historyKey { UserDefaults.standard.removeObject(forKey:historyKey) }
     }
-    private func saveGame(_ record:GameRecord) {
+    func saveGame(_ record:GameRecord) {
         guard let historyKey else { return }
         gameRecords = Array(([record] + gameRecords).prefix(50))
         if let data = try? JSONEncoder().encode(gameRecords) { UserDefaults.standard.set(data,forKey:historyKey) }
     }
     private var scanStartedAt: Date?
+    /// Set by GamingStore while a gaming/speed measurement runs, so the
+    /// legacy probe and the new engine can never saturate Wi-Fi together
+    /// and backgrounding/context changes stop both.
+    var gamingBusy = false
+    /// Called on every fresh telemetry publish while gamingBusy; the
+    /// gaming engine stops itself only if its captured radio context
+    /// no longer matches, mirroring the legacy probe guard above.
+    var gamingContextCheck: (@MainActor () -> Void)?
+    var gamingStop: (@MainActor () -> Void)?
+    var currentGameContext: GameContext? { GameContext(fields) }
     private var probeTask: Task<Void,Never>?
     private var probeGeneration = 0
     private var scanTask: Task<Void,Never>?
@@ -957,6 +967,7 @@ enum FixtureClock {
             stopProbe()
             probeMessage = "تغيّر الوضع أو الحامل أثناء القياس. لم تُحفظ النتيجة."
         }
+        if gamingBusy { gamingContextCheck?() }
         cellLog.record(snapshot,at:date)
         traffic.record(snapshot,at:date)
         signalHistory.append(SignalSample(fields:snapshot,date:date))
@@ -973,7 +984,7 @@ enum FixtureClock {
         }
     }
     private func pauseAdvanced() {
-        traffic.pause(); stopProbe()
+        traffic.pause(); stopProbe(); gamingStop?()
         if scanUntil != nil {
             scanTask?.cancel(); scanTask = nil; scanStartedAt = nil; scanUntil = nil
             scanFinished = false
@@ -1140,7 +1151,7 @@ enum FixtureClock {
         }
     }
     func runProbe(_ kind:ProbeKind = .icmp,label:String = "") {
-        guard ready, !probing else { return }
+        guard ready, !probing, !gamingBusy else { return }
         measuringContext = GameContext(fields)
         probeSamples = []; probing = true; probeKind = kind; probeMessage = ""
         probeGeneration += 1
@@ -1176,6 +1187,8 @@ enum FixtureClock {
                     case .timeout: value = nil
                     case .unavailable:
                         self.probeMessage = kind == .tcp ? "اتصال TCP غير متاح، لم يُحسب كفقد." : "لم يتمكن الجهاز من إرسال أو استقبال ICMP. استخدم TCP للمقارنة."
+                        self.finishProbe(generation); return
+                    case .cancelled:
                         self.finishProbe(generation); return
                     }
                 }

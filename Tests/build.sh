@@ -17,7 +17,7 @@ case "${1:-}" in
     *) echo "Unknown option" >&2; exit 2 ;;
 esac
 checks="$(mktemp -d)/router-protocol-checks"
-swiftc -swift-version 5 -parse-as-library ZTEControl/DashboardEvidence.swift ZTEControl/Measurements.swift ZTEControl/AdvancedModels.swift ZTEControl/NetworkProbe.swift ZTEControl/RouterAPI.swift ZTEControl/Profiles.swift Tests/ProtocolChecks.swift Tests/TransportChecks.swift Tests/AdvancedChecks.swift -o "$checks"
+swiftc -swift-version 5 -parse-as-library ZTEControl/DashboardEvidence.swift ZTEControl/Measurements.swift ZTEControl/AdvancedModels.swift ZTEControl/NetworkProbe.swift ZTEControl/GamingModels.swift ZTEControl/RouterAPI.swift ZTEControl/Profiles.swift Tests/ProtocolChecks.swift Tests/TransportChecks.swift Tests/AdvancedChecks.swift -o "$checks"
 "$checks"
 if [[ ${1:-} == --verify-only ]]; then exit 0; fi
 xcodebuild -quiet -project ZTEControl.xcodeproj -scheme ZTEControl -configuration Release -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO build

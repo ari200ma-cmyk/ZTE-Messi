@@ -51,9 +51,9 @@ struct TrafficCard: View {
             HStack {
                 Button("تصفير القمم",action:reset).buttonStyle(.bordered).controlSize(.large)
                 Spacer()
-                Link(destination:URL(string:"https://fast.com")!) { Label("اختبار السرعة",systemImage:"speedometer").frame(minHeight:44) }
+                Link(destination:URL(string:"https://fast.com")!) { Label("Fast.com (خارجي)",systemImage:"speedometer").frame(minHeight:44) }
             }.tint(MessiDesign.accent)
-            Text("معدل نقل جميع الأجهزة من فرق عدادات البايت بالراوتر. لا يمثل أقصى سرعة الخط؛ القمم محسوبة منذ الاتصال أو آخر تصفير. يفتح Fast.com في المتصفح بطلبك.").font(.caption).foregroundStyle(.secondary)
+            Text("معدل نقل جميع الأجهزة من فرق عدادات البايت بالراوتر. لا يمثل أقصى سرعة الخط؛ القمم محسوبة منذ الاتصال أو آخر تصفير. رابط Fast.com خارجي يفتح في المتصفح بطلبك، وليس قياس التطبيق الداخلي.").font(.caption).foregroundStyle(.secondary)
         }.surface(tint:MessiDesign.accent)
     }
     private func rate(_ name:String,_ current:Double?,_ peak:Double?,_ color:Color,_ icon:String) -> some View {
@@ -350,7 +350,7 @@ struct AdvancedView: View {
                     SignalHistoryCard(history:store.signalHistory,reset:store.resetHistory).id(AdvancedSection.history.rawValue)
                     towerCard
                     scanCard
-                    GamingView(store:store)
+                    GamingHubView(store:store)
                     if !controlsFirst { controls }
                 }
             }.padding()

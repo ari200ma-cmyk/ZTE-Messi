@@ -164,6 +164,14 @@ struct GameRecord: Identifiable, Codable {
     let context: GameContext?
     let label: String
     let samples: [Double?]
+    // Gaming metadata, optional so gaming.v1 records written before
+    // the catalog existed still decode (synthesized Codable uses
+    // decodeIfPresent for optionals).
+    let serverID: String?
+    let serverTitle: String?
+    let gameTitle: String?
+    let cityTitle: String?
+    let targetKind: GamingTargetKind?
     init(kind:ProbeKind,context:GameContext?,label:String,samples:[Double?]) {
         id = UUID()
         date = Date()
@@ -172,6 +180,22 @@ struct GameRecord: Identifiable, Codable {
         self.context = context
         self.label = String(label.trimmingCharacters(in:.whitespacesAndNewlines).prefix(40))
         self.samples = samples
+        serverID = nil; serverTitle = nil; gameTitle = nil
+        cityTitle = nil; targetKind = nil
+    }
+    init(target:GamingTarget,kind:ProbeKind,context:GameContext?,label:String,samples:[Double?]) {
+        id = UUID()
+        date = Date()
+        self.target = target.targetDescription
+        self.kind = kind
+        self.context = context
+        self.label = String(label.trimmingCharacters(in:.whitespacesAndNewlines).prefix(40))
+        self.samples = samples
+        serverID = target.id
+        serverTitle = target.title
+        gameTitle = target.game?.title
+        cityTitle = target.city?.title
+        targetKind = target.kind
     }
     var summary: ProbeSummary { ProbeSummary(samples:samples) }
     func comparable(_ other:Self) -> Bool {

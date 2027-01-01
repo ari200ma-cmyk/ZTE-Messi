@@ -79,7 +79,7 @@ private struct SpeedView: View {
         ScrollView {
             VStack(spacing:14) {
                 TrafficCard(meter:store.traffic,fresh:store.readingFresh,reset:store.resetPeaks)
-                GamingView(store:store)
+                GamingHubView(store:store)
             }.padding()
         }.navigationTitle("السرعة والألعاب").background(MessiDesign.canvas)
     }
@@ -761,101 +761,3 @@ struct CellsView: View {
     }
 }
 
-struct GamingView: View {
-    @ObservedObject var store:RouterStore
-    @State private var label = ""
-    @State private var showClear = false
-    @State private var selected: UUID?
-    var body: some View {
-        VStack(alignment:.leading,spacing:12) {
-            MessiSectionHeader(title:"قياس اتصال الألعاب",icon:"gamecontroller",tint:MessiDesign.accent)
-            TextField("وصف التجربة مثل قرب النافذة",text:$label)
-                .textFieldStyle(.roundedBorder).disabled(store.probing)
-            Text("يبدأ القياس بطلبك عبر Wi-Fi إلى 1.1.1.1. يقيس ICMP زمن الرد وTCP إنشاء الاتصال على المنفذ 443. الوجهة ليست خادم اللعبة.")
-                .font(.caption).foregroundStyle(.secondary)
-            if store.probing {
-                ProgressView(value:Double(store.probeSamples.count),total:10)
-                Button("إيقاف الاختبار") { store.stopProbe() }
-            } else {
-                HStack {
-                    Button("Ping / ICMP") { selected = nil; store.runProbe(.icmp,label:label) }
-                    Button("TCP") { selected = nil; store.runProbe(.tcp,label:label) }
-                }.buttonStyle(.bordered).controlSize(.large).disabled(!store.ready)
-            }
-            if let reason = probeLockReason {
-                Text(reason).font(.caption).foregroundStyle(.orange).accessibilityIdentifier("probe-lock-reason")
-            }
-            Text(store.probeKind.rawValue + " · " + stats(ProbeSummary(samples:store.probeSamples))).font(.footnote)
-            if !store.probeMessage.isEmpty { Text(store.probeMessage).foregroundStyle(.orange).font(.caption) }
-            if let current = store.gameRecords.first(where:{ $0.id == selected }) ?? store.gameRecords.first {
-                comparison(current)
-            }
-        }.surface(tint:MessiDesign.accent).confirmationDialog("مسح الاختبارات المحفوظة؟",isPresented:$showClear) {
-            Button("مسح",role:.destructive) { store.clearGames(); selected = nil }
-        }
-    }
-    private var probeLockReason: String? {
-        guard !store.ready, !store.probing else { return nil }
-        if store.connected == nil { return "اتصل بالراوتر أولًا لبدء قياس Ping/TCP." }
-        if !store.wifiAvailable { return "يلزم اتصال Wi-Fi بالراوتر لبدء قياس Ping/TCP." }
-        if let reason = store.readOnlyReason { return reason + "؛ يلزم تأكيد الجلسة لبدء القياس." }
-        if !store.targetVerified { return "لم يتأكد طراز الراوتر بعد؛ القياس مقفل حتى التأكيد." }
-        if store.busy { return "عملية جارية الآن؛ انتظر انتهاءها لبدء القياس." }
-        return "بانتظار قراءة حديثة من الراوتر لبدء قياس Ping/TCP."
-    }
-    private func measurementTitle(_ record:GameRecord) -> String {
-        "\(record.kind.rawValue) · \(record.target) · \(record.samples.count) محاولات"
-    }
-    private func comparison(_ current:GameRecord) -> some View {
-        VStack(alignment:.leading,spacing:12) {
-            Divider()
-            MessiSectionHeader(title:"مقارنة محلية",icon:"chart.bar",tint:MessiDesign.accent)
-            Text(verbatim:measurementTitle(current))
-                .font(.subheadline.monospacedDigit())
-            Text("نفس الوجهة والطريقة وعدد المحاولات والوضع والحوامل. الترتيب حسب أقل انتهاء للمهلة ثم زمن الرد ثم التذبذب.")
-                .font(.caption).foregroundStyle(.secondary)
-            if current.context?.verified != true {
-                Text("بيانات الحوامل لهذه النتيجة غير مؤكدة. تبقى العينات في السجل.").font(.footnote)
-            }
-            ForEach(current.ranked(store.gameRecords).prefix(5)) { row in
-                VStack(alignment:.leading) {
-                    Text(name(row)).font(.subheadline.bold()).foregroundStyle(MessiDesign.accent)
-                    Text(stats(row.summary)).font(.caption)
-                }
-            }
-            DisclosureGroup("السجل على هذا الجهاز") {
-                ForEach(store.gameRecords) { row in
-                    VStack(alignment:.leading,spacing:6) {
-                        Button(name(row)) { selected = row.id }
-                        Text(row.kind.rawValue + " · " + row.target)
-                        if let context = row.context {
-                            Text(displayMode(context.mode))
-                            Text(context.carriers.joined(separator:" · ")).environment(\.layoutDirection,.leftToRight)
-                        }
-                        Text(stats(row.summary))
-                        Divider()
-                    }.font(.caption).frame(maxWidth:.infinity,alignment:.leading)
-                }
-                Button("حذف نتائج الجهاز",role:.destructive) { showClear = true }
-            }
-        }
-    }
-    private func displayMode(_ stored:String) -> String {
-        // Stored as raw firmware values so old records stay
-        // comparable; translate only for display.
-        let titles = ["WL_AND_5G":"تلقائي 4G/5G","4G_AND_5G":"تلقائي 4G/5G",
-                      "NETWORK_auto":"تلقائي 4G/5G","LTE_AND_5G":"5G NSA",
-                      "Only_5G":"5G SA فقط","Only_LTE":"4G فقط","Only_WCDMA":"3G فقط"]
-        return stored.components(separatedBy:" · ")
-            .map { titles[$0] ?? $0 }.joined(separator:" · ")
-    }
-    private func name(_ record:GameRecord) -> String {
-        (record.label.isEmpty ? record.kind.rawValue : record.label) + " · " + record.date.formatted(date:.abbreviated,time:.standard)
-    }
-    private func stats(_ summary:ProbeSummary) -> String {
-        let samples = "\(summary.samples.compactMap { $0 }.count)/\(summary.samples.count)"
-        let rtt = "RTT " + reading(summary.average) + " ms"
-        let jitter = "تذبذب " + reading(summary.jitter) + " ms"
-        return [samples,rtt,jitter,"فقد الردود بالمهلة " + reading(summary.failurePercent) + "%"].joined(separator:" · ")
-    }
-}

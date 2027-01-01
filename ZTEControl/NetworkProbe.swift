@@ -2,48 +2,134 @@ import Foundation
 import Network
 import Darwin
 
-// User-initiated TCP handshake probe, explicitly restricted to Wi-Fi. No router credentials or HTTP request.
-enum NetworkProbe {
-    static func sample() async -> EchoResult {
-        await withCheckedContinuation { continuation in
-            let params = NWParameters.tcp
-            params.requiredInterfaceType = .wifi
-            let connection = NWConnection(host:"1.1.1.1",port:443,using:params)
-            let queue = DispatchQueue(label:"zte.probe.sample")
-            let start = DispatchTime.now().uptimeNanoseconds
-            let waiter = ProbeWaiter(connection:connection,continuation:continuation,start:start)
-            connection.stateUpdateHandler = { state in
-                switch state {
-                case .ready: waiter.finish(success:true)
-                case .failed,.cancelled: waiter.finish(success:false)
-                default: break
-                }
-            }
-            connection.start(queue:queue)
-            queue.asyncAfter(deadline:.now()+3) { waiter.finish(success:false,timedOut:true) }
-        }
+// User-initiated probes, explicitly restricted to Wi-Fi. No router
+// credentials or HTTP request. Every destination is a catalog target
+// whose resolved IPv4 must be public (see PublicIPv4), so a probe can
+// never be aimed at the LAN.
+
+/// Cooperative cancellation that also interrupts an in-flight wait:
+/// cancelling finishes the current TCP/UDP waiter immediately and the
+/// ICMP poll loop checks the flag every 100 ms.
+final class ProbeCancellation: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cancelled = false
+    private var handlers: [() -> Void] = []
+    var isCancelled: Bool { lock.lock(); defer { lock.unlock() }; return cancelled }
+    func onCancel(_ handler: @escaping () -> Void) {
+        lock.lock()
+        if cancelled { lock.unlock(); handler(); return }
+        handlers.append(handler)
+        lock.unlock()
     }
-}
-private final class ProbeWaiter: @unchecked Sendable {
-    private let connection: NWConnection
-    private var continuation: CheckedContinuation<EchoResult,Never>?
-    private let start: UInt64
-    // All calls are serialized on the same dedicated connection queue.
-    init(connection: NWConnection,continuation: CheckedContinuation<EchoResult,Never>,start: UInt64) {
-        self.connection = connection; self.continuation = continuation; self.start = start
-    }
-    func finish(success:Bool,timedOut:Bool = false) {
-        guard let continuation else { return }
-        self.continuation = nil
-        let elapsed = Double(DispatchTime.now().uptimeNanoseconds-start)/1_000_000
-        connection.stateUpdateHandler = nil
-        connection.cancel()
-        continuation.resume(returning:success ? .reply(elapsed) : (timedOut ? .timeout : .unavailable))
+    func cancel() {
+        lock.lock()
+        guard !cancelled else { lock.unlock(); return }
+        cancelled = true
+        let pending = handlers
+        handlers = []
+        lock.unlock()
+        pending.forEach { $0() }
     }
 }
 
-enum ProbeKind: String, Codable { case icmp = "ICMP", tcp = "TCP" }
-enum EchoResult { case reply(Double), timeout, unavailable }
+enum ProbeKind: String, Codable, CaseIterable {
+    case icmp = "ICMP", tcp = "TCP", udpDNS = "UDP DNS"
+    var explanation: String {
+        switch self {
+        case .icmp: return "ICMP Echo — زمن رد المضيف نفسه"
+        case .tcp: return "TCP — زمن إنشاء الاتصال (Handshake)"
+        case .udpDNS: return "UDP DNS — زمن رد استعلام DNS على المنفذ 53"
+        }
+    }
+}
+enum EchoResult { case reply(Double), timeout, unavailable, cancelled }
+
+enum NetworkProbe {
+    /// Legacy fixed destination, kept so old records stay comparable.
+    static func sample() async -> EchoResult {
+        await sampleTCP(host: "1.1.1.1", port: 443, token: nil)
+    }
+
+    static func sampleTCP(host: String, port: UInt16, token: ProbeCancellation?) async -> EchoResult {
+        guard let nwPort = NWEndpoint.Port(rawValue: port) else { return .unavailable }
+        return await withCheckedContinuation { continuation in
+            let params = NWParameters.tcp
+            params.requiredInterfaceType = .wifi
+            let connection = NWConnection(host: NWEndpoint.Host(host), port: nwPort, using: params)
+            let queue = DispatchQueue(label: "zte.probe.tcp")
+            let waiter = ProbeWaiter(connection: connection, continuation: continuation,
+                                     start: DispatchTime.now().uptimeNanoseconds)
+            connection.stateUpdateHandler = { state in
+                switch state {
+                case .ready: waiter.finish(.reply(waiter.elapsedMS))
+                case .failed, .cancelled: waiter.finish(.unavailable)
+                default: break
+                }
+            }
+            token?.onCancel { queue.async { waiter.finish(.cancelled) } }
+            connection.start(queue: queue)
+            queue.asyncAfter(deadline: .now() + 3) { waiter.finish(.timeout) }
+        }
+    }
+
+    /// UDP DNS query to a public resolver. Timing starts at send;
+    /// only a reply with matching transaction id and QR bit counts.
+    static func sampleDNS(host: String, token: ProbeCancellation?) async -> EchoResult {
+        guard PublicIPv4.isPublic(host) else { return .unavailable }
+        let id = UInt16.random(in: UInt16.min...UInt16.max)
+        guard let query = DNSProbePacket.query(id: id) else { return .unavailable }
+        return await withCheckedContinuation { continuation in
+            let params = NWParameters.udp
+            params.requiredInterfaceType = .wifi
+            let connection = NWConnection(host: NWEndpoint.Host(host), port: 53, using: params)
+            let queue = DispatchQueue(label: "zte.probe.dns")
+            let waiter = ProbeWaiter(connection: connection, continuation: continuation,
+                                     start: DispatchTime.now().uptimeNanoseconds)
+            connection.stateUpdateHandler = { state in
+                switch state {
+                case .ready:
+                    waiter.markSent()
+                    connection.send(content: Data(query), completion: .contentProcessed { error in
+                        if error != nil { waiter.finish(.unavailable); return }
+                        connection.receiveMessage { data, _, _, error in
+                            if error != nil { waiter.finish(.unavailable); return }
+                            guard let data, DNSProbePacket.matches([UInt8](data), id: id) else {
+                                waiter.finish(.unavailable); return
+                            }
+                            waiter.finish(.reply(waiter.elapsedMS))
+                        }
+                    })
+                case .failed, .cancelled: waiter.finish(.unavailable)
+                default: break
+                }
+            }
+            token?.onCancel { queue.async { waiter.finish(.cancelled) } }
+            connection.start(queue: queue)
+            queue.asyncAfter(deadline: .now() + 2) { waiter.finish(.timeout) }
+        }
+    }
+}
+
+private final class ProbeWaiter: @unchecked Sendable {
+    private let connection: NWConnection
+    private var continuation: CheckedContinuation<EchoResult, Never>?
+    private var start: UInt64
+    // All calls are serialized on the same dedicated connection queue.
+    init(connection: NWConnection, continuation: CheckedContinuation<EchoResult, Never>, start: UInt64) {
+        self.connection = connection; self.continuation = continuation; self.start = start
+    }
+    var elapsedMS: Double {
+        Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000
+    }
+    func markSent() { start = DispatchTime.now().uptimeNanoseconds }
+    func finish(_ result: EchoResult) {
+        guard let continuation else { return }
+        self.continuation = nil
+        connection.stateUpdateHandler = nil
+        connection.cancel()
+        continuation.resume(returning: result)
+    }
+}
 
 /// RFC 792 echo framing. A unique payload plus sequence identifies the reply on each datagram socket.
 enum ICMPEchoPacket {
@@ -100,16 +186,52 @@ extension NetworkProbe {
             queue.asyncAfter(deadline:.now()+2) { wait.finish(nil) }
         }
     }
+
     static func echo(interface:UInt32,sequence:UInt16) async -> EchoResult {
+        await echo(host: "1.1.1.1", interface: interface, sequence: sequence, token: nil)
+    }
+
+    static func echo(host:String,interface:UInt32,sequence:UInt16,token:ProbeCancellation?) async -> EchoResult {
         await withCheckedContinuation { continuation in
             DispatchQueue.global(qos:.utility).async {
-                let result = echoSync(interface:interface,sequence:sequence)
-                continuation.resume(returning:result)
+                continuation.resume(returning: echoSync(host:host,interface:interface,sequence:sequence,token:token))
             }
         }
     }
-    private static func echoSync(interface:UInt32,sequence:UInt16) -> EchoResult {
-        guard interface != 0 else { return .unavailable }
+
+    /// Resolves a catalog hostname to one public IPv4. Every A record
+    /// must be public; a single private answer refuses the target so
+    /// DNS rebinding cannot aim the probe at the LAN.
+    static func resolvePublicIPv4(_ host:String) -> String? {
+        if PublicIPv4.isPublic(host) { return host }
+        var hints = addrinfo()
+        hints.ai_family = AF_INET
+        hints.ai_socktype = SOCK_DGRAM
+        var result: UnsafeMutablePointer<addrinfo>?
+        guard getaddrinfo(host, nil, &hints, &result) == 0, let first = result else { return nil }
+        defer { freeaddrinfo(first) }
+        var addresses = [String]()
+        var cursor: UnsafeMutablePointer<addrinfo>? = first
+        while let node = cursor {
+            if node.pointee.ai_family == AF_INET, let raw = node.pointee.ai_addr {
+                var addr = raw.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee }
+                var buffer = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+                let rendered = withUnsafePointer(to: &addr.sin_addr) {
+                    inet_ntop(AF_INET, $0, &buffer, socklen_t(INET_ADDRSTRLEN))
+                }
+                if rendered != nil {
+                    addresses.append(String(cString: buffer))
+                }
+            }
+            cursor = node.pointee.ai_next
+        }
+        guard !addresses.isEmpty, addresses.allSatisfy(PublicIPv4.isPublic) else { return nil }
+        return addresses[0]
+    }
+
+    private static func echoSync(host:String,interface:UInt32,sequence:UInt16,token:ProbeCancellation?) -> EchoResult {
+        guard interface != 0, let ipv4 = resolvePublicIPv4(host) else { return .unavailable }
+        if token?.isCancelled == true { return .cancelled }
         let fd = Darwin.socket(AF_INET,SOCK_DGRAM,IPPROTO_ICMP)
         guard fd >= 0 else { return .unavailable }
         defer { Darwin.close(fd) }
@@ -120,7 +242,7 @@ extension NetworkProbe {
         var addr = sockaddr_in()
         addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
         addr.sin_family = sa_family_t(AF_INET)
-        guard "1.1.1.1".withCString({ Darwin.inet_pton(AF_INET,$0,&addr.sin_addr) }) == 1 else { return .unavailable }
+        guard ipv4.withCString({ Darwin.inet_pton(AF_INET,$0,&addr.sin_addr) }) == 1 else { return .unavailable }
         let packet = ICMPEchoPacket.request(sequence:sequence,nonce:UInt64.random(in:UInt64.min...UInt64.max))
         let start = DispatchTime.now().uptimeNanoseconds
         let sent = packet.withUnsafeBytes { bytes in
@@ -133,12 +255,15 @@ extension NetworkProbe {
         guard sent == packet.count else { return .unavailable }
         let deadline = start + 2_000_000_000
         while DispatchTime.now().uptimeNanoseconds < deadline {
+            if token?.isCancelled == true { return .cancelled }
             let now = DispatchTime.now().uptimeNanoseconds
             guard now < deadline else { break }
-            let ms = max(1,Int32((deadline-now)/1_000_000))
+            // Poll in slices so cancellation interrupts the wait
+            // instead of only discarding its result afterwards.
+            let ms = max(1,min(100,Int32((deadline-now)/1_000_000)))
             var event = pollfd(fd:fd,events:Int16(POLLIN),revents:0)
             let available = Darwin.poll(&event,1,ms)
-            if available == 0 { break }
+            if available == 0 { continue }
             if available < 0 {
                 if errno == EINTR { continue }
                 return .unavailable
@@ -163,7 +288,7 @@ extension NetworkProbe {
                 return .reply(Double(DispatchTime.now().uptimeNanoseconds-start)/1_000_000)
             }
         }
-        return .timeout
+        return token?.isCancelled == true ? .cancelled : .timeout
     }
 }
 

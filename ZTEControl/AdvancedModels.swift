@@ -1246,6 +1246,28 @@ struct ProbeSummary {
     var failurePercent: Double? {
         cleaned.isEmpty ? nil : 100*Double(cleaned.filter{$0 == nil}.count)/Double(cleaned.count)
     }
+    /// Packet loss is the timeout share; `unavailable` probes abort the
+    /// run and never enter the sample list, so they cannot inflate it.
+    var packetLossPercent: Double? { failurePercent }
+    var received: Int { cleaned.compactMap { $0 }.count }
+    var sent: Int { cleaned.count }
+    private var sorted: [Double] { cleaned.compactMap { $0 }.sorted() }
+    var minimum: Double? { sorted.first }
+    var maximum: Double? { sorted.last }
+    var median: Double? {
+        let values = sorted
+        guard !values.isEmpty else { return nil }
+        let middle = values.count / 2
+        return values.count % 2 == 1 ? values[middle]
+            : (values[middle - 1] + values[middle]) / 2
+    }
+    /// Nearest-rank P95: the value at ceil(0.95 * n), 1-based.
+    var p95: Double? {
+        let values = sorted
+        guard !values.isEmpty else { return nil }
+        let rank = Int((0.95 * Double(values.count)).rounded(.up))
+        return values[min(values.count, max(1, rank)) - 1]
+    }
 }
 
 struct AuditSelection: Equatable {
