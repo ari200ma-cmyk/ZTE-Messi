@@ -32,3 +32,12 @@ AuthKey_*
 .env
 .env.*
 !.env.example
+*.cer
+*.key
+*.pem
+*.provisionprofile
+
+# Local workflow outputs
+build-ui/
+ui-results/
+*.xcresult

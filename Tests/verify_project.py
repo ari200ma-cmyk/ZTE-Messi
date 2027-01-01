@@ -24,7 +24,7 @@ definitions=set(re.findall(r'^\s*([A-F0-9]{24}) =',pbx,re.M))
 references=set(re.findall(r'\b[A-F0-9]{24}\b',pbx))
 assert references==definitions,(references-definitions,definitions-references)
 for path in re.findall(r'path = ([\w.]+);',pbx):
-    if path.endswith(('.swift','.plist','.xcassets','.json')):
+    if path.endswith(('.swift','.plist','.xcassets','.json','.xcprivacy')):
         assert (root/'ZTEControl'/path).exists() or (root/'UITests'/path).exists(),path
 # GameServers.json must be copied into the app bundle, not merely
 # referenced: its PBXBuildFile must sit in a Resources phase.
@@ -32,14 +32,38 @@ _game_ref=re.search(r'([A-F0-9]{24}) = \{isa = PBXFileReference;[^}]*path = Game
 assert _game_ref,'GameServers.json file reference missing'
 _game_build=re.search(r'([A-F0-9]{24}) = \{isa = PBXBuildFile; fileRef = '+_game_ref.group(1)+r';\}',pbx)
 assert _game_build,'GameServers.json build file missing'
-assert any(_game_build.group(1) in phase for phase in
-           re.findall(r'isa = PBXResourcesBuildPhase;[^}]*files = \(([^)]*)\);',pbx)),(
+_resource_phases=re.findall(r'isa = PBXResourcesBuildPhase;[^}]*files = \(([^)]*)\);',pbx)
+assert any(_game_build.group(1) in phase for phase in _resource_phases),(
     'GameServers.json is not in a Resources build phase')
+# Privacy manifest: UserDefaults is a required-reason API; without
+# PrivacyInfo.xcprivacy in Resources, App Store upload is rejected.
+_priv_ref=re.search(r'([A-F0-9]{24}) = \{isa = PBXFileReference;[^}]*path = PrivacyInfo\.xcprivacy;',pbx)
+assert _priv_ref,'PrivacyInfo.xcprivacy file reference missing'
+_priv_build=re.search(r'([A-F0-9]{24}) = \{isa = PBXBuildFile; fileRef = '+_priv_ref.group(1)+r';\}',pbx)
+assert _priv_build and any(_priv_build.group(1) in phase for phase in _resource_phases),(
+    'PrivacyInfo.xcprivacy is not in a Resources build phase')
+with (root/'ZTEControl/PrivacyInfo.xcprivacy').open('rb') as f:
+    _priv=plistlib.load(f)
+assert _priv['NSPrivacyTracking'] is False
+assert any(e['NSPrivacyAccessedAPIType']=='NSPrivacyAccessedAPICategoryUserDefaults'
+           and 'CA92.1' in e['NSPrivacyAccessedAPITypeReasons']
+           for e in _priv['NSPrivacyAccessedAPITypes'])
 # Reverse direction: a Swift file on disk that never entered the
 # project would silently not compile into the app or tests.
 _pbx_swift=set(re.findall(r'path = ([\w]+\.swift);',pbx))
 _disk_swift={p.name for p in (root/'ZTEControl').glob('*.swift')} | {p.name for p in (root/'UITests').glob('*.swift')}
 assert _disk_swift==_pbx_swift,(_disk_swift-_pbx_swift,_pbx_swift-_disk_swift)
+# Every Swift file and the asset catalog must sit in a build phase,
+# not merely be referenced: a leaf file dropped from Sources would
+# silently vanish from the app (or zero out the UI tests).
+_source_phases=re.findall(r'isa = PBXSourcesBuildPhase;[^}]*files = \(([^)]*)\)',pbx)
+for _path in sorted(_pbx_swift)+['Assets.xcassets']:
+    _ref=re.search(r'([A-F0-9]{24}) = \{isa = PBXFileReference;[^}]*path = '+re.escape(_path)+r';',pbx)
+    assert _ref,_path
+    _build=re.search(r'([A-F0-9]{24}) = \{isa = PBXBuildFile; fileRef = '+_ref.group(1)+r';\}',pbx)
+    _phases=_resource_phases if _path.endswith('.xcassets') else _source_phases
+    assert _build and any(_build.group(1) in phase for phase in _phases),(
+        _path+' is referenced but not in a build phase')
 with (root/'ZTEControl/Info.plist').open('rb') as f:
     info=plistlib.load(f)
 assert 'NSLocalNetworkUsageDescription' in info and info['CFBundleDisplayName']=='zte Messi'

@@ -1683,12 +1683,17 @@ private actor IdentityWire {
     precondition(GamingGame.siege.evidenceNote.contains("لا يثبت"))
     // NetworkProbe guards refuse private destinations without
     // touching the network (TCP included).
-    precondition(await NetworkProbe.sampleTCP(host: "192.168.0.1", port: 443, token: nil) == .unavailable)
-    precondition(await NetworkProbe.sampleDNS(host: "192.168.0.1", token: nil) == .unavailable)
-    precondition(await NetworkProbe.resolveTimed("192.168.0.1") == nil)
+    // Hoisted awaits: precondition's autoclosure cannot be async.
+    let privateTCP = await NetworkProbe.sampleTCP(host: "192.168.0.1", port: 443, token: nil)
+    precondition(privateTCP == .unavailable)
+    let privateDNS = await NetworkProbe.sampleDNS(host: "192.168.0.1", token: nil)
+    precondition(privateDNS == .unavailable)
+    let privateResolve = await NetworkProbe.resolveTimed("192.168.0.1")
+    precondition(privateResolve == nil)
     let cancelledToken = ProbeCancellation()
     cancelledToken.cancel()
-    precondition(await NetworkProbe.resolveTimed("example.com", token: cancelledToken) == nil)
+    let cancelledResolve = await NetworkProbe.resolveTimed("example.com", token: cancelledToken)
+    precondition(cancelledResolve == nil)
     // GamingStore guard paths without a router: nothing starts,
     // nothing is claimed saved, relay fetch is gated on readiness.
     let gamingStore = GamingStore()

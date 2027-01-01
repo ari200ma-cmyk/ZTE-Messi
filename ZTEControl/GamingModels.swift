@@ -744,15 +744,16 @@ enum PublicIPv4 {
                   let value = Int(part), (0...255).contains(value) else { return false }
             octets.append(value)
         }
-        let (a, b) = (octets[0], octets[1])
+        let (a, b, c) = (octets[0], octets[1], octets[2])
         switch a {
         case 0, 10, 127: return false
         case 100: return !(64...127).contains(b)          // CGNAT 100.64/10
         case 169: return b != 254                          // link-local
         case 172: return !(16...31).contains(b)
-        case 192: return !(b == 168 || b == 0 || b == 88) // LAN, 192.0.0/24, 6to4 relay
-        case 198: return !(b == 18 || b == 19 || b == 51) // benchmarking, TEST-NET-2
-        case 203: return b != 0                            // TEST-NET-3
+        // LAN, 192.0.0/24 + TEST-NET-1 192.0.2/24, 6to4 relay 192.88.99/24
+        case 192: return !(b == 168 || (b == 0 && (c == 0 || c == 2)) || (b == 88 && c == 99))
+        case 198: return !(b == 18 || b == 19 || (b == 51 && c == 100)) // benchmarking, TEST-NET-2
+        case 203: return !(b == 0 && c == 113)             // TEST-NET-3
         case 224...255: return false                       // multicast + reserved
         default: return true
         }
@@ -945,7 +946,7 @@ enum DNSProbePacket {
 enum CloudflareSpeed {
     static let sourceLabel = "Cloudflare — أقرب نقطة إليك"
     static let disclaimer = "قياس داخلي عبر Cloudflare لأقرب نقطة إليك، وتظهر المدينة الفعلية بعد القياس. ليس خدمة Speedtest.net (ترخيص Ookla يمنع دمج خوادمها) ولا Fast.com (لا واجهة برمجية)."
-    /// Sequential payload sizes; the whole test stays under ~75 MB.
+    /// Sequential payload sizes; the whole test stays under ~48 MB.
     static let downloadSizes = [100_000, 1_000_000, 10_000_000, 25_000_000]
     static let uploadSizes = [100_000, 1_000_000, 10_000_000]
     /// Payload bytes plus a fixed allowance for the trace, idle

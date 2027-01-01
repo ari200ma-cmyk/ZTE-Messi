@@ -6,6 +6,16 @@
 
 ## Unreleased — فرع feature/gaming-ping (PR مسودة #4)
 
+- **فحص شامل قبل البناء**: إصلاح عزل MainActor في `appendRow`
+  (دالة محلية لا ترث العزل؛ كان سيفشل التجميع القادم)، تضييق
+  حارس `PublicIPv4` لنطاقات TEST-NET الفعلية، بوابة مرحلة
+  Sources/Resources لكل ملف Swift والأصول، `PrivacyInfo.xcprivacy`
+  لسبب UserDefaults ‏(CA92.1) مسجلًا في Resources ومحروسًا ببوابة،
+  تقليص knownRegions للعربية، توسيع .gitignore لأسرار التوقيع
+  ومخرجات workflow، وتوحيد وثائق Fortnite/حالة البناء والأعداد.
+  منظومة الفحص مرحلتين موثقة في `ENGINEERING.md`: Linux تحليل
+  وفحص أنواع لملفات المنطق فقط، وmacOS/Xcode مرجع نهائي.
+
 - **إصلاح فشل بناء #51**: `fetchRelays` كان يستخدم
   `router?.gamingBusy` بعد `guard let router` حيث القيمة غير
   اختيارية؛ صار `router.gamingBusy`. فُحصت كل مواضع `?.`
@@ -91,7 +101,7 @@
   التطبيق، schemaVersion 1، تحقق 2027-01-01): لكل وجهة منطقة/مدينة
   وhostname وبروتوكول/منفذ ومصدر ورابط ونوع سيرفر وقابلية قياس،
   وجدول احتياطي مطابق في الكتالوج تحرسه بوابة. Fortnite ثلاث نقاط
-  ICMP رسمية (البحرين/مومباي/إسرائيل)، Apex ‏UDP Beacon من AWS
+  ICMP منسوبة إلى Epic بتوثيق مصدر ثالث (البحرين/مومباي/إسرائيل)، Apex ‏UDP Beacon من AWS
   GameLift في البحرين (7770)، Siege ‏UDP Beacon من PlayFab في
   Azure UAE North ‏(3075)، CS2 حتى 4 عناوين Valve Relay حية من
   GetSDRConfig (دبي/الفجيرة، لا تُخزَّن). Valorant وPUBG وCall of

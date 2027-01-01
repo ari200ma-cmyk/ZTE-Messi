@@ -616,7 +616,9 @@ final class GamingStore: ObservableObject {
                 self.discoveryLiveSamples = []
                 self.currentTarget = target
                 self.currentMethod = method
-                func appendRow(samples: [Double?], note: String,
+                // Local functions do not inherit MainActor isolation;
+                // without this the mutations below fail to compile.
+                @MainActor func appendRow(samples: [Double?], note: String,
                                unavailable: Bool = false, isPartial: Bool = false) {
                     results.append(DiscoveryResult(
                         id: target.id, game: game, gameTitle: game.title,
