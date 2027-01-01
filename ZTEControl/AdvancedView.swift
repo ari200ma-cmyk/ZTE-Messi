@@ -34,17 +34,17 @@ struct TrafficCard: View {
                 rate("تحميل",fresh ? meter.down : nil,meter.peakDown,MessiDesign.accent,"arrow.down")
                 rate("رفع",fresh ? meter.up : nil,meter.peakUp,MessiDesign.nr,"arrow.up")
             }
-            DetailRow(label:"استقبال الجلسة",value:byteString(meter.sessionRX))
-            DetailRow(label:"إرسال الجلسة",value:byteString(meter.sessionTX))
+            DetailRow(label:"الاستقبال منذ الاتصال",value:byteString(meter.sessionRX))
+            DetailRow(label:"الإرسال منذ الاتصال",value:byteString(meter.sessionTX))
             DetailRow(label:"استهلاك الشهر • تحميل",value:byteString(meter.monthlyRX))
             DetailRow(label:"استهلاك الشهر • رفع",value:byteString(meter.monthlyTX))
-            DetailRow(label:"مدة الجلسة",value:meter.sessionSeconds.map{String($0 / 60) + " min"})
+            DetailRow(label:"مدة الاتصال",value:RouterFieldText.duration(meter.sessionSeconds))
             HStack {
                 Button("تصفير القمم",action:reset).buttonStyle(.bordered).controlSize(.large)
                 Spacer()
                 Link(destination:URL(string:"https://fast.com")!) { Label("اختبار السرعة",systemImage:"speedometer") }
             }.tint(MessiDesign.accent)
-            Text("معدل نقل جميع الأجهزة من فرق عدادات البايت بالراوتر. لا يمثل أقصى سرعة الخط؛ القمم محسوبة خلال هذه الجلسة بالتطبيق. يفتح Fast.com في المتصفح بطلبك.").font(.caption).foregroundStyle(.secondary)
+            Text("معدل نقل جميع الأجهزة من فرق عدادات البايت بالراوتر. لا يمثل أقصى سرعة الخط؛ القمم محسوبة منذ اتصال التطبيق. يفتح Fast.com في المتصفح بطلبك.").font(.caption).foregroundStyle(.secondary)
         }.surface(tint:MessiDesign.accent)
     }
     private func rate(_ name:String,_ current:Double?,_ peak:Double?,_ color:Color,_ icon:String) -> some View {
@@ -190,9 +190,9 @@ private struct RouterAdministrationPanel: View {
                 DetailRow(label:"عتاد الجهاز",value:store.details["hardware_version"])
                 DetailRow(label:"إصدار البرنامج",value:RouterProtocol.firmwareLabel(store.details))
                 DetailRow(label:"إصدار واجهة الراوتر",value:store.details["web_version"])
-                DetailRow(label:"مدة الجلسة",value:store.traffic.sessionSeconds.map { "\($0 / 60) min" })
-                DetailRow(label:"حرارة 4G",value:status["pm_sensor_mdm"].map { $0 + " °C" })
-                DetailRow(label:"حرارة 5G",value:status["pm_modem_5g"].map { $0 + " °C" })
+                DetailRow(label:"مدة الاتصال",value:RouterFieldText.duration(store.traffic.sessionSeconds))
+                DetailRow(label:"حرارة 4G",value:RouterFieldText.temperature(status["pm_sensor_mdm"]))
+                DetailRow(label:"حرارة 5G",value:RouterFieldText.temperature(status["pm_modem_5g"]))
                 DetailRow(label:"عدد أجهزة Wi-Fi",value:report?.count("wifi_access_sta_num"))
             }
     }
@@ -200,7 +200,7 @@ private struct RouterAdministrationPanel: View {
     private var networkGroup: some View {
             DisclosureGroup("الشبكة وAPN",isExpanded:Binding(
                 get:{ apnOpen ?? expandAPN },set:{ apnOpen = $0 })) {
-                DetailRow(label:"المشغل",value:status["network_provider_fullname"] ?? status["network_provider"])
+                DetailRow(label:"المشغل",value:RouterFieldText.provider(status))
                 DetailRow(label:"حالة WAN",value:status["ppp_status"])
                 DetailRow(label:"وضع الاتصال",value:report?.text("ConnectionMode"))
                 DetailRow(label:"التجوال الحالي",value:report?.roaming)
@@ -366,7 +366,7 @@ struct AdvancedView: View {
         VStack(alignment:.leading,spacing:10) {
             MessiSectionHeader(title:"الخلية الحالية",icon:"antenna.radiowaves.left.and.right",tint:MessiDesign.lte)
             if !store.readingFresh { Text("قراءة سابقة · ليست لحظية").font(.caption).foregroundStyle(.orange) }
-            DetailRow(label:"المشغل",value:field["network_provider_fullname"] ?? field["network_provider"])
+            DetailRow(label:"المشغل",value:RouterFieldText.provider(field))
             DetailRow(label:"Cell ID (LTE)",value:field["cell_id"])
             let tower = TowerIdentity(hex:field["cell_id"])
             DetailRow(label:"eNodeB",value:tower.map{String($0.eNodeB)})
@@ -427,6 +427,8 @@ struct AdvancedView: View {
                     Text("طلب ترددات 4G · " + (cap.lteBands ? "مؤكد" : "غير مؤكد"))
                     Text("طلب ترددات 5G · " + (cap.nrBands ? "مؤكد" : "غير مؤكد"))
                     Text(cap.restartEvidence).accessibilityIdentifier("restart-evidence")
+                    Text("اتصال/قطع بيانات الشبكة WAN · " + (cap.wan ? "مؤكد بصيغة المرجع" : "غير مؤكد"))
+                        .accessibilityIdentifier("wan-evidence")
                     Text("وجود صيغة الطلب لا يضمن قبول الراوتر أو تغيّر الإعداد.")
                 }.font(.caption).foregroundStyle(.secondary)
             }

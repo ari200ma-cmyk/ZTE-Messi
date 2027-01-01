@@ -21,6 +21,32 @@ enum RadioNumber {
     }
 }
 
+/// Honest display text for raw router fields: an empty operator is
+/// absent, and a non-numeric temperature field is not a temperature.
+enum RouterFieldText {
+    static func provider(_ fields:[String:String]) -> String? {
+        [fields["network_provider_fullname"],fields["network_provider"]]
+            .compactMap { $0?.trimmingCharacters(in:.whitespacesAndNewlines) }
+            .first { !$0.isEmpty }
+    }
+    static func temperature(_ raw:String?) -> String? {
+        RadioNumber.double(raw,range:-20...120).map { technicalNumber($0) + " °C" }
+    }
+    static func duration(_ seconds:UInt64?) -> String? {
+        seconds.map { String(format:"%llu:%02llu:%02llu",$0/3600,($0/60)%60,$0%60) }
+    }
+    static func dnsBadge(_ fields:[String:String]) -> String? {
+        switch fields["dns_mode"]?.trimmingCharacters(in:.whitespacesAndNewlines).lowercased() {
+        case "auto": return "DNS تلقائي"
+        case "manual":
+            let primary = fields["prefer_dns_manual"]?.trimmingCharacters(in:.whitespacesAndNewlines) ?? ""
+            return DNSChoice(primary:primary,secondary:"",automatic:false) == nil
+                ? "DNS يدوي · العنوان غير مبلّغ" : "الحالي: " + primary
+        default: return nil
+        }
+    }
+}
+
 struct TrafficMeter {
     private var previous: (date: Date, rx: UInt64?, tx: UInt64?)?
     private(set) var down: Double?
@@ -699,10 +725,56 @@ private struct FirmwareLiteral {
         }
         return commands
     }
+    // The real WAN wrappers in the reference service.js are not the
+    // simple builder+handler shape: after the static builder they
+    // declare a success handler and a ppp_status poller, capture the
+    // callback, then dispatch. Teach that exact tail, tied to the
+    // command: CONNECT polls for ppp_connected, DISCONNECT for
+    // ppp_disconnected. A swapped status, another goformId, a nested
+    // declaration or a different dispatcher proves nothing.
+    private mutating func wanTail(builder:String,command:String) -> Bool {
+        func declaration() -> (name:String,body:[String])? {
+            guard take("function"), let name = variable(), take("("),
+                  variable() != nil, take(")"), take("{") else { return nil }
+            var body = [String](), depth = 1
+            while let token = tokens.popFirst() {
+                if token == "{" { depth += 1 }
+                if token == "}" { depth -= 1; if depth == 0 { return (name,body) } }
+                body.append(token)
+            }
+            return nil
+        }
+        _ = take(";")
+        guard let handler = declaration(), let poller = declaration(),
+              Set([builder,handler.name,poller.name,"s","arguments"]).count == 5,
+              !handler.body.contains("goformId"), !poller.body.contains("goformId"),
+              !handler.body.contains("function"), !poller.body.contains("function"),
+              handler.body.contains("'success'") || handler.body.contains("\"success\""),
+              poller.body.contains("ppp_status") else { return false }
+        let expected = command == "CONNECT_NETWORK" ? "ppp_connected" : "ppp_disconnected"
+        guard poller.body.contains("'" + expected + "'") || poller.body.contains("\"" + expected + "\"")
+        else { return false }
+        _ = take(";")
+        guard take("var"), let callback = variable(), take("="), take("arguments"),
+              take("["), take("1"), take("]"), take(","), let timer = variable(),
+              take("="), take("0"), take(";"),
+              Set([builder,handler.name,poller.name,callback,timer,"s","arguments"]).count == 7,
+              take("return"), take("s"), take("("), take("arguments"), take(","),
+              take("{"), take("}"), take(","), take(builder), take(","),
+              take(handler.name), take(","), take("null"), take(","), take("!"),
+              take("0"), take(")") else { return false }
+        _ = take(";")
+        return take("}") && tokens.isEmpty
+    }
     mutating func wrapper() -> String? {
         guard take("function") else { return nil }
         if tokens.first != "(" && variable() == nil { return nil }
         guard take("("), take(")"), take("{"), let request = builder() else { return nil }
+        if ["CONNECT_NETWORK","DISCONNECT_NETWORK"].contains(request.command) {
+            let saved = tokens
+            if wanTail(builder:request.name,command:request.command) { return request.command }
+            tokens = saved
+        }
         _ = take(";")
         if take("return") {
             // A module exporting its sole literal builder.
@@ -1063,22 +1135,36 @@ struct DNSSetting {
         let mode = dns.automatic ? "auto" : "manual"
         // Preserve the reported IPv6 mode instead of mirroring the
         // IPv4 choice onto it; an unreported mode follows the choice.
-        let mode6 = f["ipv6_dns_mode"]?.lowercased()
+        let mode6 = f["ipv6_dns_mode"]?.trimmingCharacters(in:.whitespacesAndNewlines).lowercased()
         guard mode6 == nil || ["auto","manual"].contains(mode6!) else { return nil }
         var body = ["goformId":"ROUTER_DNS_SETTING","dns_mode":mode,"ipv6_dns_mode":mode6 ?? mode]
-        if (mode6 ?? mode) == "manual" {
-            // Manual mode also writes the IPv6 manual pair, so the
-            // current values must be known and valid before sending.
+        if !dns.automatic {
+            // Manual IPv4 always carries its pair, as in the
+            // reference builder. Gating it on the IPv6 mode dropped
+            // the user's IPv4 addresses whenever IPv6 was auto,
+            // while still reporting success. The reported IPv6
+            // pair is resent unchanged in the same write, so it
+            // must be known and valid first; an unreported pair
+            // refuses the write instead of blanking IPv6 DNS.
             guard let primary6 = f["ipv6_prefer_dns_manual"],
                   let secondary6 = f["ipv6_standby_dns_manual"],
                   primary6.isEmpty || Self.validIPv6(primary6),
                   secondary6.isEmpty || Self.validIPv6(secondary6),
-                  !(primary6.isEmpty && secondary6.isEmpty) || mode6 == "auto"
+                  mode6 != "manual" || !(primary6.isEmpty && secondary6.isEmpty)
             else { return nil }
-            if !dns.automatic {
-                body["prefer_dns_manual"] = dns.primary
-                body["standby_dns_manual"] = dns.secondary
-            }
+            body["prefer_dns_manual"] = dns.primary
+            body["standby_dns_manual"] = dns.secondary
+            body["ipv6_prefer_dns_manual"] = primary6
+            body["ipv6_standby_dns_manual"] = secondary6
+        } else if mode6 == "manual" {
+            // Returning IPv4 to automatic must not silently switch
+            // a manual IPv6 pair off: resend it unchanged.
+            guard let primary6 = f["ipv6_prefer_dns_manual"],
+                  let secondary6 = f["ipv6_standby_dns_manual"],
+                  primary6.isEmpty || Self.validIPv6(primary6),
+                  secondary6.isEmpty || Self.validIPv6(secondary6),
+                  !(primary6.isEmpty && secondary6.isEmpty)
+            else { return nil }
             body["ipv6_prefer_dns_manual"] = primary6
             body["ipv6_standby_dns_manual"] = secondary6
         }
@@ -1141,7 +1227,7 @@ enum AdvancedCommand: Equatable, Identifiable {
         case .resetBands:
             return "يُطبّق قناع التلقائي المعروف لهذا التطبيق على 4G ثم 5G بأمرين مستقلين؛ ليست قائمة قدرات مؤكدة للفيرموير. قد ينقطع الإنترنت."
         case .reboot: return "سينقطع اتصال جميع الأجهزة مؤقتًا. يتابع التطبيق عودة القراءة بعد طلب واحد، وقد تحتاج إلى إعادة الاتصال يدويًا."
-        case .wan,.mode: return "قد ينقطع اتصال الإنترنت. قد يُعاد إرسال هذا الأمر القابل للتكرار مرة واحدة بصيغة توقيع أخرى أو بعد إعادة تسجيل الدخول إن سقطت الجلسة."
+        case .wan,.mode: return "قد ينقطع اتصال الإنترنت مؤقتًا. إن سقطت الجلسة قبل وصول الرد فقد يُعاد إرسال هذا الأمر القابل للتكرار مرة واحدة بعد إعادة تسجيل الدخول وإثبات هوية الراوتر نفسه."
         }
     }
     func readback(_ fields:[String:String]) -> String {

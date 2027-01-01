@@ -85,5 +85,14 @@ swift_checks=(root/'Tests/ProtocolChecks.swift').read_text()
 expected_hash=hashlib.sha256((hashlib.sha256(b'test-password').hexdigest().upper()+'TEST-CHALLENGE').encode()).hexdigest().upper()
 expected_ad=hashlib.md5((hashlib.md5(b'AB').hexdigest()+'C').encode()).hexdigest()
 assert expected_hash in swift_checks and expected_ad in swift_checks
+# iOS 16.0 target: presentationBackground (16.4) only behind availability.
+_design=(root/'ZTEControl/MessiDesign.swift').read_text()
+assert '#available(iOS 16.4, *)' in _design and _design.count('presentationBackground(.clear)') == 1
+assert 'clearPresentationBackground()' in _design
+# Drafts are not seeded; cells open on neighbors; fixture Wi-Fi is on.
+_dashboard=(root/'ZTEControl/DashboardView.swift').read_text()
+assert 'seedDraft' not in _dashboard and 'seedDraftFromConfigured' not in ui
+assert 'initialSection:Int = 1' in (root/'ZTEControl/RadioViews.swift').read_text()
+assert 'wifiAvailable = true' in profile
 print('PASS: project references, property list, scheme, assets, endpoint fields, carrier presets, reference test vectors, credential/transport constraints.')
 print('NOT RUN: Swift compilation, iOS simulator, signed IPA, live router.')

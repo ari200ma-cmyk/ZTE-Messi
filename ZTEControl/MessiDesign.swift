@@ -172,9 +172,8 @@ extension View {
 /// the antenna mark in a glowing rounded square.
 struct MessiScreenHeader: View {
     let title: String
-    var subtitle: String = "الإصدار "
+    var subtitle: String = "\u{2066}ZTE MC801A\u{2069} • الإصدار "
         + (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")
-        + " • ZTE MC801A"
     var body: some View {
         HStack(alignment: .center, spacing: 12) {
             // Leading in RTL is the physical right, matching the
@@ -208,7 +207,9 @@ struct MessiGauge: View {
     /// metric as in the mockups (RSRP/RSRQ green, SINR/RSSI sky) so a
     /// metric reads the same on every carrier.
     let tint: Color
-    @ScaledMetric(relativeTo: .title3) private var gaugeSize: CGFloat = 96
+    var size: CGFloat = 96
+    @ScaledMetric(relativeTo: .title3) private var scaledSize: CGFloat = 96
+    private var gaugeSize: CGFloat { scaledSize * size / 96 }
     private var fixedTint: Color {
         switch metric {
         case .rsrp, .rsrq: return MessiDesign.lte
@@ -271,6 +272,7 @@ struct MessiBandChip: View {
     let tint: Color
     let chosen: Bool
     let active: Bool
+    var configured = false
     var unverified = false
     let tap: () -> Void
     var body: some View {
@@ -295,7 +297,10 @@ struct MessiBandChip: View {
                 .stroke(chosen ? Color.white.opacity(0.75) : tint.opacity(active ? 0.9 : 0.55),
                         lineWidth: active ? 1.6 : 1.2))
             // Active marker: a dot in the chip's top corner, as in
-            // the mockups, instead of widening the label.
+            // the mockups, instead of widening the label. The
+            // configured mask gets a bottom bar instead, so the
+            // applied mask is visible without seeding the draft as
+            // if the user had chosen it.
             .overlay(alignment: .topTrailing) {
                 if active {
                     Circle().fill(chosen ? Color.black.opacity(0.55) : tint)
@@ -304,11 +309,32 @@ struct MessiBandChip: View {
                         .accessibilityHidden(true)
                 }
             }
+            .overlay(alignment: .bottom) {
+                if configured {
+                    Capsule().fill(chosen ? Color.black.opacity(0.55) : tint)
+                        .frame(width: 18, height: 3)
+                        .padding(.bottom, 4)
+                        .accessibilityHidden(true)
+                }
+            }
             .contentShape(RoundedRectangle(cornerRadius: 13))
         }.buttonStyle(.plain)
             .environment(\.layoutDirection, .leftToRight)
-            .accessibilityLabel(name + (active ? "، نشط" : "") + (unverified ? "، دعم الفيرموير غير مؤكد" : ""))
+            .accessibilityLabel(name + (configured ? "، مطبّق" : "") + (active ? "، نشط" : "") + (unverified ? "، دعم الفيرموير غير مؤكد" : ""))
             .accessibilityAddTraits(chosen ? .isSelected : [])
+    }
+}
+
+extension View {
+    /// presentationBackground arrived in iOS 16.4 and the target is
+    /// iOS 16.0: clear the sheet background where available and keep
+    /// the system background on 16.0-16.3 instead of failing to build.
+    @ViewBuilder func clearPresentationBackground() -> some View {
+        if #available(iOS 16.4, *) {
+            presentationBackground(.clear)
+        } else {
+            self
+        }
     }
 }
 
@@ -375,7 +401,7 @@ struct BandConfirmSheet: View {
         .environment(\.layoutDirection, .rightToLeft)
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
-        .presentationBackground(.clear)
+        .clearPresentationBackground()
     }
     private func bandRow(nr: Bool) -> some View {
         let choice = nr ? draft.nr : draft.lte
@@ -407,11 +433,10 @@ struct BandConfirmSheet: View {
                                                        startPoint: .topLeading,
                                                        endPoint: .bottomTrailing),
                                         in: RoundedRectangle(cornerRadius: 13))
-                            .overlay(alignment: .topTrailing) {
-                                Circle().fill(Color.black.opacity(0.35))
-                                    .frame(width: 6, height: 6).padding(5)
-                                    .accessibilityHidden(true)
-                            }
+                            // No corner dot here: on the selection
+                            // grid that dot means the carrier is
+                            // active now, and a staged choice is
+                            // not active until it is applied.
                             .environment(\.layoutDirection, .leftToRight)
                     }
                 }

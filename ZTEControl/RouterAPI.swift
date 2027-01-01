@@ -1065,9 +1065,15 @@ actor RouterAPI {
         var serviceFailure:ServiceRead?
         func load(_ name:String) async throws -> String? {
             do {
-                let text = try await readFirmwareText(name)
-                if text == nil { complete = false }
-                return text
+                // A 404/empty optional asset (config, entry bundle or a
+                // referenced module) is a complete answer: that file
+                // does not exist on this firmware. Only service.js
+                // itself being absent (checked below) or a read error
+                // makes the scan incomplete; otherwise a firmware
+                // without main/home/app bundles could never finish
+                // inspection and every unannounced command would be
+                // reported as an incomplete read instead of absent.
+                return try await readFirmwareText(name)
             } catch RouterError.noSession { throw RouterError.noSession }
             catch is CancellationError { throw CancellationError() }
             catch {

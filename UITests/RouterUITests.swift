@@ -133,9 +133,9 @@ final class RouterUITests: XCTestCase {
         }
         XCTAssertTrue(cards[0].label.contains("مطبّق"))
         XCTAssertTrue(cards[0].label.contains("ثانوي"))
-        // The draft is seeded from the configured mask (B1 + B3) on appear,
-        // so both applied bands start selected for editing.
-        XCTAssertTrue(cards[0].isSelected && cards[1].isSelected)
+        // The draft is not seeded: applied bands are marked مطبّق
+        // but nothing looks chosen until the user edits the mask.
+        XCTAssertFalse(cards[0].isSelected || cards[1].isSelected)
         retainScreenshot("rtl-bands-430pt-applied",in:app)
         app.buttons["تحرير القناع"].tap()
         XCTAssertTrue(cards[0].isSelected && cards[1].isSelected)
@@ -210,7 +210,9 @@ final class RouterUITests: XCTestCase {
         XCTAssertEqual(topLeft.midX,bottomLeft.midX,accuracy:2)
         XCTAssertGreaterThanOrEqual(topRight.height,44)
         XCTAssertTrue(first.label.contains("B1"))
-        XCTAssertTrue(first.label.contains("نشط"))
+        XCTAssertTrue(first.label.contains("نشاط"))
+        XCTAssertFalse(first.label.contains("، نشط"))
+        XCTAssertTrue(second.label.contains("نشط"))
         first.tap()
         XCTAssertTrue(first.isSelected)
         XCTAssertFalse(app.buttons["apply-draft"].isEnabled)
@@ -404,7 +406,7 @@ final class RouterUITests: XCTestCase {
         let cells = app.buttons["nav-cells"]
         XCTAssertTrue(cells.waitForExistence(timeout:8))
         cells.tap()
-        tapWhenHittable(app.buttons["cells-refresh"])
+        // Cells open on the neighboring list, scan control visible.
         XCTAssertTrue(app.buttons["read-neighbors"].waitForExistence(timeout:5))
         retainScreenshot("rtl-cells-430pt-neighbors",in:app)
         XCTAssertTrue(app.descendants(matching:.any)["cell-row-500-160"].firstMatch.waitForExistence(timeout:5))
@@ -420,7 +422,6 @@ final class RouterUITests: XCTestCase {
         let cells = app.buttons["nav-cells"]
         XCTAssertTrue(cells.waitForExistence(timeout:8))
         cells.tap()
-        tapWhenHittable(app.buttons["cells-refresh"])
         let first = app.descendants(matching:.any)["cell-row-500-160"].firstMatch
         let second = app.descendants(matching:.any)["cell-row-38650-320"].firstMatch
         XCTAssertFalse(first.exists)
@@ -476,7 +477,7 @@ final class RouterUITests: XCTestCase {
         XCTAssertFalse(app.buttons["services-restart-router"].isEnabled)
         app.buttons["nav-settings"].tap()
         XCTAssertTrue(app.staticTexts["الإعدادات والتشخيص"].waitForExistence(timeout:5))
-        XCTAssertTrue(app.staticTexts["حالة الجلسة"].exists)
+        XCTAssertTrue(app.staticTexts["الاتصال والجلسة"].exists)
         retainScreenshot("rtl-settings-430pt",in:app)
     }
 

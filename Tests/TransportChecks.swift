@@ -239,12 +239,14 @@ private actor Fixture {
 private actor RestoreWire {
     let omitProof:Bool
     let rejectNR:Bool
-    init(omitProof:Bool = false, rejectNR:Bool = false) {
+    init(omitProof:Bool = false, rejectNR:Bool = false,lte:String = "0x1",nr:String = "78") {
         self.omitProof = omitProof
         self.rejectNR = rejectNR
+        self.lte = lte
+        self.nr = nr
     }
-    var lte = "0x1"
-    var nr = "78"
+    var lte: String
+    var nr: String
     var writes = [String]()
     let boot = Fixture(0)
     func respond(_ req:URLRequest) async throws -> (Data,URLResponse) {
@@ -313,6 +315,25 @@ private actor RestoreWire {
         let count = await wire.writes.count
         precondition(count == interrupted && store.auditLTE == nil && store.auditNR == nil && store.previous == nil)
         if wifiLoss { precondition(store.connected == nil && !store.polling) }
+        await store.disconnect()
+    }
+    // Reset never resends a generation already on the automatic mask.
+    let lteAuto = try RouterProtocol.lteMask([],auto:true)
+    let nrAuto = try RouterProtocol.nrMask([],auto:true)
+    for (lte,nr,expected) in [(lteAuto,nrAuto,[String]()),(lteAuto,"78",["5G=" + nrAuto]),
+                              ("0x1",nrAuto,["4G=" + lteAuto])] {
+        let wire = RestoreWire(lte:lte,nr:nr), store = RouterStore(), api = try RouterAPI(address:"192.168.0.1")
+        await api.simulate { try await wire.respond($0) }
+        try await api.login(password:"test-password")
+        let info = try await api.info(), fields = try await api.status()
+        store.useSimulation(api,info:info,snapshot:fields)
+        await store.applyAdvanced(.resetBands,router:store.connected!.id,confirmedEpoch:store.epoch)
+        let writes = await wire.writes
+        precondition(writes == expected,"reset resent a configured generation: \(writes)")
+        if expected.isEmpty {
+            precondition(store.advancedResult.contains("لم يُرسل أي أمر"))
+            precondition(store.auditLTE == nil && store.auditNR == nil && store.previous == nil)
+        }
         await store.disconnect()
     }
     print("Store: independent restore in both orders and background and Wi-Fi interruptions at each reset POST passed")

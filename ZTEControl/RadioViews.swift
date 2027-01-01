@@ -195,7 +195,7 @@ struct AimingView: View {
                 }
                 Text("حرّك الراوتر ببطء وقارن القراءات. السهم يوضح الفرق عن القراءة السابقة، ولا يحدد اتجاه البرج. ينقطع الرسم إذا غابت القراءة أو تغيّرت الخلية.")
                     .font(.footnote).foregroundStyle(.secondary)
-            }.padding(.horizontal,16).padding(.top,8).padding(.bottom,16)
+            }.padding(.horizontal,16).padding(.top,8).padding(.bottom,32)
         }.background(MessiDesign.canvas).navigationTitle("").navigationBarTitleDisplayMode(.inline)
         .onChange(of:store.lastUpdate) { _ in
             guard aiming else { return }
@@ -219,6 +219,10 @@ struct AimingView: View {
                         if store.readingFresh || DashboardFixture.enabled {
                             MessiStatusPill(text:"مباشر",tint:tint)
                         }
+                        if let rsrp {
+                            MessiStatusPill(text:rsrp >= -80 ? "ممتازة" : rsrp >= -95 ? "جيدة" :
+                                            rsrp >= -110 ? "متوسطة" : "ضعيفة",tint:tint)
+                        }
                     }
                     Text(rsrp.map(technicalNumber) ?? "—")
                         .font(.system(.largeTitle,design:.rounded).bold())
@@ -228,7 +232,7 @@ struct AimingView: View {
                         .font(.caption).foregroundStyle(.secondary)
                         .environment(\.layoutDirection,.leftToRight)
                     if let bestRSRP {
-                        Text("أفضل قراءة في هذه الجلسة: " + technicalNumber(bestRSRP) + " dBm")
+                        Text("أفضل قراءة منذ بدء القياس: " + technicalNumber(bestRSRP) + " dBm")
                             .font(.caption.weight(.semibold)).foregroundStyle(MessiDesign.accent)
                     }
                 }
@@ -253,14 +257,14 @@ struct AimingView: View {
                 }.frame(width:128,height:128)
             }
             HStack(spacing:10) {
-                aimStat("SINR",sinr,"dB",MessiDesign.nr)
                 aimStat("RSRP",rsrp,"dBm",MessiDesign.lte)
+                aimStat("SINR",sinr,"dB",MessiDesign.nr)
             }
             Button {
                 aiming.toggle()
                 if aiming { bestRSRP = rsrp }
             } label: {
-                Label(aiming ? "إيقاف التوجيه" : "بدء التوجيه",
+                Label(aiming ? "إيقاف القياس" : "بدء القياس",
                       systemImage:aiming ? "stop.fill" : "play.fill")
                     .font(.headline).frame(maxWidth:.infinity,minHeight:54)
             }.buttonStyle(ApplyBandStyle(tint:MessiDesign.accent))
@@ -293,9 +297,10 @@ struct AimingView: View {
     private var guidance: some View {
         VStack(alignment:.leading,spacing:10) {
             MessiSectionHeader(title:"حرّك الأنتينا ببطء",icon:"hand.tap",tint:MessiDesign.nr)
-            Text("دوّر الجهاز يمينًا ويسارًا ببطء وتوقف عند أعلى قوة إشارة يبلغها المؤشر.")
+            Text("دوّر الجهاز يمينًا ويسارًا ببطء، وتوقف ثواني عند كل وضع حتى تستقر القراءة، ثم قارن RSRP وSINR معًا لا رقمًا واحدًا. أعلى RSRP (الأقرب إلى الصفر) مع SINR أعلى هو الأفضل عادة. لا يحدد هذا اتجاه البرج ولا يرسم خريطة؛ هو مقارنة قراءات فقط أثناء تحريكك الجهاز.")
                 .font(.footnote).foregroundStyle(.secondary)
-            ForEach(Array(["وجّه الأنتينا","راقب تغيّر الإشارة","ثبّت عند الأفضل"].enumerated()),id:\.offset) { index,step in
+                .fixedSize(horizontal:false,vertical:true)
+            ForEach(Array(["وجّه الأنتينا ببطء وتوقف عند كل وضع","راقب تغيّر RSRP وSINR حتى تستقر القراءة","ثبّت الجهاز عند أفضل قراءة مستقرة"].enumerated()),id:\.offset) { index,step in
                 HStack(spacing:10) {
                     Text(String(index + 1)).font(.caption.bold()).foregroundStyle(.black)
                         .frame(width:24,height:24).background(MessiDesign.accent,in:Circle())
@@ -401,7 +406,7 @@ struct NeighborControls: View {
 struct CellsView: View {
     @ObservedObject var store: RouterStore
     @State private var section: Int
-    init(store:RouterStore,initialSection:Int = 0) {
+    init(store:RouterStore,initialSection:Int = 1) {
         self.store = store
         _section = State(initialValue:initialSection)
     }
@@ -489,7 +494,7 @@ struct CellsView: View {
                     Text("لإتاحة القفل عند دعمه، افحص توافق الفيرموير من قسم «التحكم بالراوتر» في شاشة خدمات.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
-            }.padding(.horizontal,16).padding(.top,8).padding(.bottom,16)
+            }.padding(.horizontal,16).padding(.top,8).padding(.bottom,32)
         }.navigationBarHidden(true).background(MessiDesign.canvas)
         .alert(item:$pending) { item in
             Alert(title:Text(item.command.title),message:Text(item.command.warning),
@@ -615,8 +620,9 @@ struct CellsView: View {
                         .monospacedDigit().environment(\.layoutDirection,.leftToRight)
                 }.font(.caption)
             } else if let time = row.time { Text(time,style:.time).font(.caption).foregroundStyle(.secondary) }
-            LazyVGrid(columns:[GridItem(.flexible(),spacing:8),GridItem(.flexible(),spacing:8)],spacing:8) {
-                ForEach(section == 1 || section == 3 ? [SignalMetric.rsrp,.rsrq] : SignalMetric.allCases,id:\.self) { key in
+            let metrics = section == 1 || section == 3 ? [SignalMetric.rsrp,.rsrq] : SignalMetric.allCases
+            LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:8),count:metrics.count),spacing:8) {
+                ForEach(metrics,id:\.self) { key in
                     metricTile(key,row.metrics[key],tint)
                 }
             }
@@ -655,6 +661,11 @@ struct CellsView: View {
             }.environment(\.layoutDirection,.leftToRight)
             ProgressView(value:metricFraction(metric,value)).tint(tint)
                 .environment(\.layoutDirection,.leftToRight)
+            Text(value == nil ? "غير متاح" :
+                 metricFraction(metric,value) > 0.66 ? "ممتاز" :
+                 metricFraction(metric,value) > 0.4 ? "جيد" :
+                 metricFraction(metric,value) > 0.2 ? "متوسط" : "ضعيف")
+                .font(.caption2.weight(.semibold)).foregroundStyle(value == nil ? .secondary : tint)
         }.frame(maxWidth:.infinity,alignment:.leading).padding(10)
             .background(MessiDesign.tile,in:RoundedRectangle(cornerRadius:13))
             .overlay(RoundedRectangle(cornerRadius:13).stroke(tint.opacity(0.55),lineWidth:1.2))

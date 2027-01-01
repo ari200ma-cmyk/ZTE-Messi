@@ -22,4 +22,10 @@ assert 'loginfo' not in _models.split('static let fields =',1)[1].split('\n',1)[
 assert 'loginfo' not in api.split('func administration()',1)[1].split('func info(',1)[0].split('read(',1)[1]
 probe=(root/'ZTEControl/NetworkProbe.swift').read_text()
 assert 'ICMPEchoPacket' in probe and 'IP_BOUND_IF' in probe, 'Missing interface-restricted ICMP echo'
+# WAN real wrapper, DNS IPv4 preservation and honest badges stay wired.
+_models_text=(root/'ZTEControl/AdvancedModels.swift').read_text()
+assert 'wanTail' in _models_text and 'ppp_connected' in _models_text and 'ppp_disconnected' in _models_text
+assert 'توقيع أخرى' not in _models_text
+assert 'RouterFieldText' in _models_text and 'dnsBadge' in _models_text
+assert 'wan-evidence' in (root/'ZTEControl/AdvancedView.swift').read_text()
 print('PASS: advanced telemetry, commands, models and UI wiring')

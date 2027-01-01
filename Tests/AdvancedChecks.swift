@@ -88,6 +88,26 @@ import Foundation
     precondition(!RouterCapabilities.from(service:wanConnect,config:"").wan)
     precondition(!RouterCapabilities.from(service:wanDisconnect,config:"").wan)
     precondition(RouterCapabilities.from(service:wanConnect + wanDisconnect,config:"").wan)
+    // Literal reference wrappers from the owner's service.js: static
+    // builder, success handler, ppp_status poller, callback capture,
+    // dispatcher. The complex tail must not leave WAN dead.
+    let wanRealConnect = #"function N(){function e(e,t){var n={};return n.isTest=ci,n.notCallback=!0,n.goformId="CONNECT_NETWORK",n}function t(e){"success"==e.result?(_=(new Date).getTime(),U(n)):r({result:!1})}function n(e){"ppp_connecting"==e.ppp_status?pi.connectStatus="ppp_connecting":checkConnectedStatus(e.ppp_status)?(B(n),pi.connectStatus="ppp_connected",r({result:!0,status:pi.connectStatus})):(new Date).getTime()-_<1e4?pi.connectStatus="ppp_connecting":(B(n),r({result:!1}))}var r=arguments[1],_=0;return s(arguments,{},e,t,null,!0)}"#
+    let wanRealDisconnect = #"function D(){function e(e,t){var n={};return n.isTest=ci,n.notCallback=!0,n.goformId="DISCONNECT_NETWORK",n}function t(e){"success"==e.result?(_=(new Date).getTime(),U(n)):r({result:!1})}function n(e){"ppp_disconnecting"==e.ppp_status?pi.connectStatus="ppp_disconnecting":"ppp_disconnected"==e.ppp_status?(B(n),pi.connectStatus="ppp_disconnected",r({result:!0,status:pi.connectStatus})):(new Date).getTime()-_<1e4?pi.connectStatus="ppp_connecting":(B(n),r({result:!1}))}var r=arguments[1],_=0;return s(arguments,{},e,t,null,!0)}"#
+    precondition(RouterCapabilities.from(service:wanRealConnect + wanRealDisconnect,config:"").wan)
+    precondition(!RouterCapabilities.from(service:wanRealConnect,config:"").wan)
+    precondition(!RouterCapabilities.from(service:wanRealDisconnect,config:"").wan)
+    // Swapped poller status, a second goformId in the tail, and a
+    // dispatcher that does not pass the builder prove nothing.
+    let wanSwapped = wanRealConnect.replacingOccurrences(of:"ppp_connected",with:"ppp_disconnected")
+    precondition(!RouterCapabilities.from(service:wanSwapped + wanRealDisconnect,config:"").wan)
+    let wanExtra = wanRealConnect.replacingOccurrences(of:"U(n)",with:"U(n),x.goformId='OTHER'")
+    precondition(!RouterCapabilities.from(service:wanExtra + wanRealDisconnect,config:"").wan)
+    let wanWrongDispatch = wanRealConnect.replacingOccurrences(of:"{},e,t,null",with:"{},n,t,null")
+    precondition(!RouterCapabilities.from(service:wanWrongDispatch + wanRealDisconnect,config:"").wan)
+    precondition(AdvancedCommand.wan(false).readback(["ppp_status":"ppp_disconnected"]).contains("مطابق"))
+    precondition(AdvancedCommand.wan(false).readback(["ppp_status":"ppp_disconnecting"]) == unknown)
+    precondition(!AdvancedCommand.wan(true).warning.contains("توقيع أخرى"))
+    precondition(!AdvancedCommand.mode(.lte).warning.contains("توقيع أخرى"))
     precondition(!RouterCapabilities.from(service:"obj.goformId = 'APN_PROC_EX' /* binding */;",config:"").dns)
     for expression in ["'APN_PROC_EX' + '_V2'","'APN_PROC_EX'.concat('_V2')","'APN_PROC_EX'\n+ '_V2'"] {
         precondition(!RouterCapabilities.from(service:"obj.goformId = " + expression + ";",config:"").dns)
@@ -278,6 +298,28 @@ import Foundation
     precondition(DNSSetting(fields:["wan_apn":"x"],dns:dns) == nil)
     let auto = DNSSetting(fields:dnsFields,dns:DNSChoice(primary:"",secondary:"",automatic:true)!)
     precondition(auto?.body["dns_mode"] == "auto" && auto?.body["prefer_dns_manual"] == nil)
+    precondition(auto?.body["ipv6_dns_mode"] == "manual" && auto?.body["ipv6_prefer_dns_manual"] == "2001:db8::1")
+    // Manual IPv4 with IPv6 auto: the IPv4 pair must be sent, the
+    // reported IPv6 mode and pair preserved unchanged.
+    var auto6 = dnsFields
+    auto6["ipv6_dns_mode"] = "auto"; auto6["ipv6_prefer_dns_manual"] = ""; auto6["ipv6_standby_dns_manual"] = ""
+    let manualAuto6 = DNSSetting(fields:auto6,dns:dns)
+    precondition(manualAuto6?.body["dns_mode"] == "manual" && manualAuto6?.body["prefer_dns_manual"] == "1.1.1.1")
+    precondition(manualAuto6?.body["standby_dns_manual"] == "" && manualAuto6?.body["ipv6_dns_mode"] == "auto")
+    precondition(manualAuto6?.body["ipv6_prefer_dns_manual"] == "" && manualAuto6?.body["ipv6_standby_dns_manual"] == "")
+    var stale6 = auto6; stale6["ipv6_prefer_dns_manual"] = "2001:db8::2"
+    precondition(DNSSetting(fields:stale6,dns:dns)?.body["ipv6_prefer_dns_manual"] == "2001:db8::2")
+    var badAuto6 = auto6; badAuto6["ipv6_standby_dns_manual"] = "not-an-ip"
+    precondition(DNSSetting(fields:badAuto6,dns:dns) == nil)
+    precondition(RouterFieldText.dnsBadge(["dns_mode":"auto","prefer_dns_manual":"1.1.1.1"]) == "DNS تلقائي")
+    precondition(RouterFieldText.dnsBadge(["dns_mode":"manual","prefer_dns_manual":""])?.contains("غير مبلّغ") == true)
+    precondition(RouterFieldText.dnsBadge(["dns_mode":"manual","prefer_dns_manual":"1.1.1.1"]) == "الحالي: 1.1.1.1")
+    precondition(RouterFieldText.dnsBadge([:]) == nil)
+    precondition(RouterFieldText.provider(["network_provider_fullname":"  ","network_provider":"STC"]) == "STC")
+    precondition(RouterFieldText.provider(["network_provider_fullname":"","network_provider":" "]) == nil)
+    precondition(RouterFieldText.temperature("45") == "45 °C")
+    precondition(RouterFieldText.temperature("hot") == nil && RouterFieldText.temperature("999") == nil)
+    precondition(RouterFieldText.temperature("") == nil && RouterFieldText.temperature(nil) == nil)
     // The real reference wrapper proves DNS; invented shapes do not.
     let oi = "function oi(){function e(e,t){var n={isTest:ci,goformId:'ROUTER_DNS_SETTING',dns_mode:e.dns_mode,ipv6_dns_mode:e.dns_mode};return 'manual'==e.dns_mode&&(n.prefer_dns_manual=e.prefer_dns_manual,n.standby_dns_manual=e.standby_dns_manual,n.ipv6_prefer_dns_manual=e.ipv6_prefer_dns_manual,n.ipv6_standby_dns_manual=e.ipv6_standby_dns_manual),n}function t(e){return e&&'success'==e.result?e:ui}return s(arguments,{},e,t,null,!0)}"
     precondition(RouterCapabilities.from(service:oi,config:"").dns)

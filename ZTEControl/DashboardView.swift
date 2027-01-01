@@ -11,10 +11,6 @@ struct DashboardView: View {
     @State private var draft = BandDraft()
     @State private var request: BandRequest?
     @State private var modeRequest: AdvancedRequest?
-    @State private var seededLTEEpoch = -1
-    @State private var seededNREpoch = -1
-    @State private var seededLTE: BandChoice?
-    @State private var seededNR: BandChoice?
     @State private var notice = ""
     @AppStorage("messi.dashboard.professional") private var professional = false
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -67,7 +63,7 @@ struct DashboardView: View {
                 }
                 if let text = data.suggestion { recommendation(text) }
                 quickLinks
-            }.padding(.horizontal,16).padding(.top,8).padding(.bottom,16)
+            }.padding(.horizontal,16).padding(.top,8).padding(.bottom,32)
         }
         .background(MessiDesign.canvas)
         .navigationBarHidden(true)
@@ -84,10 +80,8 @@ struct DashboardView: View {
                   },
                   secondaryButton:.cancel(Text("إلغاء")))
         }
-        .onAppear { seedDraft() }
-        .onChange(of:store.lastUpdate) { _ in seedDraft() }
         .onChange(of:store.connected?.id) { _ in
-            request = nil; modeRequest = nil; notice = ""; seededLTEEpoch = -1; seededNREpoch = -1; seededLTE = nil; seededNR = nil
+            request = nil; modeRequest = nil; notice = ""
             if store.connected == nil { draft = BandDraft() }
         }
         .task(id:store.connected?.id) {
@@ -102,12 +96,25 @@ struct DashboardView: View {
         }
     }
 
+    private func unsupportedConfigured(nr:Bool) -> [Int] {
+        let configured = BandAudit.configured(snapshot,nr:nr) ?? []
+        return configured.subtracting(nr ? RouterProtocol.nrBands : RouterProtocol.lteBands).sorted()
+    }
     private func confirmNote(_ item:BandRequest) -> String {
         let base = item.both ? "يُطبّق 4G ثم 5G بأمرين منفصلين، والدمج يقرره البرج."
             : "سيتغير اختيار " + item.draft.generation + " فقط."
         let n40 = (item.both || item.draft.isNR) && item.draft.nr.values.contains(40)
             ? " تنبيه: دعم الفيرموير لقفل n40 غير مؤكد." : ""
-        return base + " قد ينقطع الإنترنت مؤقتًا، ويتحقق التطبيق من القناع بعد التطبيق." + n40
+        var outside = ""
+        for nr in [false,true] where item.both || item.draft.isNR == nr {
+            let bands = unsupportedConfigured(nr:nr)
+            if !bands.isEmpty {
+                outside += " القناع المضبوط الحالي فيه " +
+                    bands.map { (nr ? "n" : "B") + String($0) }.joined(separator:" + ") +
+                    " خارج قائمة التطبيق؛ تطبيق اختيارك سيستبدل قناع " + (nr ? "5G" : "4G") + " كله."
+            }
+        }
+        return base + " قد ينقطع الإنترنت مؤقتًا، ويتحقق التطبيق من القناع بعد التطبيق." + n40 + outside
     }
 
     // MARK: Status
@@ -122,12 +129,14 @@ struct DashboardView: View {
         else if !wifiAvailable { state = "بانتظار شبكة لاسلكية" }
         else { state = "غير متصل بالراوتر" }
         let generation = fresh ? (snapshot.liveNR ? "5G" : snapshot.liveLTE ? "4G" : "—") : "—"
-        let provider = fresh ? (fields["network_provider_fullname"] ?? fields["network_provider"]) : nil
+        let provider = fresh ? [fields["network_provider_fullname"],fields["network_provider"]]
+            .compactMap { $0?.trimmingCharacters(in:.whitespacesAndNewlines) }
+            .first { !$0.isEmpty } : nil
         return VStack(alignment:.leading,spacing:12) {
             HStack(alignment:.top,spacing:10) {
                 VStack(alignment:.leading,spacing:6) {
                     if fresh { MessiStatusPill(text:"متصل الآن") }
-                    Text(provider?.isEmpty == false ? provider! : "المشغل غير مبلّغ")
+                    Text(provider ?? "المشغل غير مبلّغ")
                         .font(.title.bold())
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("home-provider")
@@ -192,7 +201,7 @@ struct DashboardView: View {
                 LazyVGrid(columns:[GridItem(.flexible(),spacing:8),GridItem(.flexible(),spacing:8)],spacing:10) {
                     stat("التنزيل","arrow.down",fresh ? meter.down : nil,"Mbps")
                     stat("الرفع","arrow.up",fresh ? meter.up : nil,"Mbps")
-                    stat("مدة الجلسة","clock",nil,nil,text:fresh ? sessionText : nil)
+                    stat("مدة الاتصال","clock",nil,nil,text:fresh ? sessionText : nil)
                     stat("حرارة الجهاز","thermometer.medium",nil,nil,text:fresh ? temperatureText : nil)
                 }
             } else {
@@ -203,7 +212,7 @@ struct DashboardView: View {
                     Divider().frame(height:44).overlay(MessiDesign.cardBorder)
                     stat("الرفع","arrow.up",fresh ? meter.up : nil,"Mbps")
                     Divider().frame(height:44).overlay(MessiDesign.cardBorder)
-                    stat("مدة الجلسة","clock",nil,nil,text:fresh ? sessionText : nil)
+                    stat("مدة الاتصال","clock",nil,nil,text:fresh ? sessionText : nil)
                     Divider().frame(height:44).overlay(MessiDesign.cardBorder)
                     stat("حرارة الجهاز","thermometer.medium",nil,nil,text:fresh ? temperatureText : nil)
                 }
@@ -230,13 +239,16 @@ struct DashboardView: View {
         }.glowCard(tint:fresh ? MessiDesign.accent : MessiDesign.warning)
     }
 
-    private var sessionText: String? {
-        guard let seconds = meter.sessionSeconds else { return nil }
-        return String(format:"%llu:%02llu:%02llu",seconds/3600,(seconds/60)%60,seconds%60)
-    }
+    private var sessionText: String? { RouterFieldText.duration(meter.sessionSeconds) }
     private var temperatureText: String? {
-        let raw = fields["pm_modem_5g"] ?? fields["pm_sensor_mdm"]
-        return raw.flatMap { $0.isEmpty ? nil : $0 + "°" }
+        // Only a plausible numeric reading is shown; a raw field
+        // such as a status string must not become a temperature.
+        for key in ["pm_modem_5g","pm_sensor_mdm"] {
+            if let value = RadioNumber.double(fields[key],range:-20...120) {
+                return technicalNumber(value) + "°"
+            }
+        }
+        return nil
     }
     private func stat(_ title:String,_ icon:String,_ value:Double?,_ unit:String?,text:String? = nil) -> some View {
         VStack(alignment:.center,spacing:3) {
@@ -288,8 +300,6 @@ struct DashboardView: View {
                 Text("الوضع الحالي 5G SA فقط، وهو مختلف عن 5G NSA.")
                     .font(.caption).foregroundStyle(.orange)
             }
-            generationRow(nr:false)
-            generationRow(nr:true)
             if modes.isEmpty {
                 Text(store.connected == nil ? "اتصل بالراوتر لتبديل وضع الشبكة."
                      : "لم تتأكد أوضاع الشبكة في واجهة الفيرموير بعد؛ يكتمل الفحص تلقائيًا عند الاتصال.")
@@ -326,29 +336,6 @@ struct DashboardView: View {
             .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
-    private func generationRow(nr:Bool) -> some View {
-        let active = BandAudit.active(snapshot,nr:nr).sorted()
-        let tint = nr ? MessiDesign.nr : MessiDesign.lte
-        return HStack(spacing:10) {
-            Text(nr ? "5G" : "4G").font(.caption.bold().monospacedDigit()).foregroundStyle(.black)
-                .padding(.horizontal,9).padding(.vertical,4)
-                .background(tint,in:RoundedRectangle(cornerRadius:8))
-                .environment(\.layoutDirection,.leftToRight)
-            VStack(alignment:.leading,spacing:2) {
-                Text("شبكة " + (nr ? "5G" : "4G")).font(.subheadline.weight(.semibold))
-                Text(active.isEmpty ? "لا تردد نشط مبلّغ" :
-                     (store.readingFresh ? "" : "آخر قراءة: ") +
-                     active.map { (nr ? "n" : "B") + String($0) }.joined(separator:" • "))
-                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                    .environment(\.layoutDirection,.leftToRight)
-            }
-            Spacer()
-            Image(systemName:active.isEmpty ? "circle" : "checkmark.circle.fill")
-                .foregroundStyle(active.isEmpty ? Color.secondary : tint)
-                .accessibilityHidden(true)
-        }.accessibilityElement(children:.combine)
-    }
-
     // MARK: Band lock
 
     private var bandLockCard: some View {
@@ -356,14 +343,20 @@ struct DashboardView: View {
             HStack {
                 MessiSectionHeader(title:"قفل الترددات",icon:MessiDesign.Symbol.bands,tint:MessiDesign.accent)
                 Button {
-                    if store.connected != nil, BandAudit.configured(snapshot,nr:false) != nil || BandAudit.configured(snapshot,nr:true) != nil {
-                        seedDraft(force:true)
-                        notice = "أُعيد الاختيار إلى القناع المضبوط"
+                    if store.connected == nil {
+                        notice = "اتصل بالراوتر أولًا لتحرير القناع المضبوط."
+                    } else if !store.readingFresh {
+                        notice = "القراءة ليست حديثة؛ لم يُنسخ قناع قديم إلى الاختيار. انتظر قراءة حديثة."
+                    } else if BandAudit.configured(snapshot,nr:false) == nil && BandAudit.configured(snapshot,nr:true) == nil {
+                        notice = "لا قناع مضبوط معروف بعد؛ انتظر قراءة حديثة."
                     } else {
-                        notice = "لا قناع مضبوط معروف بعد؛ اتصل بالراوتر وانتظر قراءة حديثة."
+                        let copied = editConfigured()
+                        notice = copied.isEmpty
+                            ? "القناع المضبوط خارج قائمة التطبيق؛ لم يُنسخ إلى الاختيار."
+                            : "نُسخ القناع المضبوط (" + copied.joined(separator:" و") + ") إلى الاختيار للتحرير؛ لم يُرسل شيء."
                     }
                 } label: {
-                    Label("إعادة تعيين",systemImage:"arrow.counterclockwise").font(.caption.weight(.semibold))
+                    Label("تحرير المضبوط",systemImage:"arrow.counterclockwise").font(.caption.weight(.semibold))
                 }.foregroundStyle(MessiDesign.nr).frame(minHeight:44)
                     .accessibilityIdentifier("home-band-reset")
             }
@@ -373,6 +366,23 @@ struct DashboardView: View {
                 bandGrid(nr:false,extras:true).padding(.top,10)
                 bandGrid(nr:true,extras:true).padding(.top,10)
             }.font(.subheadline.weight(.medium)).tint(MessiDesign.accent)
+            if draft.nr.values.contains(40) {
+                Label("اخترت n40 ودعم الفيرموير لقفلها غير مؤكد.",systemImage:"exclamationmark.triangle")
+                    .font(.caption.weight(.semibold)).foregroundStyle(MessiDesign.warning)
+                    .accessibilityIdentifier("home-n40-warning")
+            }
+            ForEach([false,true],id:\.self) { nr in
+                let outside = unsupportedConfigured(nr:nr)
+                if store.readingFresh && !outside.isEmpty {
+                    Label("القناع المضبوط " + (nr ? "5G" : "4G") + " فيه " +
+                          outside.map { (nr ? "n" : "B") + String($0) }.joined(separator:" + ") +
+                          " خارج قائمة التطبيق؛ لا يظهر في الشبكة ولا يُحرّر هنا.",
+                          systemImage:"exclamationmark.triangle")
+                        .font(.caption).foregroundStyle(MessiDesign.warning)
+                }
+            }
+            Text("الشريط أسفل الشريحة يعني القناع المضبوط، والنقطة تعني حاملًا نشطًا، والتعبئة تعني اختيارك.")
+                .font(.caption2).foregroundStyle(.secondary)
             if !resultText.isEmpty {
                 Text(resultText).font(.footnote).foregroundStyle(MessiDesign.accent)
             }
@@ -442,7 +452,10 @@ struct DashboardView: View {
         let unverified: Bool = nr && RouterProtocol.unverifiedNRBands.contains(band)
         let chosen: Bool = choice.values.contains(band)
         let active: Bool = store.readingFresh && BandAudit.activity(snapshot,nr:nr,band:band) == .active
-        return MessiBandChip(name:name,tint:tint,chosen:chosen,active:active,unverified:unverified) {
+        let configured: Bool = store.readingFresh &&
+            BandAudit.configured(snapshot,nr:nr)?.contains(band) == true
+        return MessiBandChip(name:name,tint:tint,chosen:chosen,active:active,
+                             configured:configured,unverified:unverified) {
             var next = choice; next.toggle(band); setChoice(nr:nr,next)
         }.accessibilityIdentifier("band-home-" + name)
     }
@@ -462,33 +475,23 @@ struct DashboardView: View {
                               both:draft.lte.valid && draft.nr.valid,epoch:store.epoch)
     }
 
-    private func seedDraft(force:Bool = false) {
-        guard store.connected != nil, store.lastUpdate != nil else { return }
-        if force {
-            seededLTEEpoch = -1; seededNREpoch = -1; seededLTE = nil; seededNR = nil
-            draft = BandDraft()
-        }
+    // The draft is never seeded automatically: a pre-filled draft
+    // looks like a choice the user made (and, when the configured
+    // mask is the whole list, like select-all). The configured mask
+    // is shown by the chip bar; copying it into the draft happens
+    // only from the explicit edit button on a fresh reading.
+    @discardableResult
+    private func editConfigured() -> [String] {
+        var copied = [String]()
         for nr in [false,true] {
-            let epoch = nr ? seededNREpoch : seededLTEEpoch
-            let seededChoice = nr ? seededNR : seededLTE
-            let current = nr ? draft.nr : draft.lte
             guard let configured = BandAudit.configured(snapshot,nr:nr), !configured.isEmpty,
                   configured.isSubset(of:Set(nr ? RouterProtocol.nrBands : RouterProtocol.lteBands))
             else { continue }
-            let configuredChoice = BandChoice(values:configured)
-            // Reseed when never seeded this epoch, or when the draft
-            // still equals the previously seeded mask but the router
-            // mask changed (applied from the full band manager).
-            let stale = epoch == store.epoch && seededChoice != nil &&
-                current == seededChoice && configuredChoice != seededChoice
-            guard epoch != store.epoch || stale else { continue }
-            if epoch != store.epoch && current.valid && seededChoice == nil { 
-                if nr { seededNREpoch = store.epoch } else { seededLTEEpoch = store.epoch }
-                continue
-            }
-            if nr { draft.nr = configuredChoice; seededNR = configuredChoice; seededNREpoch = store.epoch }
-            else { draft.lte = configuredChoice; seededLTE = configuredChoice; seededLTEEpoch = store.epoch }
+            if nr { draft.nr = BandChoice(values:configured) }
+            else { draft.lte = BandChoice(values:configured) }
+            copied.append(nr ? "5G" : "4G")
         }
+        return copied
     }
 
     // MARK: Active + quality
@@ -558,10 +561,12 @@ struct DashboardView: View {
                 Text((cell.nr ? "5G" : "4G") + " · " + (cell.band ?? "—"))
                     .font(.subheadline.bold()).foregroundStyle(cell.nr ? MessiDesign.nr : MessiDesign.lte)
                     .environment(\.layoutDirection,.leftToRight)
-                LazyVGrid(columns:[GridItem(.flexible(),spacing:10),GridItem(.flexible(),spacing:10)],spacing:10) {
+                LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:6),
+                                        count:typeSize.isAccessibilitySize ? 2 : 4),spacing:10) {
                     ForEach(SignalMetric.allCases,id:\.self) { metric in
                         MessiGauge(metric:metric,value:cell.metrics[metric],
-                                   tint:cell.nr ? MessiDesign.nr : MessiDesign.lte)
+                                   tint:cell.nr ? MessiDesign.nr : MessiDesign.lte,
+                                   size:typeSize.isAccessibilitySize ? 96 : 72)
                     }
                 }
             }

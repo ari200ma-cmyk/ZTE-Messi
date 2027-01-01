@@ -352,6 +352,10 @@ enum Credentials {
             // No RouterAPI or Keychain access for simulator UI tests. A light
             // heartbeat keeps the fixture reading inside the freshness window
             // so slow simulators do not expire the evidence mid-test.
+            // The fixture stands in for a connected router on its
+            // Wi-Fi; without this the neighbor scan and every other
+            // wifiAvailable-gated control stayed dead in UI tests.
+            wifiAvailable = true
             connected = RouterProfile(name:"عينة اختبار",address:"192.168.0.1")
             fields = ["network_type":"LTE","lte_rsrp":"-91","wan_active_band":"B3","lte_pci":"1e","wan_active_channel":"1300"]
             let arguments = CommandLine.arguments
@@ -734,25 +738,35 @@ enum Credentials {
     private func updateBandVerification(_ snapshot:[String:String]?) {
         // Never write a verification result once the session is cut;
         // endSession/pathChanged clear the pending verification.
+        // The verification stays alive while its banner is shown: a
+        // later reading can move the verdict matched -> different,
+        // different -> matched, or matched -> unreadable -> matched,
+        // and the banner must follow the newest reading instead of
+        // freezing on the first verdict. Dismissing the banner
+        // (bandResult emptied), a new apply, resetBands or a session
+        // cut ends it; an unchanged verdict is not re-noted.
         guard connected != nil, api != nil,
               let (nr,selection) = bandVerification, !bandResult.isEmpty else { return }
         let fields = snapshot ?? [:]
+        let text: String
+        let state: DiagnosticState
         switch selection.result(fields,nr:nr).configuration {
         case .matched:
-            bandVerification = nil
-            note(.bands,.match)
-            bandResult = "تم التطبيق: " + BandChoice(values:selection.bands,automatic:selection.automatic).title(nr)
+            state = .match
+            text = "تم التطبيق: " + BandChoice(values:selection.bands,automatic:selection.automatic).title(nr)
         case .different:
-            bandVerification = nil
-            note(.bands,.different)
+            state = .different
             let reported = BandAudit.configured(RadioSnapshot(fields:fields),nr:nr)
-            bandResult = "قبل الراوتر الطلب، لكن القناع المطبّق: " + (reported.map { BandChoice(values:$0).title(nr) } ?? "غير معروف")
+            text = "قبل الراوتر الطلب، لكن القناع المطبّق: " + (reported.map { BandChoice(values:$0).title(nr) } ?? "غير معروف")
         case .unknown:
-            note(.bands,.accepted)
+            state = .accepted
             if nr, let source = selection.nrSource, let latest = NRMaskReading(RadioSnapshot(fields:fields)).source, latest != source {
-                bandResult = "تغيّر وضع 5G أو مصدر القناع بعد الطلب. تعذّر تأكيد التطبيق."
-            } else { bandResult = "قبل الراوتر الطلب، لكن القراءة لم تؤكد القناع." }
+                text = "تغيّر وضع 5G أو مصدر القناع بعد الطلب. تعذّر تأكيد التطبيق."
+            } else { text = "قبل الراوتر الطلب، لكن القراءة لم تؤكد القناع." }
         }
+        guard text != bandResult else { return }
+        note(.bands,state)
+        bandResult = text
     }
     /// Apply two independently-supported commands, not a fictional atomic EN-DC switch.
     /// Acknowledgments are shown separately and are not proof of radio attachment.
@@ -1376,33 +1390,55 @@ enum Credentials {
                 bandVerification = nil
                 auditLTE = nil; auditNR = nil
                 let confirmed = fields
-                try await current.requireBands(lte:true,nr:true)
+                // A generation whose reported mask already equals the
+                // automatic list is not resent, exactly like a manual
+                // apply; an unknown mask is still sent.
+                let lteChanged = !BandChoice.auto.matchesConfigured(nr:false,fields:fields)
+                let nrChanged = !BandChoice.auto.matchesConfigured(nr:true,fields:fields)
+                guard lteChanged || nrChanged else {
+                    advancedResult = "قناعا 4G و5G على التلقائي أصلًا؛ لم يُرسل أي أمر."
+                    return
+                }
+                try await current.requireBands(lte:lteChanged,nr:nrChanged)
                 let detected = try await current.requireReadbackCapabilities()
                 guard mayContinueAdvanced(current,epoch:original) else { throw CancellationError() }
                 capabilities = detected
                 guard await refreshForBandWrite(current,original:original,confirmed:confirmed)
                 else { throw RouterError.staleReading }
+                // Re-check after the re-read: the mask may have landed
+                // on automatic while capabilities were discovered.
+                let sendLTE = lteChanged && !BandChoice.auto.matchesConfigured(nr:false,fields:fields)
+                let sendNR = nrChanged && !BandChoice.auto.matchesConfigured(nr:true,fields:fields)
+                guard sendLTE || sendNR else {
+                    advancedResult = "قناعا 4G و5G على التلقائي أصلًا؛ لم يُرسل أي أمر."
+                    return
+                }
                 await authorize(current)
-                let accepted = try await current.setLTE([],auto:true)
-                guard mayContinueAdvanced(current,epoch:original) else { throw CancellationError() }
-                expectRadioReadback()
-                remember(.lte,from:snapshot)
-                auditLTE = AuditSelection(bands:[],automatic:true)
-                await authorize(current,freshWindow:true)
-                do {
-                    try await current.setNR([],auto:true,after:accepted)
+                var accepted:RouterAPI.LTEAcceptance?
+                if sendLTE {
+                    accepted = try await current.setLTE([],auto:true)
                     guard mayContinueAdvanced(current,epoch:original) else { throw CancellationError() }
-                    remember(.nr,from:snapshot)
-                    auditNR = AuditSelection(bands:[],automatic:true,nrSource:snapshot.nrSource)
-                } catch RouterError.staleReading {
-                    advancedResult = "قُبل أمر 4G التلقائي. لم يُرسل أمر 5G لأن القراءة تغيّرت أو انتهت صلاحيتها. راجع القناعين."
-                    fields = [:]; lastUpdate = nil
-                    return
-                } catch {
-                    await expireIfNeeded(error,on:current)
-                    advancedResult = "قُبل تلقائي 4G، لم يتأكد تلقائي 5G. راجع القناع قبل التكرار."
-                    fields = [:]; lastUpdate = nil
-                    return
+                    expectRadioReadback()
+                    remember(.lte,from:snapshot)
+                    auditLTE = AuditSelection(bands:[],automatic:true)
+                }
+                if sendNR {
+                    await authorize(current,freshWindow:sendLTE)
+                    do {
+                        try await current.setNR([],auto:true,after:accepted)
+                        guard mayContinueAdvanced(current,epoch:original) else { throw CancellationError() }
+                        remember(.nr,from:snapshot)
+                        auditNR = AuditSelection(bands:[],automatic:true,nrSource:snapshot.nrSource)
+                    } catch RouterError.staleReading where sendLTE {
+                        advancedResult = "قُبل أمر 4G التلقائي. لم يُرسل أمر 5G لأن القراءة تغيّرت أو انتهت صلاحيتها. راجع القناعين."
+                        fields = [:]; lastUpdate = nil
+                        return
+                    } catch where sendLTE {
+                        await expireIfNeeded(error,on:current)
+                        advancedResult = "قُبل تلقائي 4G، لم يتأكد تلقائي 5G. راجع القناع قبل التكرار."
+                        fields = [:]; lastUpdate = nil
+                        return
+                    }
                 }
             }
             guard original == epoch && current === api else { throw CancellationError() }
