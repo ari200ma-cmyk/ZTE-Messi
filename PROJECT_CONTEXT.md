@@ -170,8 +170,8 @@
   ممثل واحد لكل PoP، موسومة «Relay — ليس خادم مباراة». القياس ICMP
   إلى عنوان الـRelay؛ قد لا يردّ، فتظهر النتيجة فقدًا صادقًا لا رقمًا مخترعًا.
 - Siege: نقطة PlayFab QoS ‏(`uaenorth`) منطقة رمادية فلا تُستخدم.
-- بقية الألعاب العشر (Valorant، Apex، Warzone، PUBG، Rocket League،
-  Overwatch 2 إضافة إلى Siege): لا hostname منشور، فتُعرض «تقدير منطقة —
+- بقية الألعاب العشر (Call of Duty، Valorant، PUBG، Rocket League،
+  League of Legends، Overwatch 2 إضافة إلى Siege): لا hostname منشور، فتُعرض «تقدير منطقة —
   ليس سيرفر اللعبة» مقيسًا إلى أقرب نقطة Cloudflare (`1.1.1.1`).
 
 ### ما نُفّذ

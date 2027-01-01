@@ -62,19 +62,19 @@ enum GamingCity: String, CaseIterable, Identifiable, Codable {
 }
 
 enum GamingGame: String, CaseIterable, Identifiable, Codable {
-    case fortnite, valorant, cs2, dota2, siege, apex, warzone, pubg, rocketLeague, overwatch2
+    case fortnite, callOfDuty, valorant, cs2, pubg, rocketLeague, siege, dota2, leagueOfLegends, overwatch2
     var id: String { rawValue }
     var title: String {
         switch self {
         case .fortnite: return "Fortnite"
+        case .callOfDuty: return "Call of Duty"
         case .valorant: return "Valorant"
         case .cs2: return "Counter-Strike 2"
-        case .dota2: return "Dota 2"
-        case .siege: return "Rainbow Six Siege"
-        case .apex: return "Apex Legends"
-        case .warzone: return "Call of Duty: Warzone"
-        case .pubg: return "PUBG: Battlegrounds"
+        case .pubg: return "PUBG"
         case .rocketLeague: return "Rocket League"
+        case .siege: return "Rainbow Six Siege"
+        case .dota2: return "Dota 2"
+        case .leagueOfLegends: return "League of Legends"
         case .overwatch2: return "Overwatch 2"
         }
     }

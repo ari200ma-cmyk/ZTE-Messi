@@ -41,8 +41,8 @@
 
 ## Gaming / السرعة (حدود الحل الحالي على فرع gaming-ping)
 
-12. **تقدير المنطقة ليس بنق اللعبة**: Valorant وSiege وApex وWarzone
-    وPUBG وRocket League وOverwatch 2 بلا hostname منشور، فتُقاس إلى
+12. **تقدير المنطقة ليس بنق اللعبة**: Call of Duty وValorant وSiege
+    وPUBG وRocket League وLeague of Legends وOverwatch 2 بلا hostname منشور، فتُقاس إلى
     أقرب نقطة Cloudflare موسومة «تقدير منطقة — ليس سيرفر اللعبة».
     كلها تقيس الوجهة نفسها؛ الفائدة مقارنة اتصال المنطقة عبر الزمن.
     نقطة PlayFab QoS لSiege (`uaenorth`) منطقة رمادية غير مستخدمة.

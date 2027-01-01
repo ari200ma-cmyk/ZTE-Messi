@@ -26,6 +26,9 @@
   ودون مساس بوظائف الراوتر أو بوابة القدرات.
 - حارس عنوان IPv4 عام لكل وجهة محلولة أو مجلوبة، وقياس واحد في
   كل مرة، وإيقاف عند الخلفية أو تغيّر سياق الراديو.
+- قائمة الألعاب العشر المعتمدة: Fortnite، Call of Duty، Valorant،
+  Counter-Strike 2، PUBG، Rocket League، Rainbow Six Siege، Dota 2،
+  League of Legends، Overwatch 2.
 - لا رفع رقم إصدار ولا بناء ولا merge ولا Release في هذه الخطوة؛
   بانتظار أمر البناء وتجربة المستخدم على جهازه.
 
