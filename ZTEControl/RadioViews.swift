@@ -90,13 +90,24 @@ struct GamingCenterView: View {
 private struct CarrierHeader: View {
     let cell: MeasuredCell
     private var color: Color { cell.nr ? MessiDesign.nr : MessiDesign.lte }
+    private var headerIdentifier: String {
+        let generation: String = cell.nr ? "5G" : "4G"
+        let suffix: String = cell.secondary ? "-" + cell.id : ""
+        return "aim-header-" + generation + suffix
+    }
+    private var headerSubtitle: String {
+        let role: String = cell.secondary ? "ثانوي" : "رئيسي"
+        let activity: String = cell.active ? " · نشط" : " · لم يتأكد النشاط"
+        let width: String = cell.bandwidth.map { reading($0) + " MHz" }
+            ?? "العرض غير متاح"
+        return role + activity + " · " + width
+    }
     var body: some View {
         VStack(alignment:.leading,spacing:6) {
             Text(cell.title).font(.subheadline.bold().monospacedDigit()).foregroundStyle(color)
                 .environment(\.layoutDirection,.leftToRight)
-                .accessibilityIdentifier("aim-header-" + (cell.nr ? "5G" : "4G") + (cell.secondary ? "-" + cell.id : ""))
-            Text((cell.secondary ? "ثانوي" : "رئيسي") + (cell.active ? " · نشط" : " · لم يتأكد النشاط") +
-                 " · " + (cell.bandwidth.map { reading($0) + " MHz" } ?? "العرض غير متاح"))
+                .accessibilityIdentifier(headerIdentifier)
+            Text(headerSubtitle)
                 .font(.caption)
             if !cell.secondary, !cell.nr, let tower = TowerIdentity(hex:cell.cellID) {
                 Text("المحطة \(tower.eNodeB) · القطاع \(tower.sector)").font(.caption).foregroundStyle(.secondary)
@@ -226,6 +237,16 @@ struct AimingView: View {
         }
     }
 
+    private func heroRSRPSpoken(_ cell:MeasuredCell?,_ rsrp:Double?) -> String {
+        let value: String = rsrp.map { technicalNumber($0) + " dBm" }
+            ?? "غير متاحة"
+        let band: String = cell?.band.map { "، التردد " + $0 } ?? ""
+        return "قوة الإشارة RSRP " + value + band
+    }
+    private func heroRSRPCaption(_ cell:MeasuredCell?) -> String {
+        let band: String = cell.map { " · " + ($0.band ?? "") } ?? ""
+        return "dBm · RSRP" + band
+    }
     private func hero(_ cell:MeasuredCell?) -> some View {
         let rsrp = cell?.metrics[.rsrp]
         let sinr = cell?.metrics[.sinr]
@@ -234,6 +255,8 @@ struct AimingView: View {
         let fresh: Bool = store.readingFresh || DashboardFixture.enabled
         let startDisabled: Bool = (cell == nil || !fresh) && !aiming
         let hint: String = heroHint(fresh:fresh)
+        let rsrpSpoken: String = heroRSRPSpoken(cell,rsrp)
+        let rsrpCaption: String = heroRSRPCaption(cell)
         let summary = VStack(alignment:.leading,spacing:6) {
                     HStack(spacing:8) {
                         Text(fresh ? "قوة الإشارة الآن" : "قوة الإشارة في آخر قراءة").font(.subheadline.weight(.semibold))
@@ -247,10 +270,9 @@ struct AimingView: View {
                     Text(rsrp.map(technicalNumber) ?? "—")
                         .font(.system(.largeTitle,design:.rounded).bold())
                         .foregroundStyle(tint).environment(\.layoutDirection,.leftToRight)
-                        .accessibilityLabel("قوة الإشارة RSRP " + (rsrp.map { technicalNumber($0) + " dBm" } ?? "غير متاحة")
-                            + (cell?.band.map { "، التردد " + $0 } ?? ""))
+                        .accessibilityLabel(rsrpSpoken)
                         .accessibilityIdentifier("aim-hero-rsrp")
-                    Text("dBm · RSRP" + (cell.map { " · " + ($0.band ?? "") } ?? ""))
+                    Text(rsrpCaption)
                         .font(.caption).foregroundStyle(.secondary)
                         .environment(\.layoutDirection,.leftToRight)
                         .accessibilityHidden(true)
@@ -639,8 +661,20 @@ struct CellsView: View {
         }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
     }
 
+    private func bestSignalText(_ entry:NeighborLog.Entry) -> String {
+        let rsrp: String = entry.bestRSRP.map(technicalNumber) ?? "—"
+        let rsrq: String = entry.bestRSRQ.map(technicalNumber) ?? "—"
+        return rsrp + " dBm / " + rsrq + " dB"
+    }
+    private func neighborWarningText(_ neighbor:NeighborCell) -> String {
+        if neighbor.hasUnverifiedFormat { return "صيغة قراءة غير مؤكدة" }
+        if neighbor.pciRadixAmbiguous {
+            return "صيغة PCI غير مؤكدة؛ القفل غير متاح"
+        }
+        return "قياسات غير مؤكدة"
+    }
     private func cellCard(_ row:CellRow,best:Bool) -> some View {
-        let tint = row.generation == 5 ? MessiDesign.nr : MessiDesign.lte
+        let tint: Color = row.generation == 5 ? MessiDesign.nr : MessiDesign.lte
         return VStack(alignment:.leading,spacing:12) {
             HStack(spacing:10) {
                 Image(systemName:"cellularbars").font(.title3).foregroundStyle(tint)
@@ -680,8 +714,7 @@ struct CellsView: View {
                 LabeledContent("أول ظهور") { Text(entry.first,style:.time) }.font(.caption)
                 LabeledContent("آخر ظهور") { Text(entry.last,style:.time) }.font(.caption)
                 LabeledContent("أفضل RSRP / RSRQ") {
-                    Text((entry.bestRSRP.map(technicalNumber) ?? "—") + " dBm / " +
-                         (entry.bestRSRQ.map(technicalNumber) ?? "—") + " dB")
+                    Text(bestSignalText(entry))
                         .monospacedDigit().environment(\.layoutDirection,.leftToRight)
                 }.font(.caption)
             } else if let time = row.time { Text(FixtureClock.display(time),style:.time).font(.caption).foregroundStyle(.secondary) }
@@ -697,9 +730,7 @@ struct CellsView: View {
             if section == 1, let neighbor = store.displayedNeighbor(row.id),
                neighbor.hasUnverifiedFormat || neighbor.pciRadixAmbiguous
                 || (neighbor.rsrp == nil && neighbor.rsrq == nil) {
-                Text(neighbor.hasUnverifiedFormat ? "صيغة قراءة غير مؤكدة"
-                     : neighbor.pciRadixAmbiguous ? "صيغة PCI غير مؤكدة؛ القفل غير متاح"
-                     : "قياسات غير مؤكدة")
+                Text(neighborWarningText(neighbor))
                     .font(.caption).foregroundStyle(.secondary)
             }
             if row.generation == 4, section < 2, row.band != nil, store.capabilities.lteCell,

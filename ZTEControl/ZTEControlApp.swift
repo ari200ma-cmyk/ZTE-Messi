@@ -478,7 +478,7 @@ struct ServicesView: View {
                            badge:neighborBadge,
                            blocked:nil) { CellsView(store:store,initialSection:1) }
                 serviceRow("قياس السرعة","قياس داخلي عبر Cloudflare وحركة الشبكة الحالية","speedometer",MessiDesign.orange,
-                           badge:store.readingFresh ? store.traffic.down.map { "حركة حالية ↓ " + technicalNumber($0) + " Mbps" } : nil,
+                           badge:speedBadge,
                            blocked:nil,identifier:"service-speed") { GamingCenterView(store:store,initialSection:.speed) }
                 serviceRow("بنق الألعاب","الخوادم والمدن واكتشاف سيرفرات الألعاب","waveform.path.ecg",MessiDesign.blue,
                            badge:pingBadge,
@@ -537,6 +537,12 @@ struct ServicesView: View {
         if store.connected == nil { base = "اتصل بالراوتر لتفعيل الخدمات" }
         else { base = store.readOnlyReason ?? "تظهر حالة كل خدمة بجانبها" }
         return base + " · 11 خدمة + إعادة التشغيل"
+    }
+    private var speedBadge: String? {
+        guard store.readingFresh else { return nil }
+        return store.traffic.down.map {
+            "حركة حالية ↓ " + technicalNumber($0) + " Mbps"
+        }
     }
     private var pingBadge: String? {
         // Only a real gaming measurement, named with its game and

@@ -277,14 +277,19 @@ private struct GamingStatsGrid: View {
 private struct GamingSamplesChart: View {
     let samples: [Double?]
     let identifier: String
+    private var runs: [(offset: Int, element: [GamingChartSegments.Point])] {
+        Array(GamingChartSegments.segments(samples).enumerated())
+    }
+    private var timeouts: [Int] {
+        GamingChartSegments.timeoutIndices(samples)
+    }
     var body: some View {
         if samples.contains(where: { $0 != nil }) {
             VStack(alignment: .leading, spacing: 4) {
                 Chart {
                     // One series per contiguous reply run: a timeout
                     // breaks the line instead of being bridged.
-                    ForEach(Array(GamingChartSegments.segments(samples).enumerated()),
-                            id: \.offset) { runIndex, run in
+                    ForEach(runs, id: \.offset) { runIndex, run in
                         ForEach(run) { point in
                             LineMark(x: .value("العينة", point.index + 1),
                                      y: .value("مللي ثانية", point.value),
@@ -295,7 +300,7 @@ private struct GamingSamplesChart: View {
                                 .foregroundStyle(MessiDesign.nr)
                         }
                     }
-                    ForEach(GamingChartSegments.timeoutIndices(samples), id: \.self) { index in
+                    ForEach(timeouts, id: \.self) { index in
                         PointMark(x: .value("العينة", index + 1),
                                   y: .value("مللي ثانية", 0))
                             .foregroundStyle(MessiDesign.danger)
@@ -334,10 +339,13 @@ private struct GamingLivePing: View {
                         .foregroundStyle(MessiDesign.warning)
                 }
             }
-            Text("العينة \(samples.count) من \(total) · الوسيط حتى الآن \(gamingNumber(summary.median)) ms · ردود \(summary.received) · بلا رد \(summary.timeoutCount)")
+            Text(liveSummaryText(summary))
                 .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }.accessibilityIdentifier(identifier)
+    }
+    private func liveSummaryText(_ summary: ProbeSummary) -> String {
+        "العينة \(samples.count) من \(total) · الوسيط حتى الآن \(gamingNumber(summary.median)) ms · ردود \(summary.received) · بلا رد \(summary.timeoutCount)"
     }
 }
 
@@ -439,7 +447,7 @@ private struct GamingDiscoverySection: View {
             Text(row.kindLabel).font(.caption2).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             if row.measured {
-                Text("الوسيط \(gamingNumber(row.summary.median)) · المتوسط \(gamingNumber(row.summary.average)) · الأدنى \(gamingNumber(row.summary.minimum)) · الأعلى \(gamingNumber(row.summary.maximum)) · التذبذب \(gamingNumber(row.summary.jitter)) مللي ثانية · فقد الحزم \(gamingNumber(row.summary.packetLossPercent))% · الاستقرار \(gamingNumber(row.summary.stabilityPercent))% · بلا رد \(row.summary.timeoutCount)/\(row.summary.sent)")
+                Text(discoveryStatsText(row))
                     .font(.caption2.monospacedDigit())
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -449,6 +457,13 @@ private struct GamingDiscoverySection: View {
             }
         }.gamingTile(tint: MessiDesign.accent,
                      selected: gaming.discoveryBestID == row.id)
+    }
+
+    // Typed String helpers, not chained expressions inside Text:
+    // build #52 failed type-checking that pattern in Dashboard.
+    private func discoveryStatsText(_ row: DiscoveryResult) -> String {
+        let s = row.summary
+        return "الوسيط \(gamingNumber(s.median)) · المتوسط \(gamingNumber(s.average)) · الأدنى \(gamingNumber(s.minimum)) · الأعلى \(gamingNumber(s.maximum)) · التذبذب \(gamingNumber(s.jitter)) مللي ثانية · فقد الحزم \(gamingNumber(s.packetLossPercent))% · الاستقرار \(gamingNumber(s.stabilityPercent))% · بلا رد \(s.timeoutCount)/\(s.sent)"
     }
 
     @ViewBuilder private func rowHead(_ index: Int, _ row: DiscoveryResult,
@@ -499,103 +514,10 @@ struct GamingPingView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("قياس فعلي من جهازك عبر Wi-Fi الراوتر: \(GamingCatalog.sampleCount) عينة لكل اختبار، ونوع الوجهة موضح دائمًا فلا يُعرض التقدير كسيرفر لعبة.")
-                .font(.caption).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            Picker("اللعبة", selection: $game) {
-                ForEach(GamingGame.allCases) { Text($0.title).tag($0) }
-            }.pickerStyle(.menu).frame(minHeight: 44)
-                .accessibilityIdentifier("gaming-game-picker")
-                .onChange(of: game) { _ in
-                    // A selection arriving from Servers/Discovery for
-                    // this same game must survive: only reset when
-                    // the chosen target does not belong to the game.
-                    if let targetID, let chosen = targets.first(where: { $0.id == targetID }) {
-                        if !chosen.methods.contains(method) {
-                            method = chosen.methods[0]
-                        }
-                    } else {
-                        targetID = nil
-                        if let first = targets.first { method = first.methods[0] }
-                    }
-                    fetchRelaysIfNeeded()
-                }
-            Text(game.evidenceNote).font(.caption).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            if game.steamAppID != nil { relayControls }
-            if let target {
-                Picker("الوجهة", selection: Binding(
-                    get: { target.id }, set: { targetID = $0 })) {
-                    ForEach(targets) { Text($0.title).tag($0.id) }
-                }.pickerStyle(.menu).frame(minHeight: 44)
-                    .accessibilityIdentifier("gaming-target-picker")
-                    .onChange(of: targetID) { _ in
-                        if !target.methods.contains(method) {
-                            method = target.methods[0]
-                        }
-                    }
-                targetBadge(target)
-                methodControl(target)
-                Text(method.explanation).font(.caption).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            } else {
-                Label("لا عناوين وسيط مجلوبة بعد لهذه اللعبة. اجلبها حيًا أولًا؛ لا يُعرض تقدير منطقة بدلًا منها.",
-                      systemImage: "server.rack")
-                    .font(.caption).foregroundStyle(MessiDesign.warning)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("gaming-no-relays")
-            }
-            TextField("وصف التجربة، مثل: قرب النافذة", text: $label)
-                .textFieldStyle(.roundedBorder).disabled(gaming.busy)
-                .accessibilityIdentifier("gaming-label")
-            if gaming.activity == .ping, gaming.resultOrigin == .ping {
-                ProgressView(value: Double(gaming.samples.count),
-                             total: Double(GamingCatalog.sampleCount))
-                GamingLivePing(samples: gaming.samples,
-                               total: GamingCatalog.sampleCount,
-                               identifier: "gaming-live-ping")
-                Button("إيقاف الاختبار", role: .destructive) { gaming.stop() }
-                    .buttonStyle(.bordered).controlSize(.large).frame(minHeight: 44)
-                    .accessibilityIdentifier("gaming-stop")
-            } else {
-                Button("بدء القياس (\(GamingCatalog.sampleCount) عينة)") {
-                    guard let target else { return }
-                    selectedRecordID = nil
-                    gaming.runPing(target: target, method: method,
-                                   label: label, origin: .ping)
-                }.font(.headline)
-                    .frame(maxWidth: .infinity, minHeight: 50)
-                    .buttonStyle(ApplyBandStyle(tint: MessiDesign.accent))
-                    .disabled(!canMeasure)
-                    .accessibilityIdentifier("gaming-start")
-                if target == nil {
-                    Text("زر القياس مقفل حتى تُجلب عناوين الوسيط حيًا.")
-                        .font(.caption).foregroundStyle(MessiDesign.warning)
-                }
-                GamingLockReason(store: store, gaming: gaming, suffix: "ping")
-            }
-            if gaming.resultOrigin == .ping, !gaming.samples.isEmpty,
-               let measured = gaming.resultTarget {
-                Text("نتيجة \(measured.title) — \(gaming.resultMethod.label)")
-                    .font(.subheadline.weight(.semibold))
-                    .fixedSize(horizontal: false, vertical: true)
-                GamingStatsGrid(summary: gaming.summary,
-                                identifier: "gaming-stats-ping")
-                Text(ProbeSummary.stabilityDefinition
-                     + " مهلة كل عينة بهذه الطريقة \(gaming.resultMethod.timeoutSeconds) ثوانٍ.")
-                    .font(.caption2).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                GamingSamplesChart(samples: gaming.samples,
-                                   identifier: "gaming-chart-ping")
-                if !gaming.dnsNote.isEmpty {
-                    Text(gaming.dnsResolutionMS.map {
-                        "زمن حل الأسماء: \(gamingNumber($0)) مللي ثانية — " + gaming.dnsNote
-                    } ?? gaming.dnsNote)
-                        .font(.caption).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier("gaming-dns-resolution")
-                }
-            }
+            gameSection
+            targetSection
+            measureSection
+            resultSection
             GamingMessageView(gaming: gaming, origins: [.ping, .discovery],
                               suffix: "ping")
             GamingDiagnosisCard(gaming: gaming, origins: [.ping], suffix: "ping")
@@ -625,6 +547,124 @@ struct GamingPingView: View {
             }
     }
 
+    // Sections are computed ViewBuilders inside the same VStack:
+    // same elements, order and spacing, smaller expressions for
+    // the type checker (build #52 pattern).
+    @ViewBuilder private var gameSection: some View {
+            Text("قياس فعلي من جهازك عبر Wi-Fi الراوتر: \(GamingCatalog.sampleCount) عينة لكل اختبار، ونوع الوجهة موضح دائمًا فلا يُعرض التقدير كسيرفر لعبة.")
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Picker("اللعبة", selection: $game) {
+                ForEach(GamingGame.allCases) { Text($0.title).tag($0) }
+            }.pickerStyle(.menu).frame(minHeight: 44)
+                .accessibilityIdentifier("gaming-game-picker")
+                .onChange(of: game) { _ in
+                    // A selection arriving from Servers/Discovery for
+                    // this same game must survive: only reset when
+                    // the chosen target does not belong to the game.
+                    if let targetID, let chosen = targets.first(where: { $0.id == targetID }) {
+                        if !chosen.methods.contains(method) {
+                            method = chosen.methods[0]
+                        }
+                    } else {
+                        targetID = nil
+                        if let first = targets.first { method = first.methods[0] }
+                    }
+                    fetchRelaysIfNeeded()
+                }
+            Text(game.evidenceNote).font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if game.steamAppID != nil { relayControls }
+    }
+
+    @ViewBuilder private var targetSection: some View {
+            if let target {
+                Picker("الوجهة", selection: Binding(
+                    get: { target.id }, set: { targetID = $0 })) {
+                    ForEach(targets) { Text($0.title).tag($0.id) }
+                }.pickerStyle(.menu).frame(minHeight: 44)
+                    .accessibilityIdentifier("gaming-target-picker")
+                    .onChange(of: targetID) { _ in
+                        if !target.methods.contains(method) {
+                            method = target.methods[0]
+                        }
+                    }
+                targetBadge(target)
+                methodControl(target)
+                Text(method.explanation).font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                Label("لا عناوين وسيط مجلوبة بعد لهذه اللعبة. اجلبها حيًا أولًا؛ لا يُعرض تقدير منطقة بدلًا منها.",
+                      systemImage: "server.rack")
+                    .font(.caption).foregroundStyle(MessiDesign.warning)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("gaming-no-relays")
+            }
+    }
+
+    @ViewBuilder private var measureSection: some View {
+            TextField("وصف التجربة، مثل: قرب النافذة", text: $label)
+                .textFieldStyle(.roundedBorder).disabled(gaming.busy)
+                .accessibilityIdentifier("gaming-label")
+            if gaming.activity == .ping, gaming.resultOrigin == .ping {
+                ProgressView(value: Double(gaming.samples.count),
+                             total: Double(GamingCatalog.sampleCount))
+                GamingLivePing(samples: gaming.samples,
+                               total: GamingCatalog.sampleCount,
+                               identifier: "gaming-live-ping")
+                Button("إيقاف الاختبار", role: .destructive) { gaming.stop() }
+                    .buttonStyle(.bordered).controlSize(.large).frame(minHeight: 44)
+                    .accessibilityIdentifier("gaming-stop")
+            } else {
+                Button("بدء القياس (\(GamingCatalog.sampleCount) عينة)") {
+                    guard let target else { return }
+                    selectedRecordID = nil
+                    gaming.runPing(target: target, method: method,
+                                   label: label, origin: .ping)
+                }.font(.headline)
+                    .frame(maxWidth: .infinity, minHeight: 50)
+                    .buttonStyle(ApplyBandStyle(tint: MessiDesign.accent))
+                    .disabled(!canMeasure)
+                    .accessibilityIdentifier("gaming-start")
+                if target == nil {
+                    Text("زر القياس مقفل حتى تُجلب عناوين الوسيط حيًا.")
+                        .font(.caption).foregroundStyle(MessiDesign.warning)
+                }
+                GamingLockReason(store: store, gaming: gaming, suffix: "ping")
+            }
+    }
+
+    @ViewBuilder private var resultSection: some View {
+            if gaming.resultOrigin == .ping, !gaming.samples.isEmpty,
+               let measured = gaming.resultTarget {
+                Text("نتيجة \(measured.title) — \(gaming.resultMethod.label)")
+                    .font(.subheadline.weight(.semibold))
+                    .fixedSize(horizontal: false, vertical: true)
+                GamingStatsGrid(summary: gaming.summary,
+                                identifier: "gaming-stats-ping")
+                Text(stabilityText)
+                    .font(.caption2).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                GamingSamplesChart(samples: gaming.samples,
+                                   identifier: "gaming-chart-ping")
+                if !gaming.dnsNote.isEmpty {
+                    Text(dnsText)
+                        .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("gaming-dns-resolution")
+                }
+            }
+    }
+
+    private var stabilityText: String {
+        ProbeSummary.stabilityDefinition
+            + " مهلة كل عينة بهذه الطريقة \(gaming.resultMethod.timeoutSeconds) ثوانٍ."
+    }
+    private var dnsText: String {
+        guard let ms = gaming.dnsResolutionMS else { return gaming.dnsNote }
+        return "زمن حل الأسماء: \(gamingNumber(ms)) مللي ثانية — " + gaming.dnsNote
+    }
+
     private var relayControls: some View {
         VStack(alignment: .leading, spacing: 6) {
             Button("تحديث عناوين الوسيط حيًا") { gaming.fetchRelays(for: game) }
@@ -632,9 +672,7 @@ struct GamingPingView: View {
                 .disabled(gaming.busy || store.probing || !store.ready)
                 .accessibilityIdentifier("gaming-fetch-relays")
             if gaming.busy || store.probing || !store.ready {
-                Text(gaming.busy ? gaming.activity.label + "؛ انتظر انتهاءه."
-                     : store.probing ? "قياس آخر جارٍ الآن؛ انتظر انتهاءه."
-                     : "يلزم اتصال مؤكد بالراوتر وقراءة حديثة قبل جلب عناوين الوسيط.")
+                Text(relayLockText)
                     .font(.caption).foregroundStyle(MessiDesign.warning)
             }
             if !gaming.relayMessage.isEmpty {
@@ -644,6 +682,11 @@ struct GamingPingView: View {
                     .accessibilityIdentifier("gaming-relay-message")
             }
         }
+    }
+    private var relayLockText: String {
+        if gaming.busy { return gaming.activity.label + "؛ انتظر انتهاءه." }
+        if store.probing { return "قياس آخر جارٍ الآن؛ انتظر انتهاءه." }
+        return "يلزم اتصال مؤكد بالراوتر وقراءة حديثة قبل جلب عناوين الوسيط."
     }
     private var relayTint: Color {
         switch gaming.relayMessageKind {
@@ -690,7 +733,7 @@ struct GamingPingView: View {
                 Text("نوع الوجهة: \(type)").font(.caption2).foregroundStyle(.secondary)
             }
             if let source = target.sourceName {
-                Text("المصدر: \(source)\(target.verifiedAt.map { " · تحقق \($0)" } ?? "")")
+                Text(sourceText(target, source))
                     .font(.caption2).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -703,11 +746,22 @@ struct GamingPingView: View {
         }
     }
 
+    private func sourceText(_ target: GamingTarget, _ source: String) -> String {
+        let verified: String = target.verifiedAt.map { " · تحقق \($0)" } ?? ""
+        return "المصدر: " + source + verified
+    }
+
+    private var currentRecord: GameRecord? {
+        store.gameRecords.first { $0.id.uuidString == selectedRecordID }
+            ?? store.gameRecords.first
+    }
+    private func rankedRecords(_ current: GameRecord) -> [GameRecord] {
+        Array(current.ranked(store.gameRecords).prefix(5))
+    }
+
     private var history: some View {
         Group {
-            if let current = store.gameRecords.first(
-                where: { $0.id.uuidString == selectedRecordID })
-                ?? store.gameRecords.first {
+            if let current = currentRecord {
                 Divider()
                 MessiSectionHeader(title: "السجل والمقارنة", icon: "chart.bar",
                                    tint: MessiDesign.blue)
@@ -723,7 +777,7 @@ struct GamingPingView: View {
                 }
                 GamingSamplesChart(samples: current.samples,
                                    identifier: "gaming-chart-history")
-                let ranked = Array(current.ranked(store.gameRecords).prefix(5))
+                let ranked: [GameRecord] = rankedRecords(current)
                 if ranked.count > 1 {
                     Text("الأفضل بين قياسات اللعبة والوجهة والطريقة والعدد وسياق الإشارة أنفسهم:")
                         .font(.caption).foregroundStyle(.secondary)
@@ -753,7 +807,7 @@ struct GamingPingView: View {
                                 Text(recordTitle(row)).font(.caption2)
                                     .foregroundStyle(.secondary)
                                     .fixedSize(horizontal: false, vertical: true)
-                                Text("الوسيط \(gamingNumber(row.summary.median)) · المتوسط \(gamingNumber(row.summary.average)) · المئوي 95 \(gamingNumber(row.summary.p95)) · التذبذب \(gamingNumber(row.summary.jitter)) مللي ثانية · فقد الحزم \(gamingNumber(row.summary.packetLossPercent))%")
+                                Text(historyStatsText(row))
                                     .font(.caption2.monospacedDigit())
                                     .fixedSize(horizontal: false, vertical: true)
                             }.frame(maxWidth: .infinity, minHeight: 44,
@@ -766,7 +820,7 @@ struct GamingPingView: View {
                         showClear = true
                     }.frame(minHeight: 44).disabled(gaming.busy || store.probing)
                     if gaming.busy || store.probing {
-                        Text((gaming.busy ? gaming.activity.label : "قياس آخر جارٍ الآن") + "؛ الحذف مقفل حتى ينتهي.")
+                        Text(historyDeleteLockText)
                             .font(.caption).foregroundStyle(MessiDesign.warning)
                     }
                 }.font(.subheadline)
@@ -774,6 +828,15 @@ struct GamingPingView: View {
         }
     }
 
+    private var historyDeleteLockText: String {
+        let head: String = gaming.busy ? gaming.activity.label
+            : "قياس آخر جارٍ الآن"
+        return head + "؛ الحذف مقفل حتى ينتهي."
+    }
+    private func historyStatsText(_ row: GameRecord) -> String {
+        let s = row.summary
+        return "الوسيط \(gamingNumber(s.median)) · المتوسط \(gamingNumber(s.average)) · المئوي 95 \(gamingNumber(s.p95)) · التذبذب \(gamingNumber(s.jitter)) مللي ثانية · فقد الحزم \(gamingNumber(s.packetLossPercent))%"
+    }
     private func recordName(_ record: GameRecord) -> String {
         (record.label.isEmpty ? (record.serverTitle ?? record.kind.label)
                               : record.label)
@@ -800,6 +863,19 @@ struct GamingServersView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
+            nearestSection
+            citiesSection
+            entriesSection
+            GamingDiscoverySection(store: store, gaming: gaming, suffix: "servers",
+                                   onSelect: onSelectDiscovery)
+            GamingMessageView(gaming: gaming, origins: [.discovery],
+                              suffix: "servers-discovery")
+        }.glowCard(tint: MessiDesign.nr)
+            .onAppear { fetchCS2IfNeeded() }
+            .onChange(of: store.ready) { _ in fetchCS2IfNeeded() }
+    }
+
+    @ViewBuilder private var nearestSection: some View {
             Text("لا توجد خوادم سرعة عامة يمكن دمجها قانونيًا في هذه المدن، ونقاط Cloudflare تجيب من الأقرب إليك فقط فلا يمكن استهداف مدينة منفردة. اضغط أي مدينة أو وجهة لعرض تفاصيلها.")
                 .font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -812,8 +888,7 @@ struct GamingServersView: View {
                 }
             }.pickerStyle(.segmented).frame(minHeight: 44)
                 .accessibilityIdentifier("servers-method-picker")
-            Text(method.explanation + " الوجهة: "
-                 + GamingCatalog.cloudflareNearest.endpointDescription(method: method))
+            Text(endpointText)
                 .font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             measureButton(target: GamingCatalog.cloudflareNearest,
@@ -825,6 +900,9 @@ struct GamingServersView: View {
             // Feedback sits directly under the buttons that produce
             // it, never below the city and destination lists.
             feedback
+    }
+
+    @ViewBuilder private var citiesSection: some View {
             Divider()
             MessiSectionHeader(title: "المدن ونقاط Cloudflare", icon: "mappin.and.ellipse",
                                tint: MessiDesign.nr)
@@ -835,6 +913,9 @@ struct GamingServersView: View {
                     .accessibilityHint("يعرض تفاصيل نقطة هذه المدينة")
             }
             if let city = selectedCity { cityDetail(city) }
+    }
+
+    @ViewBuilder private var entriesSection: some View {
             Divider()
             MessiSectionHeader(title: "وجهات ألعاب موثقة", icon: "gamecontroller",
                                tint: MessiDesign.accent)
@@ -847,13 +928,11 @@ struct GamingServersView: View {
                     .accessibilityIdentifier("servers-entry-" + entry.id)
                     .accessibilityHint("يفتح هذه اللعبة في قسم بنق الألعاب")
             }
-            GamingDiscoverySection(store: store, gaming: gaming, suffix: "servers",
-                                   onSelect: onSelectDiscovery)
-            GamingMessageView(gaming: gaming, origins: [.discovery],
-                              suffix: "servers-discovery")
-        }.glowCard(tint: MessiDesign.nr)
-            .onAppear { fetchCS2IfNeeded() }
-            .onChange(of: store.ready) { _ in fetchCS2IfNeeded() }
+    }
+
+    private var endpointText: String {
+        method.explanation + " الوجهة: "
+            + GamingCatalog.cloudflareNearest.endpointDescription(method: method)
     }
 
     private func fetchCS2IfNeeded() {
@@ -914,9 +993,7 @@ struct GamingServersView: View {
 
     private func cityDetail(_ city: GamingCity) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(city.cloudflarePoP == nil
-                 ? "\(city.title): لا نقطة Cloudflare فيها، فأي قياس يذهب لأقرب نقطة أخرى ولا يمثل \(city.title)."
-                 : "\(city.title): توجد نقطة Cloudflare (\(city.cloudflarePoP ?? ""))، لكن القياس يذهب دائمًا لأقرب نقطة إليك فعليًا وقد لا تكون \(city.title).")
+            Text(cityDetailText(city))
                 .font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             measureButton(target: GamingCatalog.cloudflareNearest,
@@ -924,6 +1001,13 @@ struct GamingServersView: View {
                           identifier: "servers-measure-nearest-city")
         }.gamingTile(tint: MessiDesign.blue, selected: true)
             .accessibilityIdentifier("servers-city-detail")
+    }
+
+    private func cityDetailText(_ city: GamingCity) -> String {
+        guard let pop = city.cloudflarePoP else {
+            return "\(city.title): لا نقطة Cloudflare فيها، فأي قياس يذهب لأقرب نقطة أخرى ولا يمثل \(city.title)."
+        }
+        return "\(city.title): توجد نقطة Cloudflare (\(pop))، لكن القياس يذهب دائمًا لأقرب نقطة إليك فعليًا وقد لا تكون \(city.title)."
     }
 
     private func entryRow(_ entry: GameServerEntry) -> some View {
@@ -935,7 +1019,7 @@ struct GamingServersView: View {
             } else {
                 HStack(spacing: 8) { entryHead(entry, horizontal: true) }
             }
-            Text("\(entry.region)\(entry.city.map { " — \($0)" } ?? "") · \(entry.serverTypeLabel)\(entry.protocolName.map { " · \($0)" } ?? "")\(entry.port.map { ":\($0)" } ?? "")")
+            Text(entrySubtitle(entry))
                 .font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             if let host = entry.host {
@@ -952,6 +1036,13 @@ struct GamingServersView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }.gamingTile(tint: MessiDesign.accent)
+    }
+
+    private func entrySubtitle(_ entry: GameServerEntry) -> String {
+        let city: String = entry.city.map { " — \($0)" } ?? ""
+        let proto: String = entry.protocolName.map { " · \($0)" } ?? ""
+        let port: String = entry.port.map { ":\($0)" } ?? ""
+        return entry.region + city + " · " + entry.serverTypeLabel + proto + port
     }
 
     @ViewBuilder private func entryHead(_ entry: GameServerEntry,
@@ -1036,27 +1127,7 @@ struct GamingSpeedtestView: View {
                 MessiSectionHeader(title: "سجل السرعة", icon: "chart.bar",
                                    tint: MessiDesign.blue)
                 if gaming.speedRecords.count > 1 {
-                    Chart {
-                        ForEach(Array(gaming.speedRecords.reversed().enumerated()),
-                                id: \.element.id) { index, record in
-                            if let down = record.downloadMbps {
-                                BarMark(x: .value("الاختبار", index + 1),
-                                        y: .value("ميغابت/ثانية", down))
-                                    .foregroundStyle(by: .value("الاتجاه", "تحميل"))
-                                    .position(by: .value("الاتجاه", "تحميل"))
-                            }
-                            if let up = record.uploadMbps {
-                                BarMark(x: .value("الاختبار", index + 1),
-                                        y: .value("ميغابت/ثانية", up))
-                                    .foregroundStyle(by: .value("الاتجاه", "رفع"))
-                                    .position(by: .value("الاتجاه", "رفع"))
-                            }
-                        }
-                    }.frame(height: 130).chartYAxisLabel("Mbps")
-                        .chartForegroundStyleScale([
-                            "تحميل": MessiDesign.accent, "رفع": MessiDesign.nr])
-                        .environment(\.layoutDirection, .leftToRight)
-                        .accessibilityIdentifier("speedtest-chart")
+                    speedChart
                 }
                 ForEach(gaming.speedRecords) { record in
                     speedRow(record)
@@ -1083,6 +1154,32 @@ struct GamingSpeedtestView: View {
             .confirmationDialog("مسح سجل السرعة؟", isPresented: $showClear) {
                 Button("مسح", role: .destructive) { gaming.clearSpeedRecords() }
             }
+    }
+
+    private var speedChart: some View {
+        let records: [(offset: Int, element: SpeedRecord)] =
+            Array(gaming.speedRecords.reversed().enumerated())
+        let scale: [String: Color] = ["تحميل": MessiDesign.accent,
+                                      "رفع": MessiDesign.nr]
+        return Chart {
+            ForEach(records, id: \.element.id) { index, record in
+                if let down = record.downloadMbps {
+                    BarMark(x: .value("الاختبار", index + 1),
+                            y: .value("ميغابت/ثانية", down))
+                        .foregroundStyle(by: .value("الاتجاه", "تحميل"))
+                        .position(by: .value("الاتجاه", "تحميل"))
+                }
+                if let up = record.uploadMbps {
+                    BarMark(x: .value("الاختبار", index + 1),
+                            y: .value("ميغابت/ثانية", up))
+                        .foregroundStyle(by: .value("الاتجاه", "رفع"))
+                        .position(by: .value("الاتجاه", "رفع"))
+                }
+            }
+        }.frame(height: 130).chartYAxisLabel("Mbps")
+            .chartForegroundStyleScale(scale)
+            .environment(\.layoutDirection, .leftToRight)
+            .accessibilityIdentifier("speedtest-chart")
     }
 
     @ViewBuilder private func speedRow(_ record: SpeedRecord) -> some View {
@@ -1128,11 +1225,19 @@ struct GamingSpeedtestView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("speedtest-bufferbloat")
             }
-            Text("نقطة Cloudflare الفعلية: \(record.cityTitle ?? "غير معروفة")\(record.colo.map { " (\($0))" } ?? "") · \(record.date.formatted(date: .abbreviated, time: .shortened))")
+            Text(coloText(record))
                 .font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("speedtest-colo")
         }
+    }
+
+    private func coloText(_ record: SpeedRecord) -> String {
+        let city: String = record.cityTitle ?? "غير معروفة"
+        let colo: String = record.colo.map { " (\($0))" } ?? ""
+        let date: String = record.date.formatted(date: .abbreviated,
+                                                 time: .shortened)
+        return "نقطة Cloudflare الفعلية: " + city + colo + " · " + date
     }
 
     @ViewBuilder private func statPair(

@@ -233,9 +233,7 @@ struct DashboardView: View {
                 }
             }
             if let probe = data.probe {
-                Text((probe.serverTitle.map { $0 + " · " } ?? "") + "الوسيط " + (probe.summary.median.map(technicalNumber) ?? "—") + " ms · تذبذب " +
-                     (probe.summary.jitter.map(technicalNumber) ?? "—") + " ms · " +
-                     FixtureClock.display(probe.date).formatted(date:.omitted,time:.shortened))
+                Text(probeLine(probe))
                     .font(.caption).foregroundStyle(.secondary)
                     .accessibilityIdentifier("home-probe")
             } else {
@@ -252,6 +250,18 @@ struct DashboardView: View {
                     .buttonStyle(.bordered).frame(minHeight:44)
             }
         }.glowCard(tint:fresh ? MessiDesign.accent : MessiDesign.warning)
+    }
+
+    // Typed pieces, not one chained expression: build #52 failed
+    // type-checking the inline concatenation in reasonable time.
+    private func probeLine(_ probe:GameRecord) -> String {
+        let server: String = probe.serverTitle.map { $0 + " · " } ?? ""
+        let median: String = probe.summary.median.map(technicalNumber) ?? "—"
+        let jitter: String = probe.summary.jitter.map(technicalNumber) ?? "—"
+        let time: String = FixtureClock.display(probe.date)
+            .formatted(date:.omitted,time:.shortened)
+        return server + "الوسيط " + median + " ms · تذبذب " + jitter
+            + " ms · " + time
     }
 
     private func statusGeneration(fresh:Bool) -> String {

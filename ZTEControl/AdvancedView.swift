@@ -423,11 +423,20 @@ struct AdvancedView: View {
             DetailRow(label:"NR-ARFCN",value:nrChannelText)
             ForEach(snapshot.secondary) { cell in
                 Divider()
-                DetailRow(label:"ثانوي B" + String(cell.band),value:cell.channel + " · PCI " + (cell.pci ?? "—"))
-                DetailRow(label:"RSRP / SINR",value:metricNumber(cell.rsrp) + " dBm / " + metricNumber(cell.sinr) + " dB")
+                DetailRow(label:secondaryLabel(cell),value:secondaryChannelText(cell))
+                DetailRow(label:"RSRP / SINR",value:secondarySignalText(cell))
             }
             Text("هوية eNodeB مشتقة من Cell ID المبلّغ بصيغة Hex؛ معرّفات خلايا 5G قد لا تتوفر في NSA.").font(.caption).foregroundStyle(.secondary)
         }.surface(tint:MessiDesign.lte)
+    }
+    private func secondaryLabel(_ cell:RadioSnapshot.Secondary) -> String {
+        "ثانوي B" + String(cell.band)
+    }
+    private func secondaryChannelText(_ cell:RadioSnapshot.Secondary) -> String {
+        cell.channel + " · PCI " + (cell.pci ?? "—")
+    }
+    private func secondarySignalText(_ cell:RadioSnapshot.Secondary) -> String {
+        metricNumber(cell.rsrp) + " dBm / " + metricNumber(cell.sinr) + " dB"
     }
     private var lteChannelText: String? {
         guard snapshot.liveLTE else { return nil }
