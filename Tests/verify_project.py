@@ -7,6 +7,15 @@ with (root/'ZTEControl/Info.plist').open('rb') as f:
     _info=plistlib.load(f)
 _readme_head=(root/'README.md').read_text().splitlines()[0]
 assert _readme_head.startswith(f"# ZTE Messi {_info['CFBundleShortVersionString']} ({_info['CFBundleVersion']})"),_readme_head
+# Dashboard UI version must match Info.plist everywhere it is written
+# literally: the design-token comment and the review IPA name in README.
+_version=_info['CFBundleShortVersionString']; _build=_info['CFBundleVersion']
+_design_head=(root/'ZTEControl/MessiDesign.swift').read_text().splitlines()[:5]
+assert any(f"{_version} dashboard" in line for line in _design_head),(
+    f"Dashboard UI version mismatch: expected {_version}, found design comment {_design_head}")
+_readme=(root/'README.md').read_text()
+assert f"zte-Messi-{_version}-build{_build}-review.ipa" in _readme,(
+    f"Dashboard UI version mismatch: expected {_version} build {_build} IPA name in README")
 api=(root/'ZTEControl/RouterAPI.swift').read_text()
 ui=(root/'ZTEControl/ZTEControlApp.swift').read_text()
 profile=(root/'ZTEControl/Profiles.swift').read_text()
