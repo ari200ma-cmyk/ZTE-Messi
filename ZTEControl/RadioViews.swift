@@ -231,9 +231,7 @@ struct AimingView: View {
         let fresh: Bool = store.readingFresh || DashboardFixture.enabled
         let startDisabled: Bool = (cell == nil || !fresh) && !aiming
         let hint: String = heroHint(fresh:fresh)
-        return VStack(alignment:.leading,spacing:14) {
-            HStack(alignment:.center,spacing:14) {
-                VStack(alignment:.leading,spacing:6) {
+        let summary = VStack(alignment:.leading,spacing:6) {
                     HStack(spacing:8) {
                         Text(fresh ? "قوة الإشارة الآن" : "قوة الإشارة في آخر قراءة").font(.subheadline.weight(.semibold))
                         if fresh {
@@ -257,9 +255,8 @@ struct AimingView: View {
                         Text("أفضل قراءة منذ بدء التتبّع: " + technicalNumber(bestRSRP) + " dBm")
                             .font(.caption.weight(.semibold)).foregroundStyle(MessiDesign.accent)
                     }
-                }
-                Spacer(minLength:0)
-                ZStack {
+        }
+        let gauge = ZStack {
                     Circle().trim(from:0,to:0.75)
                         .stroke(Color.white.opacity(0.14),
                                 style:StrokeStyle(lineWidth:10,lineCap:.round))
@@ -276,7 +273,20 @@ struct AimingView: View {
                             .font(.title3.bold().monospacedDigit()).lineLimit(1).minimumScaleFactor(0.6)
                         Text("dBm").font(.caption2).foregroundStyle(.secondary)
                     }.environment(\.layoutDirection,.leftToRight)
-                }.frame(width:128,height:128).accessibilityHidden(true)
+        }.frame(width:128,height:128).accessibilityHidden(true)
+        return VStack(alignment:.leading,spacing:14) {
+            // Side by side at the approved width; stacked on narrow
+            // screens instead of crushing the summary column.
+            ViewThatFits(in:.horizontal) {
+                HStack(alignment:.center,spacing:14) {
+                    summary
+                    Spacer(minLength:0)
+                    gauge
+                }.frame(minWidth:340)
+                VStack(alignment:.leading,spacing:12) {
+                    summary
+                    gauge.frame(maxWidth:.infinity)
+                }
             }
             HStack(spacing:10) {
                 aimStat("RSRP",rsrp,"dBm",MessiDesign.lte).accessibilityHidden(true)
@@ -521,7 +531,7 @@ struct CellsView: View {
                             .accessibilityIdentifier("neighbor-scan-results")
                     }
                 }
-                if section == 2 { Text("آخر ظهور لكل خلية نشطة ضمن آخر 120 قراءة.").font(.caption) }
+                if section == 2 { Text("آخر ظهور لأحدث 128 خلية نشطة ضمن آخر 120 قراءة.").font(.caption) }
                 if section == 3 { Text("آخر 256 خلية جوار رصدها الراوتر خلال هذا الاتصال.").font(.caption) }
                 if section < 2 && store.capabilities.lteCell, let id = store.connected?.id {
                     Button {
@@ -813,7 +823,7 @@ struct GamingView: View {
                         Button(name(row)) { selected = row.id }
                         Text(row.kind.rawValue + " · " + row.target)
                         if let context = row.context {
-                            Text(context.mode)
+                            Text(displayMode(context.mode))
                             Text(context.carriers.joined(separator:" · ")).environment(\.layoutDirection,.leftToRight)
                         }
                         Text(stats(row.summary))
@@ -823,6 +833,15 @@ struct GamingView: View {
                 Button("حذف نتائج الجهاز",role:.destructive) { showClear = true }
             }
         }
+    }
+    private func displayMode(_ stored:String) -> String {
+        // Stored as raw firmware values so old records stay
+        // comparable; translate only for display.
+        let titles = ["WL_AND_5G":"تلقائي 4G/5G","4G_AND_5G":"تلقائي 4G/5G",
+                      "NETWORK_auto":"تلقائي 4G/5G","LTE_AND_5G":"5G NSA",
+                      "Only_5G":"5G SA فقط","Only_LTE":"4G فقط","Only_WCDMA":"3G فقط"]
+        return stored.components(separatedBy:" · ")
+            .map { titles[$0] ?? $0 }.joined(separator:" · ")
     }
     private func name(_ record:GameRecord) -> String {
         (record.label.isEmpty ? record.kind.rawValue : record.label) + " · " + record.date.formatted(date:.abbreviated,time:.standard)

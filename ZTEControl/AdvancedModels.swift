@@ -1185,9 +1185,14 @@ struct ProbeSummary {
         return valid.isEmpty ? nil : valid.reduce(0,+)/Double(valid.count)
     }
     var jitter: Double? {
-        let valid = samples.compactMap { $0 }
-        guard valid.count > 1 else { return nil }
-        return zip(valid.dropFirst(),valid).map { abs($0.0-$0.1) }.reduce(0,+)/Double(valid.count-1)
+        // Only temporally adjacent replies count; a timeout between
+        // two replies is a gap, not a jitter step.
+        var diffs = [Double]()
+        for (a,b) in zip(samples,samples.dropFirst()) {
+            if let a, let b { diffs.append(abs(b-a)) }
+        }
+        guard !diffs.isEmpty else { return nil }
+        return diffs.reduce(0,+)/Double(diffs.count)
     }
     var failurePercent: Double? {
         samples.isEmpty ? nil : 100*Double(samples.filter{$0 == nil}.count)/Double(samples.count)
@@ -1326,11 +1331,16 @@ enum DiagnosticState: String {
     static func from(_ error:Error) -> Self {
         switch error {
         case RouterError.noSession, RouterError.loginRejected, RouterError.duplicateSession,
-             RouterError.wrongPassword, RouterError.loginLocked: return .session
-        case RouterError.staleReading, RouterError.changedNRCell: return .blocked
+             RouterError.wrongPassword: return .session
+        case RouterError.loginLocked: return .blocked
+        case RouterError.staleReading, RouterError.changedNRCell,
+             RouterError.tokenUnavailable, RouterError.invalidConfiguration,
+             RouterError.invalidBands, RouterError.incompatibleDevice: return .blocked
         case RouterError.unsupported: return .unannounced
         case RouterError.capabilityReadFailed: return .incompleteEvidence
         case RouterError.rejected: return .refused
+        case RouterError.invalidResponse: return .readFailed
+        case is URLError: return .readFailed
         default: return .unconfirmed
         }
     }

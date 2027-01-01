@@ -125,6 +125,7 @@ enum Credentials {
     }
     private var scanStartedAt: Date?
     private var probeTask: Task<Void,Never>?
+    private var probeGeneration = 0
     private var scanTask: Task<Void,Never>?
     @Published var bandResult = ""
     private var bandVerification: (nr:Bool,selection:AuditSelection)?
@@ -911,7 +912,7 @@ enum Credentials {
     }
     var neighbors: [NeighborCell] { NeighborCell.sort(collectedNeighbors.map(\.cell)) }
     var scanEvidenceFresh: Bool {
-        scanFinished && (scanFinishedAt.map { Date().timeIntervalSince($0) <= 60 } ?? false)
+        scanFinished && (scanFinishedAt.map { (0...60).contains(Date().timeIntervalSince($0)) } ?? false)
     }
     var displayedNeighborRows: [CellRow] {
         if scanUntil != nil || scanEvidenceFresh {
@@ -1050,22 +1051,24 @@ enum Credentials {
         guard ready, !probing else { return }
         measuringContext = GameContext(fields)
         probeSamples = []; probing = true; probeKind = kind; probeMessage = ""
+        probeGeneration += 1
+        let generation = probeGeneration
         let original = epoch
         probeTask = Task { [weak self] in
             #if !os(macOS)
             let interface = kind == .icmp ? await NetworkProbe.wifiInterface() : nil
             #endif
-            guard let self, !Task.isCancelled, self.epoch == original, self.foreground else { self?.probing = false; self?.probeTask = nil; return }
+            guard let self, !Task.isCancelled, self.epoch == original && self.probeGeneration == generation, self.foreground else { self?.finishProbe(generation); return }
             #if os(macOS)
             guard let sample = self.simulatedSample else { self.stopProbe(); return }
             #else
             if kind == .icmp && interface == nil {
                 self.probeMessage = "لم تتوفر واجهة Wi-Fi لإرسال ICMP."
-                self.probing = false; self.probeTask = nil; return
+                self.finishProbe(generation); return
             }
             #endif
             for sequence in 0..<10 {
-                guard !Task.isCancelled, self.epoch == original, self.foreground else { self.probing = false; self.probeTask = nil; return }
+                guard !Task.isCancelled, self.epoch == original && self.probeGeneration == generation, self.foreground else { self.finishProbe(generation); return }
                 let value: Double?
                 let result: EchoResult
                 #if os(macOS)
@@ -1075,16 +1078,16 @@ enum Credentials {
                 else { result = await NetworkProbe.sample() }
                 #endif
                 do {
-                    guard !Task.isCancelled, self.epoch == original, self.foreground else { self.probing = false; self.probeTask = nil; return }
+                    guard !Task.isCancelled, self.epoch == original && self.probeGeneration == generation, self.foreground else { self.finishProbe(generation); return }
                     switch result {
                     case .reply(let ms): value = ms
                     case .timeout: value = nil
                     case .unavailable:
                         self.probeMessage = kind == .tcp ? "اتصال TCP غير متاح، لم يُحسب كفقد." : "لم يتمكن الجهاز من إرسال أو استقبال ICMP. استخدم TCP للمقارنة."
-                        self.probing = false; self.probeTask = nil; return
+                        self.finishProbe(generation); return
                     }
                 }
-                guard !Task.isCancelled, self.epoch == original, self.foreground else { self.probing = false; self.probeTask = nil; return }
+                guard !Task.isCancelled, self.epoch == original && self.probeGeneration == generation, self.foreground else { self.finishProbe(generation); return }
                 self.probeSamples.append(value)
                 #if os(macOS)
                 await Task.yield()
@@ -1092,7 +1095,7 @@ enum Credentials {
                 do { try await Task.sleep(for:.milliseconds(400)) } catch { return }
                 #endif
             }
-            guard !Task.isCancelled, self.epoch == original else { self.probing = false; self.probeTask = nil; return }
+            guard !Task.isCancelled, self.epoch == original && self.probeGeneration == generation else { self.finishProbe(generation); return }
             guard self.ready, self.measuringContext == GameContext(self.fields) else {
                 self.stopProbe()
                 self.probeMessage = "تعذّر تأكيد الحالة النهائية."
@@ -1102,10 +1105,19 @@ enum Credentials {
             if kind == .icmp && self.probeSamples.compactMap({$0}).isEmpty {
                 self.probeMessage = "لم تصل ردود ICMP؛ قد يحجبها المشغل أو الوجهة."
             }
-            self.probing = false; self.probeTask = nil
+            self.finishProbe(generation)
         }
     }
-    func stopProbe() { probeTask?.cancel(); probeTask = nil; probing = false }
+    private func finishProbe(_ generation:Int) {
+        // A cancelled probe resumes late (its network waits ignore
+        // cancellation); it must not clear a newer probe's state.
+        guard probeGeneration == generation else { return }
+        probing = false; probeTask = nil
+    }
+    func stopProbe() {
+        probeGeneration += 1
+        probeTask?.cancel(); probeTask = nil; probing = false
+    }
     private func mayContinueAdvanced(_ current:RouterAPI, epoch original:Int) -> Bool {
         foreground && epoch == original && api === current
     }

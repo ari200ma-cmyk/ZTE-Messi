@@ -23,7 +23,8 @@
     const url = new URL(path, location.origin);
     if (url.origin !== location.origin) throw new Error("Blocked non-local URL");
     const response = await fetch(url.href, {
-      method:"GET", credentials:"same-origin", cache:"no-store", redirect:"error"
+      method:"GET", credentials:"same-origin", cache:"no-store", redirect:"error",
+      signal:AbortSignal.timeout(10000)
     });
     if (!response.ok) throw new Error("HTTP " + response.status);
     return response.text();

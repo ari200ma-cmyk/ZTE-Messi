@@ -24,7 +24,7 @@ struct DashboardEvidence {
         } else {
             probe = nil
         }
-        if let cell = primary.first(where:{ ($0.metrics[.sinr] ?? 0) < 0 }),
+        if let cell = primary.first(where:{ ($0.metrics[.sinr] ?? 0) <= -0.05 }),
            let value = cell.metrics[.sinr] {
             let name = cell.band ?? (cell.nr ? "5G" : "4G")
             let measured = technicalNumber(value)
