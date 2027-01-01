@@ -66,7 +66,7 @@ struct MeasuredCell: Identifiable {
             metrics[.rsrp] = s.rsrp
             metrics[.sinr] = s.sinr
             let cell = Self(band:"B\(s.band)",nr:false,channel:Int(s.channel),pci:s.pci.flatMap { Int($0) },
-                            cellID:cells.first(where:{ !$0.nr && !$0.secondary })?.cellID,
+                            cellID:nil,
                             bandwidth:s.bandwidth,secondary:true,active:aggregated,metrics:metrics)
             if seen.insert(cell.id).inserted { cells.append(cell) }
         }

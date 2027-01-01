@@ -39,7 +39,7 @@ struct TrafficMeter {
         monthlyRX = RadioNumber.uint(f["monthly_rx_bytes"])
         monthlyTX = RadioNumber.uint(f["monthly_tx_bytes"])
         let seconds = RadioNumber.uint(f["realtime_time"])
-        if let seconds, let old = sessionSeconds, seconds < old { pause() }
+        if let seconds, let old = sessionSeconds, seconds < old { pause(); resetPeak() }
         sessionSeconds = seconds
         down = nil; up = nil
         if let old = previous {
@@ -1066,7 +1066,7 @@ struct DNSSetting {
         let mode6 = f["ipv6_dns_mode"]?.lowercased()
         guard mode6 == nil || ["auto","manual"].contains(mode6!) else { return nil }
         var body = ["goformId":"ROUTER_DNS_SETTING","dns_mode":mode,"ipv6_dns_mode":mode6 ?? mode]
-        if !dns.automatic {
+        if (mode6 ?? mode) == "manual" {
             // Manual mode also writes the IPv6 manual pair, so the
             // current values must be known and valid before sending.
             guard let primary6 = f["ipv6_prefer_dns_manual"],
@@ -1075,8 +1075,10 @@ struct DNSSetting {
                   secondary6.isEmpty || Self.validIPv6(secondary6),
                   !(primary6.isEmpty && secondary6.isEmpty) || mode6 == "auto"
             else { return nil }
-            body["prefer_dns_manual"] = dns.primary
-            body["standby_dns_manual"] = dns.secondary
+            if !dns.automatic {
+                body["prefer_dns_manual"] = dns.primary
+                body["standby_dns_manual"] = dns.secondary
+            }
             body["ipv6_prefer_dns_manual"] = primary6
             body["ipv6_standby_dns_manual"] = secondary6
         }

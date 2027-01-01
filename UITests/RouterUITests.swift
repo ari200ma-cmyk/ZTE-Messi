@@ -403,7 +403,7 @@ final class RouterUITests: XCTestCase {
         let cells = app.buttons["nav-cells"]
         XCTAssertTrue(cells.waitForExistence(timeout:8))
         cells.tap()
-        tapWhenHittable(app.buttons["المجاورة"])
+        tapWhenHittable(app.buttons["cells-refresh"])
         XCTAssertTrue(app.buttons["read-neighbors"].waitForExistence(timeout:5))
         retainScreenshot("rtl-cells-430pt-neighbors",in:app)
         XCTAssertTrue(app.descendants(matching:.any)["cell-row-500-160"].firstMatch.waitForExistence(timeout:5))
@@ -419,7 +419,7 @@ final class RouterUITests: XCTestCase {
         let cells = app.buttons["nav-cells"]
         XCTAssertTrue(cells.waitForExistence(timeout:8))
         cells.tap()
-        tapWhenHittable(app.buttons["المجاورة"])
+        tapWhenHittable(app.buttons["cells-refresh"])
         let first = app.descendants(matching:.any)["cell-row-500-160"].firstMatch
         let second = app.descendants(matching:.any)["cell-row-38650-320"].firstMatch
         XCTAssertFalse(first.exists)
@@ -465,7 +465,7 @@ final class RouterUITests: XCTestCase {
     }
 
     func testServicesAndSettingsScreensExist() {
-        let app = launch()
+        let app = launch(["-offline-radio","-wide-fixture"])
         let services = app.buttons["nav-services"]
         XCTAssertTrue(services.waitForExistence(timeout:8))
         services.tap()

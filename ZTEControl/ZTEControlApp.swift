@@ -260,23 +260,23 @@ struct ContentView: View {
         return VStack(alignment:.leading,spacing:12) {
             HStack {
                 MessiSectionHeader(title:"حالة الجلسة",icon:"checkmark.shield",tint:MessiDesign.accent)
-                if connected && store.readOnlyReason == nil { MessiStatusPill(text:"نشط") }
+                if connected && store.readOnlyReason == nil && store.readingFresh { MessiStatusPill(text:"نشط") }
             }
             HStack(spacing:10) {
                 Image(systemName:"person.circle").font(.title2).foregroundStyle(.secondary)
                 VStack(alignment:.leading,spacing:2) {
-                    Text(connected ? (store.readOnlyReason == nil ? "جلسة آمنة" : "جلسة غير مؤكدة") : "لا جلسة").font(.headline)
+                    Text(connected ? (store.readOnlyReason == nil ? (store.readingFresh ? "جلسة آمنة" : "بانتظار استعادة القراءة") : "جلسة غير مؤكدة") : "لا جلسة").font(.headline)
                     Text(connected ? (store.readOnlyReason ?? "تم تسجيل الدخول بنجاح") : "اتصل بالراوتر لبدء جلسة الإدارة")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
-                if connected && store.readOnlyReason == nil { MessiStatusPill(text:"متصل بالراوتر") }
+                if connected && store.readOnlyReason == nil && store.readingFresh { MessiStatusPill(text:"متصل بالراوتر") }
             }.padding(12).background(MessiDesign.tile,in:RoundedRectangle(cornerRadius:15))
             LazyVGrid(columns:[GridItem(.adaptive(minimum:110),spacing:8)],spacing:8) {
                 settingStat("مدة اتصال الشبكة",sessionDuration)
                 settingStat("آخر قراءة",store.lastUpdate.map { $0.formatted(date:.omitted,time:.standard) })
                 settingStat("عنوان IP",store.connected?.address)
-                settingStat("الحالة",connected ? (store.readOnlyReason ?? "مستقر") : "غير متصل")
+                settingStat("الحالة",connected ? (store.readOnlyReason ?? (store.readingFresh ? "مستقر" : "قراءة سابقة")) : "غير متصل")
             }
         }.glowCard(tint:MessiDesign.accent)
     }
@@ -310,7 +310,7 @@ struct ContentView: View {
             MessiSectionHeader(title:"معلومات الجهاز",icon:MessiDesign.Symbol.router,tint:MessiDesign.lte)
             infoRow("الراوتر",p.name)
             infoRow("الطراز",store.details["model_name"] ?? store.details["product_name"])
-            infoRow("المشغل",store.fields["network_provider_fullname"])
+            infoRow("المشغل",store.fields["network_provider_fullname"] ?? store.fields["network_provider"])
             infoRow("الشبكة",store.fields["network_type"])
             infoRow("وضع الشبكة",RadioSnapshot(fields:store.fields).configuredModeLabel)
             DisclosureGroup("عنوان WAN") { infoRow("عنوان WAN",store.fields["wan_ipaddr"]) }
@@ -406,7 +406,7 @@ struct ServicesView: View {
                     AdvancedView(store:store,controlsFirst:true,section:.dns)
                 }
                 serviceRow("إعدادات APN","إعدادات نقطة الوصول للشبكة","simcard",MessiDesign.violet,
-                           badge:store.readingFresh ? store.fields["network_provider_fullname"] : nil,
+                           badge:store.readingFresh ? (store.fields["network_provider_fullname"] ?? store.fields["network_provider"]) : nil,
                            blocked:"قراءة فقط؛ التعديل من لوحة الراوتر") {
                     AdvancedView(store:store,controlsFirst:true,section:.apn)
                 }
@@ -419,7 +419,7 @@ struct ServicesView: View {
                            badge:nil,blocked:nil) { BandView(store:store) }
                 groupHeader("الفحص والقياس",MessiDesign.blue)
                 serviceRow("قراءة الجوار المبلّغ عنه","جمع قراءات الخلايا المجاورة كما يبلّغها الراوتر","dot.radiowaves.left.and.right",MessiDesign.nr,
-                           badge:store.neighbors.isEmpty ? nil : "\(store.neighbors.count) خلية",
+                           badge:store.neighbors.isEmpty ? nil : "\(store.neighbors.count) خلية · آخر قراءة",
                            blocked:nil) { CellsView(store:store,initialSection:1) }
                 serviceRow("قياس السرعة","حركة الشبكة الفعلية واختبار Fast.com","speedometer",MessiDesign.orange,
                            badge:store.readingFresh ? store.traffic.down.map { technicalNumber($0) + " Mbps" } : nil,
@@ -430,12 +430,12 @@ struct ServicesView: View {
                 serviceRow("توجيه الأنتينا","مقارنة الإشارة أثناء تحريك الراوتر",MessiDesign.Symbol.antenna,MessiDesign.accent,
                            badge:nil,blocked:nil) { AimingView(store:store) }
                 groupHeader("التحكم المتقدم",MessiDesign.violet)
-                serviceRow("قفل الخلية","قفل خلية 4G عند إثبات الدعم؛ قفل 5G غير موجود في هذا الفيرموير","lock",MessiDesign.lte,
+                serviceRow("قفل الخلية","قفل خلية 4G عند إثبات الدعم؛ قفل 5G غير مؤكد في هذا الفيرموير","lock",MessiDesign.lte,
                            badge:nil,
                            blocked:store.capabilities.lteCell ? nil : "غير مؤكد في هذا الفيرموير") {
                     AdvancedView(store:store,controlsFirst:true,section:.cellLock)
                 }
-                serviceRow("التحكم بالراوتر","WAN والجسر واستعادة التلقائي وفحص التوافق","slider.horizontal.3",MessiDesign.violet,
+                serviceRow("التحكم بالراوتر","WAN واستعادة التلقائي وفحص التوافق؛ الجسر غير مؤكد","slider.horizontal.3",MessiDesign.violet,
                            badge:nil,blocked:nil) { AdvancedView(store:store,controlsFirst:true,section:.controls) }
                 serviceRow("السجل والتشخيص","تاريخ الإشارة وتقرير منقّح قابل للمشاركة","stethoscope",MessiDesign.pink,
                            badge:nil,blocked:nil) { AdvancedView(store:store,section:.history) }
@@ -520,7 +520,7 @@ struct ServicesView: View {
                 .overlay(RoundedRectangle(cornerRadius:20).stroke(tint.opacity(0.5),lineWidth:1.1))
                 .shadow(color:tint.opacity(0.16),radius:10)
         }.buttonStyle(.plain)
-            .accessibilityLabel(title + "، " + subtitle + (blocked.map { "، " + $0 } ?? ""))
+            .accessibilityLabel(title + "، " + subtitle + (badge.map { "، " + $0 } ?? "") + (blocked.map { "، " + $0 } ?? ""))
     }
 
     private var restartCard: some View {
@@ -680,6 +680,11 @@ struct BandView: View {
             ScrollView {
                 VStack(alignment:.leading,spacing:16) {
                     connection
+                    if store.connected != nil && !store.readingFresh {
+                        Label("قراءة سابقة · بانتظار استعادة القراءة",systemImage:"clock.arrow.circlepath")
+                            .font(.caption.weight(.semibold)).foregroundStyle(.orange)
+                            .accessibilityIdentifier("band-stale-reading")
+                    }
                     HomeActions(store:store)
                     HStack(spacing:10) {
                         generation(false,band:observed(false))
@@ -821,12 +826,12 @@ struct BandView: View {
             Text("القناع المضبوط · " + (configured.map { BandChoice(values:$0).title(draft.isNR) } ?? "غير معروف"))
                 .font(.footnote.weight(.medium))
             if let configured, configured.isSubset(of:Set(draft.common + draft.extras)) {
-                Button("تحرير القناع") { select(BandChoice(values:configured)) }
+                Button("تحرير القناع") { select(BandChoice(values:configured)) }.frame(minHeight:44)
             }
             if supported, let previous {
                 Button("استعادة الاختيار السابق للمراجعة") {
                     select(BandChoice(values:previous,restoreSource:source))
-                }
+                }.frame(minHeight:44)
             }
             Text("المجموعات مقترحات. لن يتغير القناع حتى تؤكد التطبيق.").font(.caption2).foregroundStyle(.secondary)
         }.font(.footnote)
@@ -1145,7 +1150,6 @@ struct BandTile: View {
     var body: some View {
         let description = badges.isEmpty ? "نشاط التردد غير معروف" : badges.joined(separator:"، ")
         let spokenLabel = keyName + " " + (frequency ?? "") + "، " + description
-            + (unverified ? "، دعم الفيرموير غير مؤكد" : "")
         return Button(action:tap) { tileLabel }.buttonStyle(.plain)
             .accessibilityIdentifier("band-" + keyName)
             .accessibilityLabel(spokenLabel)
@@ -1262,8 +1266,8 @@ struct ProfileEditor: View {
                     }.disabled(store.busy || (profile == nil && password.isEmpty))
                 }
             }.navigationTitle(profile == nil ? "إضافة راوتر" : "تعديل الراوتر")
-                .toolbar { ToolbarItem(placement:.cancellationAction) { Button("إلغاء") { dismiss() }.accessibilityIdentifier("editor-cancel") } }
-                .onAppear { name = profile?.name ?? "ZTE MC801A"; address = profile?.address ?? "192.168.0.1" }
+                .toolbar { ToolbarItem(placement:.cancellationAction) { Button("إلغاء") { password = ""; dismiss() }.accessibilityIdentifier("editor-cancel") } }
+                .onAppear { if name.isEmpty { name = profile?.name ?? "ZTE MC801A" }; if address == "192.168.0.1" { address = profile?.address ?? address } }
         }
     }
 }

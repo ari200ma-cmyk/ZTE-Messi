@@ -200,7 +200,7 @@ private struct RouterAdministrationPanel: View {
     private var networkGroup: some View {
             DisclosureGroup("الشبكة وAPN",isExpanded:Binding(
                 get:{ apnOpen ?? expandAPN },set:{ apnOpen = $0 })) {
-                DetailRow(label:"المشغل",value:status["network_provider_fullname"])
+                DetailRow(label:"المشغل",value:status["network_provider_fullname"] ?? status["network_provider"])
                 DetailRow(label:"حالة WAN",value:status["ppp_status"])
                 DetailRow(label:"وضع الاتصال",value:report?.text("ConnectionMode"))
                 DetailRow(label:"التجوال الحالي",value:report?.roaming)
@@ -366,7 +366,7 @@ struct AdvancedView: View {
         VStack(alignment:.leading,spacing:10) {
             MessiSectionHeader(title:"الخلية الحالية",icon:"antenna.radiowaves.left.and.right",tint:MessiDesign.lte)
             if !store.readingFresh { Text("قراءة سابقة · ليست لحظية").font(.caption).foregroundStyle(.orange) }
-            DetailRow(label:"المشغل",value:field["network_provider_fullname"])
+            DetailRow(label:"المشغل",value:field["network_provider_fullname"] ?? field["network_provider"])
             DetailRow(label:"Cell ID (LTE)",value:field["cell_id"])
             let tower = TowerIdentity(hex:field["cell_id"])
             DetailRow(label:"eNodeB",value:tower.map{String($0.eNodeB)})

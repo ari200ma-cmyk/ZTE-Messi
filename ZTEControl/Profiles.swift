@@ -406,7 +406,8 @@ enum Credentials {
     func save(name: String, address: String, password: String, existing: RouterProfile?) throws -> RouterProfile {
         let normalized = try RouterProtocol.localURL(address: address).host!
         let id = existing?.id ?? UUID()
-        let profile = RouterProfile(id: id, name: name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "ZTE MC801A" : name, address: normalized)
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let profile = RouterProfile(id: id, name: trimmed.isEmpty ? "ZTE MC801A" : trimmed, address: normalized)
         if let previous = existing, previous.address != normalized {
             guard connected?.id != previous.id else {
                 throw NSError(domain:"Profile",code:4,userInfo:[NSLocalizedDescriptionKey:"افصل الجهاز قبل تغيير عنوانه."])
@@ -738,9 +739,11 @@ enum Credentials {
         let fields = snapshot ?? [:]
         switch selection.result(fields,nr:nr).configuration {
         case .matched:
+            bandVerification = nil
             note(.bands,.match)
             bandResult = "تم التطبيق: " + BandChoice(values:selection.bands,automatic:selection.automatic).title(nr)
         case .different:
+            bandVerification = nil
             note(.bands,.different)
             let reported = BandAudit.configured(RadioSnapshot(fields:fields),nr:nr)
             bandResult = "قبل الراوتر الطلب، لكن القناع المطبّق: " + (reported.map { BandChoice(values:$0).title(nr) } ?? "غير معروف")
@@ -847,7 +850,10 @@ enum Credentials {
     }
     private func pauseAdvanced() {
         traffic.pause(); stopProbe()
-        if scanUntil != nil { finishScan() }
+        if scanUntil != nil {
+            scanTask?.cancel(); scanTask = nil; scanStartedAt = nil; scanUntil = nil
+            scanFinished = false
+        }
     }
     private func resetAdvanced() {
         bandVerification = nil
@@ -879,7 +885,7 @@ enum Credentials {
         }
         return neighborReading?.cells.first { $0.id == id }
     }
-    var canScanNeighbors: Bool { foreground && connected != nil && !busy }
+    var canScanNeighbors: Bool { foreground && wifiAvailable && connected != nil && !busy && readingFresh }
     func canLockNeighbor(_ id:String, at date:Date = Date()) -> Bool {
         guard canApply, let reading = neighborReading, reading.state == .available,
               reading.isFresh(at:date), displayedNeighbor(id)?.isLockable == true else { return false }
@@ -1008,7 +1014,7 @@ enum Credentials {
             #if !os(macOS)
             let interface = kind == .icmp ? await NetworkProbe.wifiInterface() : nil
             #endif
-            guard let self, !Task.isCancelled, self.epoch == original, self.foreground else { return }
+            guard let self, !Task.isCancelled, self.epoch == original, self.foreground else { self?.probing = false; self?.probeTask = nil; return }
             #if os(macOS)
             guard let sample = self.simulatedSample else { self.stopProbe(); return }
             #else
@@ -1018,7 +1024,7 @@ enum Credentials {
             }
             #endif
             for sequence in 0..<10 {
-                guard !Task.isCancelled, self.epoch == original, self.foreground else { return }
+                guard !Task.isCancelled, self.epoch == original, self.foreground else { self.probing = false; self.probeTask = nil; return }
                 let value: Double?
                 let result: EchoResult
                 #if os(macOS)
@@ -1028,7 +1034,7 @@ enum Credentials {
                 else { result = await NetworkProbe.sample() }
                 #endif
                 do {
-                    guard !Task.isCancelled, self.epoch == original, self.foreground else { return }
+                    guard !Task.isCancelled, self.epoch == original, self.foreground else { self.probing = false; self.probeTask = nil; return }
                     switch result {
                     case .reply(let ms): value = ms
                     case .timeout: value = nil
@@ -1037,7 +1043,7 @@ enum Credentials {
                         self.probing = false; self.probeTask = nil; return
                     }
                 }
-                guard !Task.isCancelled, self.epoch == original, self.foreground else { return }
+                guard !Task.isCancelled, self.epoch == original, self.foreground else { self.probing = false; self.probeTask = nil; return }
                 self.probeSamples.append(value)
                 #if os(macOS)
                 await Task.yield()
@@ -1045,7 +1051,7 @@ enum Credentials {
                 do { try await Task.sleep(for:.milliseconds(400)) } catch { return }
                 #endif
             }
-            guard !Task.isCancelled, self.epoch == original else { return }
+            guard !Task.isCancelled, self.epoch == original else { self.probing = false; self.probeTask = nil; return }
             guard self.ready, self.measuringContext == GameContext(self.fields) else {
                 self.stopProbe()
                 self.probeMessage = "تعذّر تأكيد الحالة النهائية."
@@ -1407,7 +1413,8 @@ enum Credentials {
             await expireIfNeeded(error,on:current)
             advancedResult = "لم يتأكد الطلب: " + error.localizedDescription
         }
-        fields = [:]; lastUpdate = nil; traffic.pause()
+        if lastAdvancedCommand != nil { fields = [:]; lastUpdate = nil }
+        traffic.pause()
     }
 
 }

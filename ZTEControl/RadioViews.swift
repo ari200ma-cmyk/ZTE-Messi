@@ -143,6 +143,7 @@ struct AimingView: View {
     @State private var secondaries = true
     @State private var aiming = false
     @State private var bestRSRP: Double?
+    @State private var bestCellID: String?
     private func missingIdentityFields(_ cell:MeasuredCell) -> String {
         var fields: [String] = []
         if cell.band == nil { fields.append("التردد") }
@@ -158,7 +159,7 @@ struct AimingView: View {
                 let history = DashboardFixture.enabled ? DashboardFixture.log : store.cellLog
                 let cells = MeasuredCell.current(fields).filter { $0.active || ($0.secondary && secondaries) }
                     .filter { secondaries || !$0.secondary }
-                let primary = cells.first { !$0.secondary } ?? cells.first
+                let primary = cells.first { !$0.secondary && $0.active } ?? cells.first { $0.active }
                 hero(primary)
                 guidance
                 Picker("نافذة القياس",selection:$seconds) {
@@ -196,8 +197,9 @@ struct AimingView: View {
         .onChange(of:store.lastUpdate) { _ in
             guard aiming else { return }
             let cells = MeasuredCell.current(store.fields).filter { $0.active && !$0.secondary }
-            if let value = cells.compactMap({ $0.metrics[.rsrp] }).max() {
-                bestRSRP = max(bestRSRP ?? value,value)
+            if let hero = cells.first, let value = hero.metrics[.rsrp] {
+                if bestCellID != hero.id { bestCellID = hero.id; bestRSRP = value }
+                else { bestRSRP = max(bestRSRP ?? value,value) }
             }
         }
     }
@@ -490,10 +492,10 @@ struct CellsView: View {
         return VStack(alignment:.leading,spacing:10) {
             HStack(alignment:.center,spacing:10) {
                 VStack(alignment:.leading,spacing:3) {
-                    Text("\(visibleRows.count) خلايا مكتشفة").font(.title3.bold())
+                    Text("\(visibleRows.count) " + (section == 1 ? "خلايا مجاورة" : section == 0 ? "خلايا حالية" : "خلايا في السجل")).font(.title3.bold())
                     if let time = store.neighborReading?.time {
                         HStack(spacing:5) {
-                            Text("آخر تحديث").foregroundStyle(.secondary)
+                            Text(section == 1 ? "آخر تحديث" : "آخر قراءة جوار").foregroundStyle(.secondary)
                             Text(time,style:.time).monospacedDigit()
                         }.font(.caption)
                     } else {

@@ -121,7 +121,7 @@ struct DashboardView: View {
         else if !wifiAvailable { state = "بانتظار شبكة لاسلكية" }
         else { state = "غير متصل بالراوتر" }
         let generation = fresh ? (snapshot.liveNR ? "5G" : snapshot.liveLTE ? "4G" : "—") : "—"
-        let provider = fields["network_provider_fullname"] ?? fields["network_provider"]
+        let provider = fresh ? (fields["network_provider_fullname"] ?? fields["network_provider"]) : nil
         return VStack(alignment:.leading,spacing:12) {
             HStack(alignment:.top,spacing:10) {
                 VStack(alignment:.leading,spacing:6) {
@@ -149,7 +149,7 @@ struct DashboardView: View {
                     Image(systemName:"cellularbars").font(.system(size:30))
                         .foregroundStyle(MessiDesign.accent).accessibilityHidden(true)
                     Text(generation).font(.system(size:38,weight:.bold,design:.rounded))
-                        .foregroundStyle(snapshot.liveNR ? MessiDesign.nr : MessiDesign.lte)
+                        .foregroundStyle(fresh && snapshot.liveNR ? MessiDesign.nr : MessiDesign.lte)
                         .environment(\.layoutDirection,.leftToRight)
                         .accessibilityIdentifier("home-active-radios")
                     if !data.primary.isEmpty {
@@ -226,7 +226,7 @@ struct DashboardView: View {
     // MARK: Network mode
 
     private var modeCard: some View {
-        let confirmed = NetworkMode.confirmed(fields)
+        let confirmed = store.readingFresh ? NetworkMode.confirmed(fields) : nil
         let modes = store.capabilities.modes
         return VStack(alignment:.leading,spacing:12) {
             HStack {

@@ -20,6 +20,6 @@ _models=(root/'ZTEControl/AdvancedModels.swift').read_text()
 assert 'loginfo' not in _models.split('static let keys = [',1)[1].split(']',1)[0]
 assert 'loginfo' not in _models.split('static let fields =',1)[1].split('\n',1)[0]
 assert 'loginfo' not in api.split('func administration()',1)[1].split('func info(',1)[0].split('read(',1)[1]
-print('PASS: advanced telemetry, commands, models and UI wiring')
 probe=(root/'ZTEControl/NetworkProbe.swift').read_text()
 assert 'ICMPEchoPacket' in probe and 'IP_BOUND_IF' in probe, 'Missing interface-restricted ICMP echo'
+print('PASS: advanced telemetry, commands, models and UI wiring')

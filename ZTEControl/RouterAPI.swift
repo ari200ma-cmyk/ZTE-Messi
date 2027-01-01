@@ -439,7 +439,7 @@ actor RouterAPI {
     // three consecutive strikes end the session, mirroring the web
     // UI's counter. An explicit denial in a reply that was not asked
     // for loginfo still invalidates immediately.
-    static let statusFields = "lte_pci,wan_ipaddr,pm_sensor_mdm,pm_modem_5g,nr5g_pci,nr5g_action_channel,nr5g_action_band,Z5g_SINR,Z5g_rsrp,Z5g_rsrq,Z5g_RSRQ,Z5g_rssi,Z5g_RSSI,nr5g_action_bandwidth,wan_active_band,wan_active_channel,wan_lte_ca,lte_multi_ca_scell_info,network_type,lte_rsrq,lte_rssi,lte_rsrp,lte_snr,lte_ca_pcell_band,lte_ca_pcell_bandwidth,lte_ca_scell_band,lte_ca_scell_bandwidth,lte_ca_pcell_arfcn,lte_ca_scell_arfcn,ppp_status,net_select,net_select_mode,current_network_mode,lte_band_lock,nr5g_band_mask,lte_ca_scell_present,lte_ca_scell_ca_activated,cell_id,nr5g_cell_id,Z5g_CELL_ID,ngbr_cell_info,lte_pci_lock,lte_earfcn_lock,nr5g_cell_lock,nr5g_nsa_band_lock,nr5g_sa_band_lock,lte_multi_ca_scell_sig_info,realtime_rx_thrpt,realtime_tx_thrpt,realtime_rx_bytes,realtime_tx_bytes,realtime_time,monthly_rx_bytes,monthly_tx_bytes,dns_mode,prefer_dns_manual,standby_dns_manual,ipv6_dns_mode,ipv6_prefer_dns_manual,ipv6_standby_dns_manual,network_provider_fullname,opms_wan_mode,ip_passthrough_enabled,nr5g_bandwidth,loginfo"
+    static let statusFields = "lte_pci,wan_ipaddr,pm_sensor_mdm,pm_modem_5g,nr5g_pci,nr5g_action_channel,nr5g_action_band,Z5g_SINR,Z5g_rsrp,Z5g_rsrq,Z5g_RSRQ,Z5g_rssi,Z5g_RSSI,nr5g_action_bandwidth,wan_active_band,wan_active_channel,wan_lte_ca,lte_multi_ca_scell_info,network_type,lte_rsrq,lte_rssi,lte_rsrp,lte_snr,lte_ca_pcell_band,lte_ca_pcell_bandwidth,lte_ca_scell_band,lte_ca_scell_bandwidth,lte_ca_pcell_arfcn,lte_ca_scell_arfcn,ppp_status,net_select,net_select_mode,current_network_mode,lte_band_lock,nr5g_band_mask,lte_ca_scell_present,lte_ca_scell_ca_activated,cell_id,nr5g_cell_id,Z5g_CELL_ID,ngbr_cell_info,lte_pci_lock,lte_earfcn_lock,nr5g_cell_lock,nr5g_nsa_band_lock,nr5g_sa_band_lock,lte_multi_ca_scell_sig_info,realtime_rx_thrpt,realtime_tx_thrpt,realtime_rx_bytes,realtime_tx_bytes,realtime_time,monthly_rx_bytes,monthly_tx_bytes,dns_mode,prefer_dns_manual,standby_dns_manual,ipv6_dns_mode,ipv6_prefer_dns_manual,ipv6_standby_dns_manual,network_provider_fullname,network_provider,opms_wan_mode,ip_passthrough_enabled,nr5g_bandwidth,loginfo"
     init(address: String) throws {
         base = try RouterProtocol.localURL(address: address)
         let config = URLSessionConfiguration.ephemeral
@@ -721,7 +721,7 @@ actor RouterAPI {
             throw RouterError.noSession
         }
         // A short or blank telemetry reply alone is not an authentication failure.
-        let signals = ["network_type","lte_rsrp","nr5g_action_band","wan_active_band","wan_active_channel","ppp_status"]
+        let signals = ["network_type","lte_rsrp","nr5g_action_band","wan_active_band","wan_active_channel"]
         guard signals.contains(where:{ !(fields[$0] ?? "").trimmingCharacters(in:.whitespacesAndNewlines).isEmpty })
         else { throw RouterError.invalidResponse }
         return fields
@@ -1065,7 +1065,9 @@ actor RouterAPI {
         var serviceFailure:ServiceRead?
         func load(_ name:String) async throws -> String? {
             do {
-                return try await readFirmwareText(name)
+                let text = try await readFirmwareText(name)
+                if text == nil { complete = false }
+                return text
             } catch RouterError.noSession { throw RouterError.noSession }
             catch is CancellationError { throw CancellationError() }
             catch {
