@@ -5,12 +5,12 @@ store=(root/'ZTEControl/Profiles.swift').read_text()
 ui=(root/'ZTEControl/ZTEControlApp.swift').read_text()
 for key in ('realtime_rx_bytes','realtime_tx_bytes','ngbr_cell_info','cell_id','nr5g_nsa_band_lock','lte_pci_lock','dns_mode','lte_multi_ca_scell_sig_info'):
     assert key in api.split('static let statusFields',1)[1].split('\n',1)[0], f'missing telemetry: {key}'
-for name in ('TrafficMeter','BandAudit','NeighborCell','APNChange','NetworkMode','ProbeSummary'):
+for name in ('TrafficMeter','BandAudit','NeighborCell','DNSSetting','NetworkMode','ProbeSummary'):
     assert name in (root/'ZTEControl/AdvancedModels.swift').read_text(), name
 for name in ('setNetworkMode','setDNS','setLTECell','setNRCell','setBridge','reboot','connectWAN','discoverCapabilities'):
     assert 'func '+name in api, name
 assert 'recordTelemetry' in store and 'startScan' in store and 'runProbe' in store
-assert 'AdvancedView(store:store)' in ui
+assert 'AdvancedView(store:store,section:.history)' in ui and 'section:.dns' in ui and 'section:.cellLock' in ui
 assert (root/'Tests/AdvancedChecks.swift').is_file()
 # loginfo is requested in polling only, where its value is "ok" for a
 # live session and contrary readings get the three-strike counter.

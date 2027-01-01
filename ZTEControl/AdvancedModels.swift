@@ -555,14 +555,11 @@ private struct FirmwareLiteral {
             // exact lock field proves it; a bare goformId never does.
             guard fields.count == 3 && fields["isTest"]?.number == "ci" &&
                   forwarded("nr5g_cell_lock") else { return nil }
-        case "OPERATION_MODE":
-            guard (fields.count == 3 || fields.count == 4) && fields["isTest"]?.number == "ci" &&
-                  forwarded("opMode") &&
-                  (fields.count == 3 || forwarded("ethernet_port_specified")) else { return nil }
-        case "APN_PROC_EX":
-            guard fields.count == 6 && fields["isTest"]?.number == "ci" &&
-                  forwarded("apn_action") && forwarded("apn_mode") &&
-                  forwarded("pdp_type") && forwarded("index") else { return nil }
+        // OPERATION_MODE (bridge) and APN_PROC_EX deliberately have no
+        // accepted shape here: on this firmware the former is a generic
+        // pass-through with no proven bridge vocabulary, and the latter
+        // is conditional on a config flag we cannot read. Invented
+        // field shapes must never prove either capability.
         default: guard fields.count == 1 else { return nil }
         }
         return command
@@ -618,11 +615,42 @@ private struct FirmwareLiteral {
         case "SET_BEARER_PREFERENCE": required.insert("BearerPreference")
         case "LTE_LOCK_CELL_SET": required.formUnion(["lte_pci_lock","lte_earfcn_lock"])
         case "NR5G_LOCK_CELL_SET": required.insert("nr5g_cell_lock")
-        case "OPERATION_MODE": required.insert("opMode")
-        case "APN_PROC_EX": required.formUnion(["apn_action","apn_mode","pdp_type","index"])
         default: break
         }
         return names == required ? command : nil
+    }
+    // The reference DNS builder (setDnsSettings in service.js) is the
+    // one conditional shape we accept, token for token:
+    //   var n={isTest:ci,goformId:"ROUTER_DNS_SETTING",dns_mode:e.dns_mode,
+    //     ipv6_dns_mode:e.dns_mode};
+    //   return"manual"==e.dns_mode&&(n.prefer_dns_manual=e.prefer_dns_manual,
+    //     n.standby_dns_manual=e.standby_dns_manual,
+    //     n.ipv6_prefer_dns_manual=e.ipv6_prefer_dns_manual,
+    //     n.ipv6_standby_dns_manual=e.ipv6_standby_dns_manual),n
+    // Any deviation (extra field, swapped source, different guard)
+    // fails and the caller restores the token stream.
+    private mutating func dnsSettingBuilder(input:String?,arguments:[String]) -> String? {
+        guard let input, take("var"), let request = variable(),
+              !arguments.contains(request), request != input, take("="), take("{") else { return nil }
+        func field(_ key:String,_ source:String) -> Bool {
+            take(key) && take(":") && take(input) && take(".") && take(source)
+        }
+        guard take("isTest"), take(":"), take("ci"), take(","),
+              take("goformId"), take(":"),
+              let raw = tokens.popFirst(), string(raw) == "ROUTER_DNS_SETTING", take(","),
+              field("dns_mode","dns_mode"), take(","),
+              field("ipv6_dns_mode","dns_mode"), take("}"), take(";"),
+              take("return"), let guardRaw = tokens.popFirst(), string(guardRaw) == "manual",
+              take("="), take("="), take(input), take("."), take("dns_mode"),
+              take("&"), take("&"), take("(") else { return nil }
+        for (index,key) in ["prefer_dns_manual","standby_dns_manual",
+                            "ipv6_prefer_dns_manual","ipv6_standby_dns_manual"].enumerated() {
+            if index > 0 { guard take(",") else { return nil } }
+            guard take(request), take("."), take(key), take("="),
+                  take(input), take("."), take(key) else { return nil }
+        }
+        guard take(")"), take(","), take(request) else { return nil }
+        return "ROUTER_DNS_SETTING"
     }
     private mutating func builder() -> (name:String,command:String)? {
         guard take("function"), let name = variable(), take("(") else { return nil }
@@ -635,8 +663,16 @@ private struct FirmwareLiteral {
             guard take(")") else { return nil }
         }
         guard take("{") else { return nil }
-        let command = take("return") ? returnedCommand(input:arguments.first)
-            : assignments(input:arguments.first,arguments:arguments)
+        let command: String?
+        if take("return") {
+            command = returnedCommand(input:arguments.first)
+        } else {
+            let saved = tokens
+            command = dnsSettingBuilder(input:arguments.first,arguments:arguments) ?? {
+                tokens = saved
+                return assignments(input:arguments.first,arguments:arguments)
+            }()
+        }
         _ = take(";")
         guard let command, take("}") else { return nil }
         return (name,command)
@@ -956,7 +992,6 @@ struct RouterCapabilities {
         let parsed = sources.count == modules.count + 1 && scanned.count == documents.count
         let valid = configs.count == documents.count
         let modes = configs.filter { $0.fields["AUTO_MODES"] != nil }
-        let bridges = configs.filter { $0.fields["bridge"] != nil || $0.fields["LTE_BRIDGE"] != nil }
         let commands = Set(sources.flatMap { Self.commands(in:$0) })
         func supports(_ command:String) -> Bool { commands.contains(command) }
         let modeCommand = supports("SET_BEARER_PREFERENCE")
@@ -976,9 +1011,12 @@ struct RouterCapabilities {
              nrBands:supports("WAN_PERFORM_NR5G_BAND_LOCK"),inspected:complete && parsed && !service.isEmpty,
              modeCommand:modeCommand,modes:bearerWrapper && parsedModes.isEmpty ? NetworkMode.documented : parsedModes,
              lteCell:supports("LTE_LOCK_CELL_SET"),nrCell:supports("NR5G_LOCK_CELL_SET"),
-             bridge:supports("OPERATION_MODE") && valid && bridges.count == 1 && bridges[0].bridge,
+             // Bridge stays blocked: OPERATION_MODE is only a generic
+             // pass-through in the reference, with no proven bridge
+             // vocabulary (no opMode/LTE_BRIDGE anywhere in service.js).
+             bridge:false,
              wan:supports("CONNECT_NETWORK") && supports("DISCONNECT_NETWORK"),
-             dns:supports("APN_PROC_EX"),reboot:supports("REBOOT_DEVICE"))
+             dns:supports("ROUTER_DNS_SETTING"),reboot:supports("REBOOT_DEVICE"))
     }
 }
 
@@ -998,77 +1036,40 @@ struct DNSChoice: Equatable {
     }
 }
 
-struct APNChange {
-    static let fields = "Current_index,m_profile_name,profile_name,apn_mode,pdp_type,pdp_type_roaming,wan_apn,wan_dial,apn_select,pdp_select,pdp_addr,ppp_auth_mode,ppp_username,ppp_passwd,ipv6_wan_apn,ipv6_pdp_type,ipv6_ppp_auth_mode,ipv6_ppp_username,ipv6_ppp_passwd,ipv6_dns_mode,ipv6_prefer_dns_manual,ipv6_standby_dns_manual,dns_mode,prefer_dns_manual,standby_dns_manual"
-    let save: [String:String]
-    let activate: [String:String]
+// The reference DNS command (setDnsSettings in service.js) is a single
+// unconditional ROUTER_DNS_SETTING write. It mirrors dns_mode into
+// ipv6_dns_mode and, only in manual mode, carries the four manual
+// addresses. The IPv6 pair is read back first and resent unchanged:
+// inventing or blanking it could silently change IPv6 DNS.
+struct DNSSetting {
+    static let fields = "dns_mode,prefer_dns_manual,standby_dns_manual,ipv6_dns_mode,ipv6_prefer_dns_manual,ipv6_standby_dns_manual"
+    let body: [String:String]
     private static func validIPv6(_ value:String) -> Bool {
         var address = in6_addr()
         return !value.utf8.contains(0) && value.withCString { inet_pton(AF_INET6,$0,&address) } == 1
     }
-    private static func validAPN(_ apn:String) -> Bool {
-        guard !apn.isEmpty else { return false }
-        return apn.split(separator:".",omittingEmptySubsequences:false).allSatisfy { label in
-            !label.isEmpty && label.utf8.count <= 63 && label.first != "-" && label.last != "-" &&
-            label.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }
-        }
-    }
-    private static func masked(_ value:String) -> Bool {
-        !value.isEmpty && value.allSatisfy { $0 == "*" || $0 == "•" || $0 == "●" }
-    }
-    private static func credentials(_ mode:String,_ user:String,_ password:String) -> Bool {
-        let user = user.trimmingCharacters(in:.whitespacesAndNewlines)
-        let password = password.trimmingCharacters(in:.whitespacesAndNewlines)
-        guard !masked(user), !masked(password) else { return false }
-        switch mode.lowercased() {
-        case "none": return true
-        case "pap","chap","pap_chap","pap_or_chap","auto": return !user.isEmpty && !password.isEmpty
-        default: return false
-        }
-    }
     init?(fields f: [String:String],dns:DNSChoice) {
-        switch f["pdp_select"]?.lowercased() {
-        case "manual","static":
-            guard let address = f["pdp_addr"], DNSChoice.validIPv4(address) else { return nil }
-        case nil,"","auto","dynamic": break
-        default: return nil
+        let mode = dns.automatic ? "auto" : "manual"
+        // Preserve the reported IPv6 mode instead of mirroring the
+        // IPv4 choice onto it; an unreported mode follows the choice.
+        let mode6 = f["ipv6_dns_mode"]?.lowercased()
+        guard mode6 == nil || ["auto","manual"].contains(mode6!) else { return nil }
+        var body = ["goformId":"ROUTER_DNS_SETTING","dns_mode":mode,"ipv6_dns_mode":mode6 ?? mode]
+        if !dns.automatic {
+            // Manual mode also writes the IPv6 manual pair, so the
+            // current values must be known and valid before sending.
+            guard let primary6 = f["ipv6_prefer_dns_manual"],
+                  let secondary6 = f["ipv6_standby_dns_manual"],
+                  primary6.isEmpty || Self.validIPv6(primary6),
+                  secondary6.isEmpty || Self.validIPv6(secondary6),
+                  !(primary6.isEmpty && secondary6.isEmpty) || mode6 == "auto"
+            else { return nil }
+            body["prefer_dns_manual"] = dns.primary
+            body["standby_dns_manual"] = dns.secondary
+            body["ipv6_prefer_dns_manual"] = primary6
+            body["ipv6_standby_dns_manual"] = secondary6
         }
-        guard f["apn_mode"]?.lowercased() == "manual", let rawIndex = f["Current_index"], let index = Int(rawIndex), (0...32).contains(index),
-              let name = [f["m_profile_name"],f["profile_name"]].compactMap({$0}).first(where:{
-                  !$0.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty && $0.rangeOfCharacter(from:.controlCharacters) == nil
-              }),
-              let pdp = f["pdp_type"], ["IP","IPv4"].contains(pdp),
-              let apn = f["wan_apn"], Self.validAPN(apn),
-              let auth = f["ppp_auth_mode"], !auth.isEmpty, let username = f["ppp_username"], let password = f["ppp_passwd"],
-              Self.credentials(auth,username,password) else { return nil }
-        // Dual-stack profiles are rejected: this flow sets IPv4 DNS
-        // only, and a silent partial change must never read as success.
-        // pdp_type_roaming is absent from this firmware's service.js,
-        // so it is neither required nor sent.
-        let dual = false
-        let v6Keys = ["ipv6_wan_apn","ipv6_pdp_type","ipv6_ppp_auth_mode","ipv6_ppp_username","ipv6_ppp_passwd","ipv6_dns_mode","ipv6_prefer_dns_manual","ipv6_standby_dns_manual"]
-        if dual {
-            guard v6Keys.allSatisfy({ f[$0] != nil }),
-                  let pdp6 = f["ipv6_pdp_type"], ["IPV6","IPV4V6"].contains(pdp6.uppercased()),
-                  ["ipv6_wan_apn","ipv6_ppp_auth_mode","ipv6_dns_mode"].allSatisfy({
-                    f[$0]?.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty == false
-                  }), let u = f["ipv6_ppp_username"], let p = f["ipv6_ppp_passwd"],
-                  Self.credentials(f["ipv6_ppp_auth_mode"] ?? "",u,p) else { return nil }
-            guard let apn6 = f["ipv6_wan_apn"], Self.validAPN(apn6),
-                  let primary = f["ipv6_prefer_dns_manual"], let secondary = f["ipv6_standby_dns_manual"],
-                  let mode = f["ipv6_dns_mode"]?.lowercased(), ["auto","manual"].contains(mode),
-                  (mode == "auto" && primary.isEmpty) || Self.validIPv6(primary),
-                  secondary.isEmpty || Self.validIPv6(secondary) else { return nil }
-        }
-        var body = ["goformId":"APN_PROC_EX","apn_action":"save","apn_mode":"manual","profile_name":name,
-                    "pdp_type":pdp,"wan_apn":apn,"index":String(index),
-                    "dns_mode":dns.automatic ? "auto" : "manual","prefer_dns_manual":dns.primary,"standby_dns_manual":dns.secondary]
-        for key in ["wan_dial","apn_select","pdp_select","pdp_addr","ppp_auth_mode","ppp_username","ppp_passwd"] + (dual ? v6Keys : []) {
-            if let value = f[key] { body[key] = value }
-        }
-        save = body
-        activate = ["goformId":"APN_PROC_EX","apn_action":"set_default","set_default_flag":"1","apn_mode":"manual",
-                    "pdp_type":pdp,"index":String(index)]
+        self.body = body
     }
 }
 struct ProbeSummary {
@@ -1121,7 +1122,7 @@ enum AdvancedCommand: Equatable, Identifiable {
         case .nrCell(let pci,let channel,let band,let scs,let clear):
             return (clear ? "" : "PCI \(pci) · ARFCN \(channel) · n\(band) · SCS \(scs)\n") + "قد يؤدي قفل الخلية إلى انقطاع الاتصال. تأكد من القيم ودعم إصدار الفيرموير."
         case .dns(let dns):
-            return (dns.automatic ? "DNS التلقائي" : dns.primary + (dns.secondary.isEmpty ? "" : " / " + dns.secondary)) + "\nيتطلب ملف APN يدويًا مكتملًا. لن يُحوّل التطبيق ملفًا تلقائيًا. قد ينقطع الإنترنت."
+            return (dns.automatic ? "DNS التلقائي" : dns.primary + (dns.secondary.isEmpty ? "" : " / " + dns.secondary)) + "\nيُرسل بأمر DNS المباشر المثبت في واجهة الراوتر، مع الحفاظ على إعداد DNS الخاص بـIPv6 كما هو. قد ينقطع الإنترنت مؤقتًا."
         case .bridge:
             return "قد تفقد الوصول إلى الراوتر وتحتاج اتصال Ethernet لتعيد وضع الراوتر. لا تستخدمه دون معرفة طريقة الاستعادة."
         case .resetBands:

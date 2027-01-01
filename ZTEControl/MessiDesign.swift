@@ -225,11 +225,13 @@ struct MessiBandChip: View {
     let tint: Color
     let chosen: Bool
     let active: Bool
+    var unverified = false
     let tap: () -> Void
     var body: some View {
         Button(action: tap) {
             HStack(spacing: 4) {
                 Text(name).font(.subheadline.bold().monospacedDigit()).lineLimit(1).minimumScaleFactor(0.7)
+                if unverified { Text("؟").font(.caption.bold()).accessibilityHidden(true) }
                 if active { Circle().fill(chosen ? Color.black.opacity(0.55) : tint).frame(width: 6, height: 6) }
             }
             .foregroundStyle(chosen ? Color.black : Color.white)
@@ -241,7 +243,7 @@ struct MessiBandChip: View {
             .shadow(color: chosen ? tint.opacity(0.45) : .clear, radius: 8)
         }.buttonStyle(.plain)
             .environment(\.layoutDirection, .leftToRight)
-            .accessibilityLabel(name + (active ? "، نشط" : ""))
+            .accessibilityLabel(name + (active ? "، نشط" : "") + (unverified ? "، دعم الفيرموير غير مؤكد" : ""))
             .accessibilityAddTraits(chosen ? .isSelected : [])
     }
 }
@@ -314,7 +316,7 @@ struct BandConfirmSheet: View {
             } else {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 74), spacing: 8)], spacing: 8) {
                     ForEach(choice.values.sorted(), id: \.self) { band in
-                        Text((nr ? "n" : "B") + String(band))
+                        Text((nr ? "n" : "B") + String(band) + (nr && RouterProtocol.unverifiedNRBands.contains(band) ? " ؟" : ""))
                             .font(.headline.monospacedDigit()).foregroundStyle(.black)
                             .frame(maxWidth: .infinity, minHeight: 44)
                             .background(tint, in: RoundedRectangle(cornerRadius: 13))

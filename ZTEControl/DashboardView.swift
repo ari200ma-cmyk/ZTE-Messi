@@ -104,7 +104,9 @@ struct DashboardView: View {
     private func confirmNote(_ item:BandRequest) -> String {
         let base = item.both ? "يُطبّق 4G ثم 5G بأمرين منفصلين، والدمج يقرره البرج."
             : "سيتغير اختيار " + item.draft.generation + " فقط."
-        return base + " قد ينقطع الإنترنت مؤقتًا، ويتحقق التطبيق من القناع بعد التطبيق."
+        let n40 = (item.both || item.draft.isNR) && item.draft.nr.values.contains(40)
+            ? " تنبيه: دعم الفيرموير لقفل n40 غير مؤكد." : ""
+        return base + " قد ينقطع الإنترنت مؤقتًا، ويتحقق التطبيق من القناع بعد التطبيق." + n40
     }
 
     // MARK: Status
@@ -118,7 +120,7 @@ struct DashboardView: View {
         else if connected { state = "بانتظار استعادة القراءة" }
         else if !wifiAvailable { state = "بانتظار شبكة لاسلكية" }
         else { state = "غير متصل بالراوتر" }
-        let generation = snapshot.liveNR ? "5G" : snapshot.liveLTE ? "4G" : "—"
+        let generation = fresh ? (snapshot.liveNR ? "5G" : snapshot.liveLTE ? "4G" : "—") : "—"
         let provider = fields["network_provider_fullname"] ?? fields["network_provider"]
         return VStack(alignment:.leading,spacing:12) {
             HStack(alignment:.top,spacing:10) {
@@ -170,12 +172,13 @@ struct DashboardView: View {
             LazyVGrid(columns:[GridItem(.adaptive(minimum:typeSize.isAccessibilitySize ? 150 : 76),spacing:8)],spacing:8) {
                 stat("التنزيل","arrow.down",fresh ? meter.down : nil,"Mbps")
                 stat("الرفع","arrow.up",fresh ? meter.up : nil,"Mbps")
-                stat("مدة الجلسة","clock",nil,nil,text:sessionText)
-                stat("حرارة الجهاز","thermometer.medium",nil,nil,text:temperatureText)
+                stat("مدة الجلسة","clock",nil,nil,text:fresh ? sessionText : nil)
+                stat("حرارة الجهاز","thermometer.medium",nil,nil,text:fresh ? temperatureText : nil)
             }
             if let probe = data.probe {
                 Text("زمن الرد " + (probe.summary.average.map(technicalNumber) ?? "—") + " ms · تذبذب " +
-                     (probe.summary.jitter.map(technicalNumber) ?? "—") + " ms")
+                     (probe.summary.jitter.map(technicalNumber) ?? "—") + " ms · " +
+                     probe.date.formatted(date:.omitted,time:.shortened))
                     .font(.caption).foregroundStyle(.secondary)
                     .accessibilityIdentifier("home-probe")
             } else {
@@ -185,7 +188,7 @@ struct DashboardView: View {
             if !connected && !store.busy {
                 if let profile = store.profiles.first, store.profiles.count == 1 {
                     Button("اتصال بـ " + profile.name) { Task { await store.connect(profile) } }
-                        .buttonStyle(.borderedProminent).tint(MessiDesign.accent).foregroundStyle(.black)
+                        .buttonStyle(.borderedProminent).controlSize(.large).tint(MessiDesign.accent).foregroundStyle(.black)
                         .frame(minHeight:44)
                 }
                 Button("الأجهزة والإعدادات") { store.tab = MessiTab.settings.rawValue }
@@ -233,9 +236,15 @@ struct DashboardView: View {
             HStack(spacing:8) {
                 modeButton("تلقائي",[.auto,.autoAlt,.networkAuto].first { modes.contains($0) },
                            selected:confirmed.map { [.auto,.autoAlt,.networkAuto].contains($0) } ?? false)
-                modeButton("5G NSA",modes.first { $0 == .nsa || $0 == .sa },
-                           selected:confirmed == .nsa || confirmed == .sa)
+                // The NSA button sends NSA only; SA is a different
+                // mode and must never hide behind this label.
+                modeButton("5G NSA",modes.contains(.nsa) ? .nsa : nil,
+                           selected:confirmed == .nsa)
                 modeButton("4G فقط",modes.first { $0 == .lte },selected:confirmed == .lte)
+            }
+            if confirmed == .sa {
+                Text("الوضع الحالي 5G SA فقط، وهو مختلف عن 5G NSA.")
+                    .font(.caption).foregroundStyle(.orange)
             }
             generationRow(nr:false)
             generationRow(nr:true)
@@ -282,6 +291,7 @@ struct DashboardView: View {
             VStack(alignment:.leading,spacing:2) {
                 Text("شبكة " + (nr ? "5G" : "4G")).font(.subheadline.weight(.semibold))
                 Text(active.isEmpty ? "لا تردد نشط مبلّغ" :
+                     (store.readingFresh ? "" : "آخر قراءة: ") +
                      active.map { (nr ? "n" : "B") + String($0) }.joined(separator:" • "))
                     .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                     .environment(\.layoutDirection,.leftToRight)
@@ -370,8 +380,9 @@ struct DashboardView: View {
                                     count:typeSize.isAccessibilitySize ? 3 : 5),spacing:8) {
                 ForEach(bands,id:\.self) { band in
                     MessiBandChip(name:(nr ? "n" : "B") + String(band),tint:tint,
+                                  unverified:nr && RouterProtocol.unverifiedNRBands.contains(band),
                                   chosen:choice.values.contains(band),
-                                  active:BandAudit.activity(snapshot,nr:nr,band:band) == .active) {
+                                  active:store.readingFresh && BandAudit.activity(snapshot,nr:nr,band:band) == .active) {
                         var next = choice; next.toggle(band); setChoice(nr:nr,next)
                     }.accessibilityIdentifier("band-home-" + (nr ? "n" : "B") + String(band))
                 }
@@ -506,7 +517,7 @@ struct DashboardView: View {
             NavigationLink { AimingView(store:store) } label: {
                 quickTile("توجيه الأنتينا",MessiDesign.Symbol.antenna,MessiDesign.accent)
             }.accessibilityIdentifier("home-aim")
-            Button { store.tab = MessiTab.cells.rawValue } label: {
+            NavigationLink { CellsView(store:store,initialSection:1) } label: {
                 quickTile("الخلايا المجاورة",MessiDesign.Symbol.cells,MessiDesign.nr)
             }.accessibilityIdentifier("home-cells")
             Button { store.tab = MessiTab.services.rawValue } label: {

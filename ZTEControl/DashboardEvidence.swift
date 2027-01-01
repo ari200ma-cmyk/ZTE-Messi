@@ -20,7 +20,7 @@ struct DashboardEvidence {
         }
         primary = MeasuredCell.current(fields).filter { $0.active && !$0.secondary }
         if let context = GameContext(fields) {
-            probe = records.filter { $0.context == context && !$0.samples.isEmpty }.max { $0.date < $1.date }
+            probe = records.filter { $0.context == context && !$0.samples.isEmpty && (0...3600).contains(now.timeIntervalSince($0.date)) }.max { $0.date < $1.date }
         } else {
             probe = nil
         }

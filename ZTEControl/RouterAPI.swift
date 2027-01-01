@@ -15,7 +15,7 @@ enum RouterError: LocalizedError {
         case .wrongPassword: return "كلمة مرور الإدارة غير صحيحة. لن يُعاد تسجيل الدخول تلقائيًا حتى لا يُقفل الدخول."
         case .loginLocked(let detail): return "دخول الإدارة مقفل مؤقتًا بعد محاولات فاشلة. \(detail) انتظر انتهاء القفل ثم اتصل يدويًا."
         case .noSession: return "لا توجد جلسة إدارة مؤكدة. أعد الاتصال."
-        case .activationInterrupted: return "قُبل حفظ الملف وانقطع الاتصال أثناء التفعيل. تحقّق من APN قبل أي محاولة أخرى."
+        case .activationInterrupted: return "انقطع الاتصال أثناء تغيير DNS. تحقّق من القراءة قبل أي محاولة أخرى."
         case .dispatchedUnconfirmed: return "أُرسل الطلب ولم يتأكد تنفيذه. تحقّق من حالة الراوتر قبل تكراره؛ لم يُعاد إرساله تلقائيًا."
         case .rejected(let reason): return "لم يؤكد الراوتر نجاح العملية: \(reason). تحقق قبل تكرارها."
         case .unsupported: return "لم تعلن واجهة الفيرموير عن هذا الأمر بصيغته المعروفة."
@@ -41,6 +41,9 @@ struct RouterProtocol {
     // n40 is a separately documented Saudi NR band absent from the script's AUTO list.
     // Manual selection uses the same comma-separated lock format; firmware support remains unverified.
     static let nrBands = (nrAutoBands + [40]).sorted()
+    // NR bands whose firmware lock support is unproven; the UI labels
+    // them instead of presenting them as confirmed.
+    static let unverifiedNRBands: Set<Int> = [40]
     // Saudi presets are suggestions; selecting one never sends a router command.
     // Sources: ITU workshop (2022), CST auction (2024), observed STC n77.
     static let saudiNRCores: [String: Set<Int>] = [
@@ -497,11 +500,44 @@ actor RouterAPI {
         invalidateSession()
         session.invalidateAndCancel()
     }
-    private func request(write:Bool, values:Fields, isLogin:Bool = false, onDispatch:(() -> Void)? = nil) async throws -> Fields {
+    // Best-effort LOGOUT, proven in the reference (logout builds
+    // {isTest,goformId:"LOGOUT"} and posts it signed like any write).
+    // Never re-logs in to log out, never retries, and every failure is
+    // swallowed: the local disconnect that follows always runs. The
+    // confirmed-write authorization is bypassed because ending the
+    // session is not a settings change; identity is still re-proved
+    // from the token read before anything is sent.
+    func logoutBestEffort() async {
+        guard authenticated, targetVerified, !stok.isEmpty else { return }
+        let expected = identity
+        let work = Task {
+            let token = try await self.read("wa_inner_version,cr_version")
+            let inner = [token["wa_inner_version"],expected["wa_inner_version"]]
+                .compactMap { $0 }
+                .first { !$0.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty }
+            guard let inner else { return }
+            if let expectedInner = expected["wa_inner_version"],
+               inner.trimmingCharacters(in:.whitespacesAndNewlines) != expectedInner { return }
+            let firmware = token["cr_version"] ?? expected["cr_version"] ?? ""
+            if let expectedCR = expected["cr_version"], !firmware.isEmpty, !expectedCR.isEmpty,
+               firmware != expectedCR { return }
+            let rd = (try await self.read("RD",multiData:false))["RD"] ?? ""
+            guard !rd.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else { return }
+            var body = ["goformId":"LOGOUT","isTest":"false"]
+            body["AD"] = RouterProtocol.actionToken(inner:inner,firmware:firmware,rd:rd)
+            _ = try await self.request(write:true,values:body,bypassAuthorization:true)
+        }
+        // Cap the whole attempt so a hung router cannot stall the
+        // disconnect; the local teardown invalidates the session anyway.
+        let timeout = Task { try? await Task.sleep(for:.seconds(3)); work.cancel() }
+        _ = await work.result
+        timeout.cancel()
+    }
+    private func request(write:Bool, values:Fields, isLogin:Bool = false, bypassAuthorization:Bool = false, onDispatch:(() -> Void)? = nil) async throws -> Fields {
         try Task.checkCancellation()
         let original = generation
         let revision = authorizationRevision
-        if write && !isLogin, let authorization {
+        if write && !isLogin && !bypassAuthorization, let authorization {
             let allowed = await authorization()
             guard generation == original else { throw RouterError.noSession }
             guard allowed, revision == authorizationRevision else {
@@ -533,7 +569,7 @@ actor RouterAPI {
             req.httpBody = Data(RouterProtocol.form(values).utf8)
         }
         req.httpShouldHandleCookies = false
-        if write && !isLogin { try requireFreshAuthorization() }
+        if write && !isLogin && !bypassAuthorization { try requireFreshAuthorization() }
         let data: Data
         let response: URLResponse
         #if os(macOS)
@@ -772,7 +808,7 @@ actor RouterAPI {
             // differently scoped and flip without a bearer change.
             relevant = ["net_select"]
         case "LTE_LOCK_CELL_SET","NR5G_LOCK_CELL_SET","CONNECT_NETWORK",
-             "OPERATION_MODE","APN_PROC_EX","REBOOT_DEVICE":
+             "OPERATION_MODE","ROUTER_DNS_SETTING","REBOOT_DEVICE":
             relevant = []
         default: relevant = Self.radioKeys
         }
@@ -904,7 +940,7 @@ actor RouterAPI {
         // re-login; reboot and APN activation may not. A rejected
         // reply is not resent: AD has one form (MD5) on this model.
         let idempotent = ["BAND_SELECT","WAN_PERFORM_NR5G_BAND_LOCK","SET_BEARER_PREFERENCE",
-                          "LTE_LOCK_CELL_SET","NR5G_LOCK_CELL_SET","CONNECT_NETWORK","DISCONNECT_NETWORK","OPERATION_MODE"].contains(command)
+                          "LTE_LOCK_CELL_SET","NR5G_LOCK_CELL_SET","CONNECT_NETWORK","DISCONNECT_NETWORK","OPERATION_MODE","ROUTER_DNS_SETTING"].contains(command)
         var recovered = false
         var everDispatched = false
         while true {
@@ -1100,19 +1136,14 @@ actor RouterAPI {
         guard reply["result"] == "success" else { throw RouterError.rejected("رفض أو رد غير معروف") }
     }
     func setDNS(_ dns: DNSChoice, shouldContinue: @Sendable () async -> Bool) async throws {
-        // The APN profile read comes before any write, so recover a
-        // dropped session first like every other command path does.
+        // Read the current DNS fields first (the IPv6 pair is resent
+        // unchanged), recovering a dropped session like every command.
         try await ensureSession()
         guard advancedCapabilities.dns, authenticated, targetVerified else { throw RouterError.unsupported }
-        let profile = try await read(APNChange.fields)
-        guard let change = APNChange(fields:profile,dns:dns) else { throw RouterError.invalidConfiguration }
+        let current = try await read(DNSSetting.fields)
+        guard let change = DNSSetting(fields:current,dns:dns) else { throw RouterError.invalidConfiguration }
         guard await shouldContinue() else { throw CancellationError() }
-        try await action(change.save)
-        guard await shouldContinue() else { throw RouterError.rejected("حُفظ الملف؛ لم يُطلب تفعيله لأن الاتصال أو حالة التطبيق تغيرت.") }
-        do { try await action(change.activate) }
-        catch RouterError.incompatibleDevice { throw RouterError.incompatibleDevice }
-        catch is URLError { throw RouterError.activationInterrupted }
-        catch { throw RouterError.rejected("قُبل حفظ الملف، ولم يتأكد تفعيله. راجع إعدادات APN قبل المحاولة.") }
+        try await action(change.body)
     }
     func connectWAN(_ connect:Bool) async throws {
         guard advancedCapabilities.wan else { throw RouterError.unsupported }

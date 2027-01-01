@@ -442,7 +442,7 @@ enum Credentials {
         epoch += 1
         let original = epoch
         stopPolling()
-        if let old = api { await old.disconnect() }
+        if let old = api { await old.logoutBestEffort(); await old.disconnect() }
         guard validEpoch(original) else { return }
         api = nil; connected = nil; fields = [:]; details = [:]; lastUpdate = nil; combinedResult = ""; bandResult = ""; failedReads = 0; lastRequestMetrics = nil
         consecutiveRecoveries = 0; publishesSinceRecovery = 0
@@ -477,7 +477,7 @@ enum Credentials {
         busy = true; defer { busy = false }
         epoch += 1
         stopPolling()
-        if let old = api { await old.disconnect() }
+        if let old = api { await old.logoutBestEffort(); await old.disconnect() }
         api = nil; connected = nil; fields = [:]; details = [:]; lastUpdate = nil; combinedResult = ""; bandResult = ""; failedReads = 0; lastRequestMetrics = nil
         consecutiveRecoveries = 0; publishesSinceRecovery = 0
         resetAdvanced()
@@ -636,12 +636,32 @@ enum Credentials {
                 combinedResult = "لم يُرسل الطلب: اختر ترددات 4G و5G أو التلقائي لكل جيل أولًا."
                 return
             }
-            await changeCombined(lte:request.draft.lte.values, lteAuto:request.draft.lte.automatic,
-                                 nr:request.draft.nr.values, nrAuto:request.draft.nr.automatic)
+            // Never resend a generation whose draft already matches
+            // the router-reported configured mask.
+            let lteChanged = !request.draft.lte.matchesConfigured(nr:false,fields:fields)
+            let nrChanged = !request.draft.nr.matchesConfigured(nr:true,fields:fields)
+            if !lteChanged && !nrChanged {
+                combinedResult = "لا تغيير عن القناع المضبوط؛ لم يُرسل أي أمر."
+                return
+            }
+            if lteChanged && nrChanged {
+                await changeCombined(lte:request.draft.lte.values, lteAuto:request.draft.lte.automatic,
+                                     nr:request.draft.nr.values, nrAuto:request.draft.nr.automatic)
+            } else if lteChanged {
+                await changeBands(nr:false,bands:request.draft.lte.values,auto:request.draft.lte.automatic)
+                combinedResult = bandResult + " (5G دون تغيير، لم يُرسل.)"
+            } else {
+                await changeBands(nr:true,bands:request.draft.nr.values,auto:request.draft.nr.automatic)
+                combinedResult = bandResult + " (4G دون تغيير، لم يُرسل.)"
+            }
         } else {
             let choice = request.draft.current
             guard choice.valid else {
                 bandResult = "لم يُرسل الطلب: اختر ترددًا واحدًا على الأقل أو التلقائي أولًا."
+                return
+            }
+            guard !choice.matchesConfigured(nr:request.draft.isNR,fields:fields) else {
+                bandResult = "لا تغيير عن القناع المضبوط؛ لم يُرسل أي أمر."
                 return
             }
             await changeBands(nr:request.draft.isNR,bands:choice.values,auto:choice.automatic)
@@ -1055,7 +1075,6 @@ enum Credentials {
         case is URLError, RouterError.activationInterrupted: interruptReading()
         default: break
         }
-        // setDNS can wrap an expired session in a partial-save error.
         // Only end the connection when the transport session is actually
         // gone. A session-flavoured error while the session is still alive
         // (for example a rejected write the router answered) interrupts
@@ -1406,6 +1425,14 @@ struct BandChoice: Equatable {
     func title(_ nr: Bool) -> String {
         if automatic { return "تلقائي" }
         return values.sorted().map { (nr ? "n" : "B") + String($0) }.joined(separator:" + ")
+    }
+    // True only when the router-reported configured mask is known and
+    // already equals this choice; unknown masks are never claimed
+    // unchanged, so the command is still sent.
+    func matchesConfigured(nr:Bool,fields:[String:String]) -> Bool {
+        guard valid, let configured = BandAudit.configured(RadioSnapshot(fields:fields),nr:nr) else { return false }
+        let wanted = automatic ? Set(nr ? RouterProtocol.nrAutoBands : RouterProtocol.lteBands) : values
+        return configured == wanted
     }
     mutating func toggle(_ value: Int) {
         restoreSource = nil

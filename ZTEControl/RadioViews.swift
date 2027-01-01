@@ -104,6 +104,9 @@ struct CarrierList: View {
         ScrollView {
             VStack(alignment:.leading,spacing:12) {
                 let cells = MeasuredCell.current(store.fields)
+                if !cells.isEmpty && !store.readingFresh {
+                    Text("قراءة سابقة · القيم أدناه ليست لحظية").font(.caption).foregroundStyle(.orange)
+                }
                 if cells.isEmpty { Text("لا توجد قراءة حالية للحوامل").surface() }
                 ForEach(cells) { cell in
                     VStack(alignment:.leading,spacing:12) {
@@ -207,7 +210,7 @@ struct AimingView: View {
             HStack(alignment:.center,spacing:14) {
                 VStack(alignment:.leading,spacing:6) {
                     HStack(spacing:8) {
-                        Text("قوة الإشارة الآن").font(.subheadline.weight(.semibold))
+                        Text(store.readingFresh || DashboardFixture.enabled ? "قوة الإشارة الآن" : "قوة الإشارة في آخر قراءة").font(.subheadline.weight(.semibold))
                         if store.readingFresh || DashboardFixture.enabled {
                             MessiStatusPill(text:"مباشر",tint:tint)
                         }
@@ -254,9 +257,11 @@ struct AimingView: View {
                       systemImage:aiming ? "stop.fill" : "play.fill")
                     .font(.headline).frame(maxWidth:.infinity,minHeight:54)
             }.buttonStyle(ApplyBandStyle(tint:MessiDesign.accent))
-                .disabled(cell == nil && !aiming)
+                .disabled((cell == nil || (!store.readingFresh && !DashboardFixture.enabled)) && !aiming)
                 .accessibilityIdentifier("aim-start-stop")
-            Text(aiming ? "جارٍ البحث المباشر عن أفضل إشارة؛ حرّك الأنتينا ببطء."
+            Text(!store.readingFresh && !DashboardFixture.enabled
+                 ? "بانتظار قراءة حديثة قبل بدء التوجيه."
+                 : aiming ? "جارٍ البحث المباشر عن أفضل إشارة؛ حرّك الأنتينا ببطء."
                         : "سيبدأ البحث المباشر عن أفضل اتجاه من قراءات الراوتر.")
                 .font(.caption).foregroundStyle(.secondary)
         }.glowCard(tint:tint)
@@ -460,7 +465,7 @@ struct CellsView: View {
                 }
                 if visibleRows.isEmpty { Text("لا توجد بيانات مطابقة").glowCard(tint:MessiDesign.warning) }
                 ForEach(Array(visibleRows.enumerated()),id:\.element.id) { index,row in
-                    cellCard(row,best:index == 0 && !recentFirst && row.metrics[metric] != nil)
+                    cellCard(row,best:index == 0 && !recentFirst && row.metrics[metric] != nil && (section >= 2 || store.readingFresh))
                 }
                 if !store.capabilities.lteCell {
                     Text("لإتاحة القفل عند دعمه، افحص توافق الفيرموير من قسم «التحكم بالراوتر» في شاشة خدمات.")
@@ -491,12 +496,15 @@ struct CellsView: View {
                         Text(store.connected == nil ? "اتصل بالراوتر لقراءة الخلايا" : "من آخر قراءة مبلّغة")
                             .font(.caption).foregroundStyle(.secondary)
                     }
+                    if section < 2 && store.connected != nil && !store.readingFresh {
+                        Text("قراءة سابقة · ليست لحظية").font(.caption).foregroundStyle(.orange)
+                    }
                 }
                 Spacer()
                 Button { if section == 1 { if store.canScanNeighbors { store.startScan() } } else { section = 1 } } label: {
                     VStack(spacing:3) {
                         Image(systemName:"arrow.clockwise")
-                        Text("تحديث").font(.caption2.weight(.semibold))
+                        Text(section == 1 ? "تحديث" : "المجاورة").font(.caption2.weight(.semibold))
                     }.frame(width:56,height:56)
                 }.foregroundStyle(MessiDesign.accent)
                     .accessibilityIdentifier("cells-refresh")
@@ -610,6 +618,7 @@ struct CellsView: View {
                     Label("قفل الخلية",systemImage:"lock").font(.subheadline.weight(.semibold))
                         .frame(maxWidth:.infinity,minHeight:46)
                 }.buttonStyle(.bordered).tint(tint)
+                    .accessibilityLabel("قفل الخلية PCI \(p) قناة \(ch)")
                     .disabled(!store.canApply || (p == 0 && ch == 0) || (section == 1 && !store.canLockNeighbor(row.id)))
             } else if row.generation == 5 {
                 Text(store.capabilities.nrCell ? "قفل 5G من خدمات ← قفل الخلية"
@@ -665,7 +674,7 @@ struct GamingView: View {
                 HStack {
                     Button("Ping / ICMP") { selected = nil; store.runProbe(.icmp,label:label) }
                     Button("TCP") { selected = nil; store.runProbe(.tcp,label:label) }
-                }.buttonStyle(.bordered).disabled(!store.ready)
+                }.buttonStyle(.bordered).controlSize(.large).disabled(!store.ready)
             }
             if let reason = probeLockReason {
                 Text(reason).font(.caption).foregroundStyle(.orange).accessibilityIdentifier("probe-lock-reason")
