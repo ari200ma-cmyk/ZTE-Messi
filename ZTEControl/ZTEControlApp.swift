@@ -247,17 +247,17 @@ struct ContentView: View {
         return VStack(alignment:.leading,spacing:12) {
             HStack {
                 MessiSectionHeader(title:"حالة الجلسة",icon:"checkmark.shield",tint:MessiDesign.accent)
-                if connected { MessiStatusPill(text:"نشط") }
+                if connected && store.readOnlyReason == nil { MessiStatusPill(text:"نشط") }
             }
             HStack(spacing:10) {
                 Image(systemName:"person.circle").font(.title2).foregroundStyle(.secondary)
                 VStack(alignment:.leading,spacing:2) {
-                    Text(connected ? "جلسة آمنة" : "لا جلسة").font(.headline)
-                    Text(connected ? "تم تسجيل الدخول بنجاح" : "اتصل بالراوتر لبدء جلسة الإدارة")
+                    Text(connected ? (store.readOnlyReason == nil ? "جلسة آمنة" : "جلسة غير مؤكدة") : "لا جلسة").font(.headline)
+                    Text(connected ? (store.readOnlyReason ?? "تم تسجيل الدخول بنجاح") : "اتصل بالراوتر لبدء جلسة الإدارة")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
-                if connected { MessiStatusPill(text:"متصل بالراوتر") }
+                if connected && store.readOnlyReason == nil { MessiStatusPill(text:"متصل بالراوتر") }
             }.padding(12).background(MessiDesign.tile,in:RoundedRectangle(cornerRadius:15))
             LazyVGrid(columns:[GridItem(.adaptive(minimum:110),spacing:8)],spacing:8) {
                 settingStat("مدة الجلسة",sessionDuration)
@@ -320,9 +320,6 @@ struct ContentView: View {
             NavigationLink { AdvancedView(store:store,controlsFirst:true,fromDeviceList:true) } label: {
                 Label("إدارة الراوتر",systemImage:MessiDesign.Symbol.settings).frame(minHeight:44)
             }.accessibilityIdentifier("router-management")
-            NavigationLink { AdvancedView(store:store) } label: {
-                Label("السجل والتشخيص المتقدم",systemImage:MessiDesign.Symbol.signal).frame(minHeight:44)
-            }
         }.glowCard(tint:MessiDesign.violet)
     }
 
@@ -396,7 +393,7 @@ struct ServicesView: View {
                 }
                 serviceRow("إعدادات APN","إعدادات نقطة الوصول للشبكة","simcard",MessiDesign.violet,
                            badge:store.fields["network_provider_fullname"],
-                           blocked:store.capabilities.dns ? nil : "القراءة فقط حتى إثبات التعديل") {
+                           blocked:"قراءة فقط؛ التعديل من لوحة الراوتر") {
                     AdvancedView(store:store,controlsFirst:true)
                 }
                 serviceRow("وضع الشبكة","تبديل 4G و5G والتلقائي","network",MessiDesign.accent,
@@ -428,6 +425,7 @@ struct ServicesView: View {
                            badge:nil,blocked:nil) { AdvancedView(store:store,controlsFirst:true) }
                 serviceRow("السجل والتشخيص","تاريخ الإشارة وتقرير منقّح قابل للمشاركة","stethoscope",MessiDesign.pink,
                            badge:nil,blocked:nil) { AdvancedView(store:store) }
+                    .accessibilityIdentifier("service-diagnostics")
                 restartCard
                 if store.connected == nil {
                     Button("الأجهزة والإعدادات") { store.tab = MessiTab.settings.rawValue }

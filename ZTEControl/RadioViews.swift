@@ -189,7 +189,7 @@ struct AimingView: View {
                 Text("حرّك الراوتر ببطء وقارن القراءات. السهم يوضح الفرق عن القراءة السابقة، ولا يحدد اتجاه البرج. ينقطع الرسم إذا غابت القراءة أو تغيّرت الخلية.")
                     .font(.footnote).foregroundStyle(.secondary)
             }.padding(.horizontal,16).padding(.top,8).padding(.bottom,16)
-        }.background(MessiDesign.canvas).navigationTitle("توجيه الأنتينا").navigationBarTitleDisplayMode(.inline)
+        }.background(MessiDesign.canvas).navigationTitle("").navigationBarTitleDisplayMode(.inline)
         .onChange(of:store.lastUpdate) { _ in
             guard aiming else { return }
             let cells = MeasuredCell.current(store.fields).filter { $0.active && !$0.secondary }
@@ -254,6 +254,7 @@ struct AimingView: View {
                       systemImage:aiming ? "stop.fill" : "play.fill")
                     .font(.headline).frame(maxWidth:.infinity,minHeight:54)
             }.buttonStyle(ApplyBandStyle(tint:MessiDesign.accent))
+                .disabled(cell == nil && !aiming)
                 .accessibilityIdentifier("aim-start-stop")
             Text(aiming ? "جارٍ البحث المباشر عن أفضل إشارة؛ حرّك الأنتينا ببطء."
                         : "سيبدأ البحث المباشر عن أفضل اتجاه من قراءات الراوتر.")
@@ -271,7 +272,7 @@ struct AimingView: View {
                 Text(value.map(technicalNumber) ?? "—").font(.title2.bold().monospacedDigit())
                 Text(unit).font(.caption).foregroundStyle(.secondary)
             }.environment(\.layoutDirection,.leftToRight)
-            ProgressView(value:gaugeFraction(value)).tint(tint)
+            ProgressView(value:title == "SINR" ? min(1,max(0,((value ?? -5) + 5) / 30)) : gaugeFraction(value)).tint(tint)
                 .environment(\.layoutDirection,.leftToRight)
         }.frame(maxWidth:.infinity,alignment:.leading).padding(12)
             .background(MessiDesign.tile,in:RoundedRectangle(cornerRadius:15))
@@ -280,7 +281,7 @@ struct AimingView: View {
     private var guidance: some View {
         VStack(alignment:.leading,spacing:10) {
             MessiSectionHeader(title:"حرّك الأنتينا ببطء",icon:"hand.tap",tint:MessiDesign.nr)
-            Text("دوّر الجهاز يمينًا ويسارًا ببطء وتوقف عند أعلى قوة إشارة. راقب المؤشر حتى يتحول إلى الأخضر.")
+            Text("دوّر الجهاز يمينًا ويسارًا ببطء وتوقف عند أعلى قوة إشارة يبلغها المؤشر.")
                 .font(.footnote).foregroundStyle(.secondary)
             ForEach(Array(["وجّه الأنتينا","راقب تغيّر الإشارة","ثبّت عند الأفضل"].enumerated()),id:\.offset) { index,step in
                 HStack(spacing:10) {
@@ -459,7 +460,7 @@ struct CellsView: View {
                 }
                 if visibleRows.isEmpty { Text("لا توجد بيانات مطابقة").glowCard(tint:MessiDesign.warning) }
                 ForEach(Array(visibleRows.enumerated()),id:\.element.id) { index,row in
-                    cellCard(row,best:index == 0 && !recentFirst)
+                    cellCard(row,best:index == 0 && !recentFirst && row.metrics[metric] != nil)
                 }
                 if !store.capabilities.lteCell {
                     Text("لإتاحة القفل عند دعمه، افحص توافق الفيرموير من قسم «التحكم بالراوتر» في شاشة خدمات.")
@@ -492,7 +493,7 @@ struct CellsView: View {
                     }
                 }
                 Spacer()
-                Button { section = 1 } label: {
+                Button { if section == 1 { if store.canScanNeighbors { store.startScan() } } else { section = 1 } } label: {
                     VStack(spacing:3) {
                         Image(systemName:"arrow.clockwise")
                         Text("تحديث").font(.caption2.weight(.semibold))
@@ -526,7 +527,7 @@ struct CellsView: View {
                 chip("5G",generation == 5) { generation = 5 }
                 chip("4G",generation == 4) { generation = 4 }
                 chip("أفضل تغطية",metric == .rsrp && !recentFirst) { metric = .rsrp; recentFirst = false }
-                chip("أقل تشويش",metric == .sinr && !recentFirst) {
+                chip("أقل تشويش",(metric == .sinr || metric == .rsrq) && !recentFirst) {
                     metric = (section == 1 || section == 3) ? .rsrq : .sinr; recentFirst = false
                 }
             }.padding(.vertical,2)

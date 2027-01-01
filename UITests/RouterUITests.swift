@@ -264,6 +264,7 @@ final class RouterUITests: XCTestCase {
         for scenario in ["-conflict","-lte-plus"] {
             let app = launch(["-offline-radio",scenario])
             XCTAssertTrue(app.buttons["home-aim"].waitForExistence(timeout:10))
+            show(app,app.buttons["home-aim"])
             app.buttons["home-aim"].tap()
             XCTAssertTrue(app.staticTexts["aim-header-4G"].waitForExistence(timeout:5))
             app.swipeUp()
@@ -381,7 +382,7 @@ final class RouterUITests: XCTestCase {
         let services = app.buttons["nav-services"]
         XCTAssertTrue(services.waitForExistence(timeout:8))
         services.tap()
-        let advanced = app.buttons["السجل والتشخيص"]
+        let advanced = app.buttons["service-diagnostics"]
         for _ in 0..<8 {
             if advanced.isHittable { break }
             app.swipeUp()

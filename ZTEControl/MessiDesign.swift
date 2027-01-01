@@ -257,6 +257,7 @@ struct BandConfirmSheet: View {
     let cancel: () -> Void
     @Environment(\.dismiss) private var dismiss
     var body: some View {
+        ScrollView {
         VStack(spacing: 18) {
             Image(systemName: "checkmark.square")
                 .font(.system(size: 44)).foregroundStyle(MessiDesign.accent)
@@ -288,6 +289,7 @@ struct BandConfirmSheet: View {
                     .accessibilityIdentifier("cancel-apply-bands")
             }
         }.padding(24)
+        }
             .frame(maxWidth: .infinity)
             .background(MessiDesign.panel)
             .environment(\.layoutDirection, .rightToLeft)

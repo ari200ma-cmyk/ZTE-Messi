@@ -11,7 +11,10 @@ struct DashboardView: View {
     @State private var draft = BandDraft()
     @State private var request: BandRequest?
     @State private var modeRequest: AdvancedRequest?
-    @State private var seededEpoch = -1
+    @State private var seededLTEEpoch = -1
+    @State private var seededNREpoch = -1
+    @State private var seededLTE: BandChoice?
+    @State private var seededNR: BandChoice?
     @State private var notice = ""
     @AppStorage("messi.dashboard.professional") private var professional = false
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -83,7 +86,7 @@ struct DashboardView: View {
         .onAppear { seedDraft() }
         .onChange(of:store.lastUpdate) { _ in seedDraft() }
         .onChange(of:store.connected?.id) { _ in
-            request = nil; modeRequest = nil; notice = ""; seededEpoch = -1
+            request = nil; modeRequest = nil; notice = ""; seededLTEEpoch = -1; seededNREpoch = -1; seededLTE = nil; seededNR = nil
             if store.connected == nil { draft = BandDraft() }
         }
         .task(id:store.connected?.id) {
@@ -228,9 +231,10 @@ struct DashboardView: View {
                 Text("تبديل 4G و5G").font(.caption).foregroundStyle(.secondary)
             }
             HStack(spacing:8) {
-                modeButton("تلقائي",[.auto,.autoAlt,.networkAuto,.nsa].first { modes.contains($0) },
-                           selected:confirmed.map { [.auto,.autoAlt,.networkAuto,.nsa].contains($0) } ?? false)
-                modeButton("5G فقط",modes.first { $0 == .sa },selected:confirmed == .sa)
+                modeButton("تلقائي",[.auto,.autoAlt,.networkAuto].first { modes.contains($0) },
+                           selected:confirmed.map { [.auto,.autoAlt,.networkAuto].contains($0) } ?? false)
+                modeButton("5G NSA",modes.first { $0 == .nsa || $0 == .sa },
+                           selected:confirmed == .nsa || confirmed == .sa)
                 modeButton("4G فقط",modes.first { $0 == .lte },selected:confirmed == .lte)
             }
             generationRow(nr:false)
@@ -296,8 +300,12 @@ struct DashboardView: View {
             HStack {
                 MessiSectionHeader(title:"قفل الترددات",icon:MessiDesign.Symbol.bands,tint:MessiDesign.accent)
                 Button {
-                    seedDraft(force:true)
-                    notice = "أُعيد الاختيار إلى القناع المضبوط"
+                    if store.connected != nil, BandAudit.configured(snapshot,nr:false) != nil || BandAudit.configured(snapshot,nr:true) != nil {
+                        seedDraft(force:true)
+                        notice = "أُعيد الاختيار إلى القناع المضبوط"
+                    } else {
+                        notice = "لا قناع مضبوط معروف بعد؛ اتصل بالراوتر وانتظر قراءة حديثة."
+                    }
                 } label: {
                     Label("إعادة تعيين",systemImage:"arrow.counterclockwise").font(.caption.weight(.semibold))
                 }.foregroundStyle(MessiDesign.nr).frame(minHeight:44)
@@ -388,19 +396,31 @@ struct DashboardView: View {
 
     private func seedDraft(force:Bool = false) {
         guard store.connected != nil, store.lastUpdate != nil else { return }
-        if force { seededEpoch = -1; draft = BandDraft() }
-        guard seededEpoch != store.epoch else { return }
-        var seeded = true
-        for nr in [false,true] {
-            let current = nr ? draft.nr : draft.lte
-            if current.valid { continue }
-            if let configured = BandAudit.configured(snapshot,nr:nr), !configured.isEmpty,
-               configured.isSubset(of:Set(nr ? RouterProtocol.nrBands : RouterProtocol.lteBands)) {
-                if nr { draft.nr = BandChoice(values:configured) }
-                else { draft.lte = BandChoice(values:configured) }
-            } else { seeded = false }
+        if force {
+            seededLTEEpoch = -1; seededNREpoch = -1; seededLTE = nil; seededNR = nil
+            draft = BandDraft()
         }
-        if seeded || draft.lte.valid || draft.nr.valid { seededEpoch = store.epoch }
+        for nr in [false,true] {
+            let epoch = nr ? seededNREpoch : seededLTEEpoch
+            let seededChoice = nr ? seededNR : seededLTE
+            let current = nr ? draft.nr : draft.lte
+            guard let configured = BandAudit.configured(snapshot,nr:nr), !configured.isEmpty,
+                  configured.isSubset(of:Set(nr ? RouterProtocol.nrBands : RouterProtocol.lteBands))
+            else { continue }
+            let configuredChoice = BandChoice(values:configured)
+            // Reseed when never seeded this epoch, or when the draft
+            // still equals the previously seeded mask but the router
+            // mask changed (applied from the full band manager).
+            let stale = epoch == store.epoch && seededChoice != nil &&
+                current == seededChoice && configuredChoice != seededChoice
+            guard epoch != store.epoch || stale else { continue }
+            if epoch != store.epoch && current.valid && seededChoice == nil { 
+                if nr { seededNREpoch = store.epoch } else { seededLTEEpoch = store.epoch }
+                continue
+            }
+            if nr { draft.nr = configuredChoice; seededNR = configuredChoice; seededNREpoch = store.epoch }
+            else { draft.lte = configuredChoice; seededLTE = configuredChoice; seededLTEEpoch = store.epoch }
+        }
     }
 
     // MARK: Active + quality
