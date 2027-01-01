@@ -267,7 +267,7 @@ struct ContentView: View {
                 if connected && store.readOnlyReason == nil { MessiStatusPill(text:"متصل بالراوتر") }
             }.padding(12).background(MessiDesign.tile,in:RoundedRectangle(cornerRadius:15))
             LazyVGrid(columns:[GridItem(.adaptive(minimum:110),spacing:8)],spacing:8) {
-                settingStat("مدة الجلسة",sessionDuration)
+                settingStat("مدة اتصال الشبكة",sessionDuration)
                 settingStat("آخر قراءة",store.lastUpdate.map { $0.formatted(date:.omitted,time:.standard) })
                 settingStat("عنوان IP",store.connected?.address)
                 settingStat("الحالة",connected ? (store.readOnlyReason ?? "مستقر") : "غير متصل")
@@ -290,7 +290,7 @@ struct ContentView: View {
     private var versionCard: some View {
         VStack(alignment:.leading,spacing:12) {
             MessiSectionHeader(title:"إصدار التطبيق والفيرموير",icon:"cpu",tint:MessiDesign.nr)
-            infoRow("إصدار التطبيق","0.8.8 (Build 31)")
+            infoRow("إصدار التطبيق",Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String)
             infoRow("فيرموير الراوتر",store.details["wa_inner_version"])
             infoRow("إصدار النظام",store.details["software_version"])
             infoRow("إصدار المشغل",store.details["cr_version"])
@@ -369,6 +369,7 @@ struct ContentView: View {
             Button { editing = nil; showEditor = true } label: {
                 Label("إضافة راوتر",systemImage:"plus").frame(maxWidth:.infinity,minHeight:44)
             }.buttonStyle(.bordered).tint(MessiDesign.accent).disabled(store.busy)
+                .accessibilityIdentifier("router-add-settings")
         }.glowCard(tint:MessiDesign.accent)
     }
 
@@ -411,7 +412,7 @@ struct ServicesView: View {
                 serviceRow("إدارة الترددات","مجموعات ومفضلة ودمج الجيلين",MessiDesign.Symbol.bands,MessiDesign.lte,
                            badge:nil,blocked:nil) { BandView(store:store) }
                 groupHeader("الفحص والقياس",MessiDesign.blue)
-                serviceRow("فحص الترددات والجوار","اكتشاف الخلايا المجاورة المبلّغ عنها","dot.radiowaves.left.and.right",MessiDesign.nr,
+                serviceRow("قراءة الجوار المبلّغ عنه","جمع قراءات الخلايا المجاورة كما يبلّغها الراوتر","dot.radiowaves.left.and.right",MessiDesign.nr,
                            badge:store.neighbors.isEmpty ? nil : "\(store.neighbors.count) خلية",
                            blocked:nil) { CellsView(store:store) }
                 serviceRow("قياس السرعة","حركة الشبكة الفعلية واختبار Fast.com","speedometer",MessiDesign.orange,
@@ -423,7 +424,7 @@ struct ServicesView: View {
                 serviceRow("توجيه الأنتينا","مقارنة الإشارة أثناء تحريك الراوتر",MessiDesign.Symbol.antenna,MessiDesign.accent,
                            badge:nil,blocked:nil) { AimingView(store:store) }
                 groupHeader("التحكم المتقدم",MessiDesign.violet)
-                serviceRow("قفل الخلية","قفل خلية 4G أو 5G عند إثبات الدعم","lock",MessiDesign.lte,
+                serviceRow("قفل الخلية","قفل خلية 4G عند إثبات الدعم؛ قفل 5G غير موجود في هذا الفيرموير","lock",MessiDesign.lte,
                            badge:nil,
                            blocked:store.capabilities.lteCell ? nil : "غير مؤكد في هذا الفيرموير") {
                     AdvancedView(store:store,controlsFirst:true)
@@ -462,8 +463,8 @@ struct ServicesView: View {
     private var statusBanner: some View {
         HStack(spacing:10) {
             VStack(alignment:.leading,spacing:3) {
-                Text(store.connected == nil ? "الراوتر غير متصل" : "الراوتر متصل وجاهز").font(.headline)
-                Text(store.connected == nil ? "اتصل بالراوتر لتفعيل الخدمات" : "الخدمات المؤكدة في فيرمويرك متاحة")
+                Text(store.connected == nil ? "الراوتر غير متصل" : (store.readOnlyReason == nil ? "الراوتر متصل وجاهز" : "الراوتر متصل والجلسة غير مؤكدة")).font(.headline)
+                Text(store.connected == nil ? "اتصل بالراوتر لتفعيل الخدمات" : (store.readOnlyReason ?? "الخدمات المؤكدة في فيرمويرك متاحة"))
                     .font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
@@ -1230,7 +1231,7 @@ struct ProfileEditor: View {
                     }.disabled(store.busy || (profile == nil && password.isEmpty))
                 }
             }.navigationTitle(profile == nil ? "إضافة راوتر" : "تعديل الراوتر")
-                .toolbar { ToolbarItem(placement:.cancellationAction) { Button("إلغاء") { dismiss() } } }
+                .toolbar { ToolbarItem(placement:.cancellationAction) { Button("إلغاء") { dismiss() }.accessibilityIdentifier("editor-cancel") } }
                 .onAppear { name = profile?.name ?? "ZTE MC801A"; address = profile?.address ?? "192.168.0.1" }
         }
     }

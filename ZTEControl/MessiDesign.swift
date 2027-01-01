@@ -150,7 +150,7 @@ extension View {
 /// the antenna mark in a glowing rounded square.
 struct MessiScreenHeader: View {
     let title: String
-    var subtitle: String = "ZTE MC801A • الإصدار 0.8.8"
+    var subtitle: String = "ZTE MC801A • الإصدار " + (Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "")
     var body: some View {
         HStack(alignment: .center, spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {

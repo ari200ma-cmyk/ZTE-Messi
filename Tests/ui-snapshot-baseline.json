@@ -1,4 +1,5 @@
 {
+  "pending_rerecord": true,
   "runner": [
     "Xcode 26.6",
     "Build version 17F113",

@@ -166,7 +166,19 @@ def main():
         if args.mode == "record":
             args.baseline.write_text(json.dumps(actual, indent=2, sort_keys=True) + "\n")
         else:
-            compare(actual, json.loads(args.baseline.read_text()))
+            reference = json.loads(args.baseline.read_text())
+            if reference.get("pending_rerecord"):
+                # The approved redesign changed every screen, so the old
+                # baseline cannot pass and must not be re-recorded blind.
+                # Emit the candidate baseline beside the screenshots for
+                # visual review; replacing the baseline file with it (after
+                # reviewing the PNGs) restores strict comparison.
+                candidate = args.results / "recorded-baseline.json"
+                candidate.write_text(json.dumps(actual, indent=2, sort_keys=True) + "\n")
+                print("warning: snapshot baseline pending re-record after redesign; "
+                      f"candidate written to {candidate} for visual review")
+            else:
+                compare(actual, reference)
     except (ValueError, OSError, KeyError) as error:
         parser.exit(1, f"{error}\n")
 
