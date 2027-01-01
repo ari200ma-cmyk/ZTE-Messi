@@ -565,6 +565,30 @@ private func verifyNeighborReadings() {
     precondition(NeighborCell(pci:0,channel:5009,rsrp:nil,rsrq:nil)?.band == nil)
     precondition(NeighborCell(pci:0,channel:262143,rsrp:nil,rsrq:nil)?.band == nil)
     precondition(!RadioNumber.ltePCIIsUnambiguous("30") && RadioNumber.ltePCIIsUnambiguous("0x30"))
+    // PCI radix ambiguity blocks locking only: measurements stay visible.
+    let ambiguous = NeighborCell.parse("500,160,-12,-94")
+    precondition(ambiguous.count == 1 && ambiguous[0].pciRadixAmbiguous && !ambiguous[0].hasUnverifiedFormat)
+    precondition(!ambiguous[0].isLockable)
+    precondition(CellRow.nearby(ambiguous)[0].metrics[.rsrp] == -94
+                 && CellRow.nearby(ambiguous)[0].metrics[.rsrq] == -12)
+    let unambiguous = NeighborCell.parse("500,a0,-12,-94")
+    precondition(unambiguous.count == 1 && !unambiguous[0].pciRadixAmbiguous
+                 && !unambiguous[0].hasUnverifiedFormat && unambiguous[0].isLockable)
+    // Ambiguity plus a broken wire format keeps both flags and suppresses metrics.
+    let bothFlags = NeighborCell.parse("500,160,-12,-94,NR")
+    precondition(bothFlags.count == 1 && bothFlags[0].pciRadixAmbiguous && bothFlags[0].hasUnverifiedFormat)
+    precondition(!bothFlags[0].isLockable && CellRow.nearby(bothFlags)[0].metrics.isEmpty)
+    // Duplicate rows for one identity merge each flag with OR, in either order.
+    for raw in ["500,a0,-10,-90;500,160,-11,-91", "500,160,-10,-90;500,a0,-11,-91"] {
+        let merged = NeighborCell.parse(raw)
+        precondition(merged.count == 1 && merged[0].pciRadixAmbiguous && !merged[0].hasUnverifiedFormat)
+        precondition(!merged[0].isLockable && CellRow.nearby(merged)[0].metrics[.rsrp] == -91)
+    }
+    for raw in ["500,a0,-10,-90;500,a0,-11,-91,NR", "500,a0,-10,-90,NR;500,a0,-11,-91"] {
+        let merged = NeighborCell.parse(raw)
+        precondition(merged.count == 1 && !merged[0].pciRadixAmbiguous && merged[0].hasUnverifiedFormat)
+        precondition(!merged[0].isLockable && CellRow.nearby(merged)[0].metrics.isEmpty)
+    }
     precondition(NeighborCell.parse("1300,504,-10,-85;1300,+12,-9,-86").isEmpty)
     let now = Date(timeIntervalSince1970:1_700_000_000)
     let serving = ["network_type":"LTE","lte_pci":"1e","wan_active_channel":"1300"]
@@ -1041,12 +1065,19 @@ func verifyNeighborHistoryQuality() {
     log.record(sample(invalid,0))
     let first = log.entry(for:"500-160")!
     precondition(!first.cell.isLockable && first.bestRSRP == nil && first.bestRSRQ == nil)
+    precondition(first.cell.hasUnverifiedFormat && first.cell.pciRadixAmbiguous)
     precondition(CellRow.nearby([first.cell])[0].metrics.isEmpty)
+    // Ambiguous PCI with a valid format still enters the best signal.
     log.record(sample("500,160,-9,-98,14",1))
+    let ambiguousBest = log.entry(for:first.id)!
+    precondition(!ambiguousBest.cell.isLockable && ambiguousBest.cell.pciRadixAmbiguous
+                 && !ambiguousBest.cell.hasUnverifiedFormat)
+    precondition(ambiguousBest.bestRSRP == -98 && ambiguousBest.bestRSRQ == -9)
+    precondition(CellRow.nearby([ambiguousBest.cell])[0].metrics[.rsrp] == -98)
     log.record(sample(invalid,2))
     let blocked = log.entry(for:first.id)!
     precondition(!blocked.cell.isLockable && blocked.bestRSRP == -98 && blocked.bestRSRQ == -9)
-    log.record(sample("500,160,-11,-100,13",3))
+    log.record(sample("500,a0,-11,-100,13",3))
     let latest = log.entry(for:first.id)!
     precondition(latest.first == start && latest.last == start.addingTimeInterval(3) && latest.cell.isLockable)
     precondition(latest.bestRSRP == -98 && latest.bestRSRQ == -9)

@@ -672,6 +672,8 @@ struct CellsView: View {
             if section == 3, let entry = store.neighborLog.entry(for:row.id) {
                 if entry.cell.hasUnverifiedFormat {
                     Text("صيغة آخر قراءة غير مؤكدة. لم تدخل في أفضل إشارة.").font(.caption).foregroundStyle(.orange)
+                } else if entry.cell.pciRadixAmbiguous {
+                    Text("صيغة PCI غير مؤكدة؛ القفل غير متاح، والقياسات محسوبة.").font(.caption).foregroundStyle(.orange)
                 }
                 LabeledContent("أول ظهور") { Text(entry.first,style:.time) }.font(.caption)
                 LabeledContent("آخر ظهور") { Text(entry.last,style:.time) }.font(.caption)
@@ -691,8 +693,11 @@ struct CellsView: View {
                 }
             }
             if section == 1, let neighbor = store.displayedNeighbor(row.id),
-               neighbor.hasUnverifiedFormat || (neighbor.rsrp == nil && neighbor.rsrq == nil) {
-                Text(neighbor.hasUnverifiedFormat ? "صيغة قراءة غير مؤكدة" : "قياسات غير مؤكدة")
+               neighbor.hasUnverifiedFormat || neighbor.pciRadixAmbiguous
+                || (neighbor.rsrp == nil && neighbor.rsrq == nil) {
+                Text(neighbor.hasUnverifiedFormat ? "صيغة قراءة غير مؤكدة"
+                     : neighbor.pciRadixAmbiguous ? "صيغة PCI غير مؤكدة؛ القفل غير متاح"
+                     : "قياسات غير مؤكدة")
                     .font(.caption).foregroundStyle(.secondary)
             }
             if row.generation == 4, section < 2, row.band != nil, store.capabilities.lteCell,

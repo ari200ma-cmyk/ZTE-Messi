@@ -417,6 +417,8 @@ struct AdvancedView: View {
                             Text(metricNumber(cell.rsrp) + " dBm · RSRQ " + metricNumber(cell.rsrq)).font(.caption).foregroundStyle(.secondary)
                             if cell.hasUnverifiedFormat {
                                 Text("صيغة قراءة غير مؤكدة").font(.caption).foregroundStyle(.secondary)
+                            } else if cell.pciRadixAmbiguous {
+                                Text("صيغة PCI غير مؤكدة؛ القفل غير متاح").font(.caption).foregroundStyle(.secondary)
                             }
                         }.environment(\.layoutDirection,.leftToRight)
                         Spacer()

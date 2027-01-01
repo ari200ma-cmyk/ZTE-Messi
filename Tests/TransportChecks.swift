@@ -646,13 +646,14 @@ private actor RestartFixture {
     let cases: [(name:String,scan:String?,latest:String,allowed:Bool)] = [
         ("contradictory fifth field",nil,"500,160,-12,-95,NR",false),
         ("extra columns",nil,"500,160,-12,-95,broken,unknown",false),
-        ("numeric fifth field",nil,"500,160,-12,-95,19",true),
-        ("documented four columns",nil,"500,160,-12,-95",true),
+        ("numeric fifth field",nil,"500,a0,-12,-95,19",true),
+        ("documented four columns",nil,"500,a0,-12,-95",true),
         ("empty fifth field",nil,"500,160,-12,-95,",false),
         ("non-finite fifth field",nil,"500,160,-12,-95,NaN",false),
-        ("invalid scan row, valid latest","500,160,broken,unknown","500,160,-11,-94",false),
-        ("valid scan row, invalid latest","500,160,-11,-94","500,160,broken,unknown",false),
-        ("valid scan row and valid latest","500,160,-11,-94","500,160,-12,-95,19",true)
+        ("invalid scan row, valid latest","500,160,broken,unknown","500,a0,-11,-94",false),
+        ("valid scan row, invalid latest","500,a0,-11,-94","500,160,broken,unknown",false),
+        ("valid scan row and valid latest","500,a0,-11,-94","500,a0,-12,-95,19",true),
+        ("ambiguous PCI, valid format",nil,"500,160,-12,-95,19",false)
     ]
     var mismatches = [String]()
     for sample in cases {

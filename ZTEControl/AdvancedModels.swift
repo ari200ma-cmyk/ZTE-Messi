@@ -140,7 +140,14 @@ struct NeighborCell: Identifiable, Equatable {
     let rsrp: Double?
     let rsrq: Double?
     let hasUnverifiedFormat: Bool
-    var isLockable: Bool { !hasUnverifiedFormat && band != nil && (rsrp != nil || rsrq != nil) }
+    // PCI radix ambiguity (decimal vs hex reading) only blocks locking:
+    // the measurements themselves are still reported and still count
+    // toward the best signal. It is kept separate from the wire-format
+    // flag, which does suppress measurements.
+    let pciRadixAmbiguous: Bool
+    var isLockable: Bool {
+        !hasUnverifiedFormat && !pciRadixAmbiguous && band != nil && (rsrp != nil || rsrq != nil)
+    }
     var id: String { "\(channel)-\(pci)" }
     // 3GPP TS 36.101, table 5.7.3-1. Downlink EARFCN only.
     private static let downlink: [(band:Int, range:ClosedRange<Int>)] = [
@@ -161,10 +168,12 @@ struct NeighborCell: Identifiable, Equatable {
         Self.downlink.first { $0.range.contains(channel) }.map { "B\($0.band)" }
     }
 
-    init?(pci: Int, channel: Int, rsrp: Double?, rsrq: Double?, hasUnverifiedFormat:Bool = false) {
+    init?(pci: Int, channel: Int, rsrp: Double?, rsrq: Double?, hasUnverifiedFormat:Bool = false,
+          pciRadixAmbiguous:Bool = false) {
         guard (0...503).contains(pci), (0...262143).contains(channel) else { return nil }
         self.pci = pci; self.channel = channel; self.rsrp = rsrp; self.rsrq = rsrq
         self.hasUnverifiedFormat = hasUnverifiedFormat
+        self.pciRadixAmbiguous = pciRadixAmbiguous
     }
     static func parse(_ raw: String?) -> [Self] {
         guard let raw else { return [] }
@@ -182,11 +191,16 @@ struct NeighborCell: Identifiable, Equatable {
             // ngbr_cell_info is absent from service.js, so its PCI
             // radix is unproven: a value whose decimal and hex
             // readings differ (30 vs 0x30=48) must not be lockable.
+            // That ambiguity is not a wire-format failure, so it does
+            // not suppress the measurements or the best signal.
             let unverified = !knownLayout || (!p[3].isEmpty && rsrp == nil) || (!p[2].isEmpty && rsrq == nil)
-                || !RadioNumber.ltePCIIsUnambiguous(p[1])
+            let ambiguous = !RadioNumber.ltePCIIsUnambiguous(p[1])
             let id = "\(channel)-\(pci)"
+            // Duplicate rows for one identity merge conservatively:
+            // either flag on any row stays set (OR).
             guard let cell = Self(pci:pci,channel:channel,rsrp:rsrp,rsrq:rsrq,
-                                  hasUnverifiedFormat:unverified || cells[id]?.hasUnverifiedFormat == true) else { continue }
+                                  hasUnverifiedFormat:unverified || cells[id]?.hasUnverifiedFormat == true,
+                                  pciRadixAmbiguous:ambiguous || cells[id]?.pciRadixAmbiguous == true) else { continue }
             cells[id] = cell
         }
         return sort(Array(cells.values))
