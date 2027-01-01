@@ -35,3 +35,10 @@ for marker in ['refreshingOwners','advancedInFlight','guard api === current else
                'pendingAPI','func setInactive()']:
     assert marker in _profiles, marker
 print('PASS: concurrency guards present')
+
+# Capability-parser honesty: documented modes only from the forwarding
+# wrapper, never from the word appearing anywhere in a source.
+_advanced=(root/'ZTEControl/AdvancedModels.swift').read_text()
+assert 'SET_BEARER_PREFERENCE#forwarded' in _advanced
+assert 'contains("strBearerPreference")' not in _advanced
+print('PASS: documented modes require forwarding wrapper')
