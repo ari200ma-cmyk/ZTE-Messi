@@ -11,7 +11,7 @@ class MockURL extends URL {
 const origin="http://192.168.0.1";
 const context={
     location:{hostname:"192.168.0.1",protocol:"http:",origin},
-    URL:MockURL, URLSearchParams, Blob,
+    URL:MockURL, URLSearchParams, Blob, AbortSignal,
     document:{createElement(){return {click(){download=this.download;}};}},
     setTimeout: fn => fn(),
     fetch: async (url,options)=>{
@@ -19,6 +19,7 @@ const context={
         assert.equal(u.origin,origin);
         assert.equal(options.method,"GET");
         assert.equal(options.redirect,"error");
+        assert(options.signal instanceof AbortSignal);
         calls.push(u.pathname);
         const output = u.pathname.startsWith("/goform/") ?
             JSON.stringify({network_type:"ENDC",wan_active_band:"LTE BAND 3",nr5g_action_band:"n77",wa_inner_version:"B15",password:"FAKE_SECRET",stok:"FAKE_TOKEN",imei:"FAKE_IMEI",wan_ipaddr:"FAKE_IP"}) :
@@ -26,7 +27,7 @@ const context={
             'var x={AUTO_MODES:[{name:"auto",value:"4G_AND_5G"},{name:"nsa",value:"LTE_AND_5G"}]};';
         return {ok:true,text:async()=>output};
     },
-    console:{log(s){result=JSON.parse(s);},error(s){throw new Error(s)}},
+    console:{log(s){result=JSON.parse(s);},error(...args){throw new Error(args.join(" "))}},
 };
 (async()=>{
     await vm.runInNewContext(source, context);
