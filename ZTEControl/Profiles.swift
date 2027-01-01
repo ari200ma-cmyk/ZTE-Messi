@@ -99,6 +99,8 @@ enum FixtureClock {
     // refreshing is owned by count, not a bare Bool: an old read
     // finishing must not clear the flag of a newer read that is
     // still running (nested recovery reads included).
+    private var advancedInFlight = false
+    private var pendingAPI: RouterAPI?
     private var refreshingOwners = 0 {
         didSet { refreshing = refreshingOwners > 0 }
     }
@@ -296,7 +298,7 @@ enum FixtureClock {
             let returning = !wifiAvailable
             wifiRoute = route
             wifiAvailable = true
-            if returning && api != nil { startPolling(immediate:true) }
+            if returning && api != nil && !busy { startPolling(immediate:true) }
             if returning && connected == nil && !busy { message = "غير متصل" }
         }
     }
@@ -307,6 +309,7 @@ enum FixtureClock {
         if CommandLine.arguments.contains("-offline-radio") { return }
         #endif
         wifiRoute = nil
+        if let pendingAPI { Task { await pendingAPI.disconnect() } }
         trust = .steady
         consecutiveRecoveries = 0; publishesSinceRecovery = 0
         wifiAvailable = available
@@ -353,12 +356,19 @@ enum FixtureClock {
         guard foreground else { return }
         foreground = false
         stopPolling()
+        // A scan cannot collect during inactive; its timer must
+        // not present a gapped collection as fresh evidence.
+        if scanUntil != nil {
+            scanTask?.cancel(); scanTask = nil
+            scanStartedAt = nil; scanUntil = nil; scanFinished = false
+        }
     }
     func setForeground(_ active: Bool) {
         foreground = active
         if active {
             if api != nil && !busy { startPolling(immediate: true) }
         } else {
+            if let pendingAPI { Task { await pendingAPI.disconnect() } }
             if wifiRoute != nil && api != nil { trust = .recovering }
             epoch += 1
             cellLog.record([:],at:Date())
@@ -512,7 +522,11 @@ enum FixtureClock {
         profiles.removeAll { $0.id == p.id }; persist()
     }
     func connect(_ p: RouterProfile) async {
-        guard foreground, !busy, profiles.contains(p) else { return }
+        guard foreground, profiles.contains(p) else { return }
+        guard !busy, !advancedInFlight else {
+            message = "عملية جارية الآن. انتظر انتهاءها ثم اتصل."
+            return
+        }
         guard wifiAvailable else {
             message = "لا توجد شبكة Wi-Fi محلية بعد. اتصل بواي فاي الراوتر وفعّل إذن الشبكة المحلية ثم حاول مجددًا."
             return
@@ -535,6 +549,8 @@ enum FixtureClock {
         guard let password = Credentials.read(p.id) else { message = "أعد إدخال كلمة المرور"; return }
         do {
             let new = try RouterAPI(address: p.address)
+            pendingAPI = new
+            defer { if pendingAPI === new { pendingAPI = nil } }
             await authorize(new)
             do { try await new.login(password: password) }
             catch { await new.disconnect(); throw error }
@@ -556,6 +572,7 @@ enum FixtureClock {
             message = "جارٍ قراءة الراوتر…"
             startPolling(immediate: true)
         } catch {
+            guard epoch == original else { return }
             message = error.localizedDescription
             let state = DiagnosticState.from(error)
             note(.connection,state == .session ? .session : .disconnected)
@@ -564,12 +581,15 @@ enum FixtureClock {
     func disconnect() async {
         guard !busy else { message = "عملية جارية الآن. انتظر انتهاءها ثم افصل الاتصال."; return }
         busy = true; defer { busy = false }
-        epoch += 1
+        let original = epoch + 1
+        epoch = original
         stopPolling()
-        if let old = api { await old.logoutBestEffort(); await old.disconnect() }
+        let old = api
         api = nil; connected = nil; fields = [:]; details = [:]; lastUpdate = nil; combinedResult = ""; bandResult = ""; failedReads = 0; lastRequestMetrics = nil
         consecutiveRecoveries = 0; publishesSinceRecovery = 0
         resetAdvanced()
+        if let old { await old.logoutBestEffort(); await old.disconnect() }
+        guard epoch == original else { return }
         message = "غير متصل"
         note(.connection,.disconnected)
     }
@@ -759,7 +779,7 @@ enum FixtureClock {
         }
     }
     func changeBands(nr: Bool, bands: Set<Int>, auto: Bool) async {
-        guard let current = api, canApply else { bandResult = "انتظر اكتمال قراءة الجهاز، ثم أعد التأكيد."; return }
+        guard let current = api, canApply, !advancedInFlight else { bandResult = "انتظر اكتمال قراءة الجهاز، ثم أعد التأكيد."; return }
         guard !nr || !NRMaskReading(RadioSnapshot(fields:fields)).conflictDetected else {
             bandResult = "تعارضت قراءات وضع 5G أو قناعه. لم يُرسل الطلب."
             return
@@ -857,7 +877,7 @@ enum FixtureClock {
     /// Apply two independently-supported commands, not a fictional atomic EN-DC switch.
     /// Acknowledgments are shown separately and are not proof of radio attachment.
     func changeCombined(lte: Set<Int>, lteAuto: Bool, nr: Set<Int>, nrAuto: Bool) async {
-        guard let current = api, canApply else { combinedResult = "انتظر اكتمال قراءة الجهاز، ثم أعد التأكيد."; return }
+        guard let current = api, canApply, !advancedInFlight else { combinedResult = "انتظر اكتمال قراءة الجهاز، ثم أعد التأكيد."; return }
         // Validate both selections before sending even the first request.
         do {
             _ = try RouterProtocol.lteMask(lte, auto: lteAuto)
@@ -902,7 +922,9 @@ enum FixtureClock {
         } catch {
             await expireIfNeeded(error,on:current)
             if current === api && epoch == startEpoch { fields = [:]; lastUpdate = nil }
-            combinedResult = "لم يتأكد تغيير 4G؛ لم يُرسل أمر 5G. " + error.localizedDescription
+            if current === api {
+                combinedResult = "لم يتأكد تغيير 4G؛ لم يُرسل أمر 5G. " + error.localizedDescription
+            }
             return
         }
         guard foreground, current === api, epoch == startEpoch else {
@@ -921,7 +943,9 @@ enum FixtureClock {
             combinedResult = "قُبل أمر 4G. لم يُرسل أمر 5G لأن القراءة تغيّرت أو انتهت صلاحيتها. راجع القناعين قبل إعادة المحاولة."
         } catch {
             await expireIfNeeded(error,on:current)
-            combinedResult = "تم قبول أمر 4G؛ لم يتأكد أمر 5G. راجع الحالة قبل إعادة المحاولة. " + error.localizedDescription
+            if current === api {
+                combinedResult = "تم قبول أمر 4G؛ لم يتأكد أمر 5G. راجع الحالة قبل إعادة المحاولة. " + error.localizedDescription
+            }
         }
         guard mayContinueAdvanced(current,epoch:startEpoch), !Task.isCancelled else { return }
         expectRadioReadback()
@@ -1023,7 +1047,8 @@ enum FixtureClock {
         scanTask?.cancel()
         scanTask = Task { [weak self] in
             do { try await Task.sleep(for:.seconds(18)) } catch { return }
-            self?.finishScan()
+            guard !Task.isCancelled, let self, self.scanStartedAt == start else { return }
+            self.finishScan()
         }
     }
     private func noteNeighbor(_ reading:NeighborReading) {
@@ -1055,7 +1080,7 @@ enum FixtureClock {
         defer { endRefreshing() }
         do {
             let values = try await current.administration()
-            guard current === api, foreground, epoch == original else { return }
+            guard current === api, foreground, epoch == original, !Task.isCancelled else { return }
             administration = RouterAdministration(fields:values,at:Date())
             administrationMessage = values.values.contains(where:{ !$0.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty })
                 ? "الحقول أدناه من آخر قراءة."
@@ -1364,6 +1389,14 @@ enum FixtureClock {
     }
 
     func applyAdvanced(_ command:AdvancedCommand, router:UUID, confirmedEpoch:Int, observedLTE:String? = nil, observedNeighbor:String? = nil, nrSource:NRLockSource? = nil) async {
+        // Reserve the operation from entry: discovery/re-read below
+        // must not let another write start and finish in between.
+        guard !advancedInFlight else {
+            advancedResult = "لم يُرسل الطلب: توجد عملية جارية. انتظر انتهاءها ثم أعد التأكيد."
+            return
+        }
+        advancedInFlight = true
+        defer { advancedInFlight = false }
         // Every early exit writes its reason; a confirmed tap must
         // never appear to do nothing.
         guard confirmedEpoch == epoch else {
@@ -1450,6 +1483,19 @@ enum FixtureClock {
         }
         guard confirmedEpoch == epoch, current === api, connected?.id == router, canApply else {
             advancedResult = "لم يُرسل الطلب: تغيّرت القراءة أثناء فحص توافق الفيرموير. راجع الحالة ثم أعد التأكيد."
+            return
+        }
+        // Discovery/re-read may have changed the observed cell;
+        // the lock must still match the latest reading.
+        if let observedNeighbor, case .lteCell(let pci,let channel,false) = command,
+           (observedNeighbor != "\(channel)-\(pci)" || !canLockNeighbor(observedNeighbor)) {
+            advancedResult = "لم يُرسل القفل. أعد قراءة الخلية المجاورة ثم راجعها."
+            return
+        }
+        if case .nrCell(let pci,let channel,let band,_,false) = command,
+           case .current(let target) = nrSource,
+           NRLockTarget(fields) != target || !target.matches(pci:pci,channel:channel,band:band) {
+            advancedResult = RouterError.changedNRCell.localizedDescription
             return
         }
         let snapshot = PreviousSettings(router:device,epoch:epoch,fields:fields)
@@ -1556,7 +1602,9 @@ enum FixtureClock {
             advancedResult = "قُبل الطلب من الراوتر. تُعرض نتيجة التحقق بعد القراءة."
         } catch {
             await expireIfNeeded(error,on:current)
-            advancedResult = "لم يتأكد الطلب: " + error.localizedDescription
+            if current === api {
+                advancedResult = "لم يتأكد الطلب: " + error.localizedDescription
+            }
         }
         if lastAdvancedCommand != nil { fields = [:]; lastUpdate = nil }
         traffic.pause()

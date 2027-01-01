@@ -471,15 +471,19 @@ actor RouterAPI {
         guard data.count <= cap else { throw oversized }
         return (data,response)
         #else
-        let (bytes,response) = try await session.bytes(for:req)
-        if response.expectedContentLength > Int64(cap) { throw oversized }
-        var data = Data()
-        data.reserveCapacity(min(cap,65_536))
-        for try await byte in bytes {
-            data.append(byte)
-            if data.count > cap { throw oversized }
+        do {
+            let (bytes,response) = try await session.bytes(for:req)
+            if response.expectedContentLength > Int64(cap) { throw oversized }
+            var data = Data()
+            data.reserveCapacity(min(cap,65_536))
+            for try await byte in bytes {
+                data.append(byte)
+                if data.count > cap { throw oversized }
+            }
+            return (data,response)
+        } catch let error as URLError where error.code == .cancelled && Task.isCancelled {
+            throw CancellationError()
         }
-        return (data,response)
         #endif
     }
     private func invalidateSession() {
