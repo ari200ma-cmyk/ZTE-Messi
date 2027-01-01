@@ -699,6 +699,7 @@ private actor ReviewWire {
         // itself, so no reboot capability was ever proven there; only a
         // capability discovery completed (keys*) must survive recovery.
         let rebootKnown = store.capabilities.reboot
+        let pathsBeforeConfirm = await wire.paths.count
         func confirm() async {
             if let command { await store.applyAdvanced(command,router:id,confirmedEpoch:epoch) }
             else {
@@ -728,12 +729,17 @@ private actor ReviewWire {
         let posts = await wire.backend.posts, paths = await wire.paths
         if paths.contains("/js/config/old/config.js") ||
             (name.hasPrefix("device-") && !paths.contains("/js/config/new/config.js")) { failures.append(name+"-path") }
-        // Only cases losing the session during discovery itself must
-        // not continue to entry bundles. keys* lose it later, at the
-        // command token read, after a legitimate discovery scan of
-        // the incomplete native fixture already read main.js.
-        if ["auto403","autoJSON","logoutService","logoutConfig"].contains(name) &&
-            paths.contains("/js/main.js") { failures.append(name+"-continued") }
+        // No epoch case may continue to entry bundles after the
+        // session loss. keys* lose it at the command token read,
+        // after a legitimate discovery scan of the incomplete
+        // native fixture already read main.js, so only paths read
+        // after discovery count here; auto*/logout* lose it during
+        // discovery and must never reach main.js at all.
+        if epochs.contains(name) &&
+            (paths.dropFirst(pathsBeforeConfirm).contains("/js/main.js") ||
+             (name != "keys403" && name != "keysNo" && paths.contains("/js/main.js"))) {
+            failures.append(name+"-continued")
+        }
         if posts.count != expected { failures.append(name+"=\(posts.count)") }
         if name == "keysNo" {
             let replacement = try RouterAPI(address:"192.168.0.1")
