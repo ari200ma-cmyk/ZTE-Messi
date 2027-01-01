@@ -10,7 +10,7 @@ struct DiagnosticReportView: View {
     private var connectionLabel: String {
         if store.connected == nil { return "غير متصل بالراوتر" }
         if store.lastUpdate == nil { return "بانتظار قراءة موثوقة" }
-        return "متصل"
+        return store.readingFresh ? "متصل" : "قراءة سابقة · الجلسة غير مؤكدة الآن"
     }
 
     var body: some View {
@@ -210,6 +210,9 @@ struct AimingView: View {
                     .font(.footnote).foregroundStyle(.secondary)
             }.padding(.horizontal,16).padding(.top,8).padding(.bottom,32)
         }.background(MessiDesign.canvas).navigationTitle("").navigationBarTitleDisplayMode(.inline)
+        .onChange(of:store.connected?.id) { _ in
+            aiming = false; bestRSRP = nil; bestCellID = nil
+        }
         .onChange(of:store.lastUpdate) { _ in
             guard aiming else { return }
             let cells = MeasuredCell.current(store.fields).filter { $0.active && !$0.secondary }
@@ -248,7 +251,7 @@ struct AimingView: View {
                         .font(.caption).foregroundStyle(.secondary)
                         .environment(\.layoutDirection,.leftToRight)
                     if let bestRSRP {
-                        Text("أفضل قراءة منذ بدء القياس: " + technicalNumber(bestRSRP) + " dBm")
+                        Text("أفضل قراءة منذ بدء التتبّع: " + technicalNumber(bestRSRP) + " dBm")
                             .font(.caption.weight(.semibold)).foregroundStyle(MessiDesign.accent)
                     }
                 }
@@ -280,7 +283,7 @@ struct AimingView: View {
                 aiming.toggle()
                 if aiming { bestRSRP = rsrp }
             } label: {
-                Label(aiming ? "إيقاف القياس" : "بدء القياس",
+                Label(aiming ? "إيقاف التتبّع" : "تتبّع أفضل قراءة",
                       systemImage:aiming ? "stop.fill" : "play.fill")
                     .font(.headline).frame(maxWidth:.infinity,minHeight:54)
             }.buttonStyle(ApplyBandStyle(tint:MessiDesign.accent))
@@ -299,7 +302,7 @@ struct AimingView: View {
     }
     private func heroHint(fresh:Bool) -> String {
         if !fresh { return "بانتظار قراءة حديثة قبل بدء التوجيه." }
-        if aiming { return "جارٍ البحث المباشر عن أفضل إشارة؛ حرّك الأنتينا ببطء." }
+        if aiming { return "جارٍ تتبّع القراءات القادمة من الراوتر؛ حرّك الأنتينا ببطء وقارن." }
         return "سيبدأ البحث المباشر عن أفضل اتجاه من قراءات الراوتر."
     }
     private func gaugeFraction(_ value:Double?) -> Double {
@@ -555,13 +558,17 @@ struct CellsView: View {
                     }
                 }
                 Spacer()
-                Button { if section == 1 { if store.canScanNeighbors { store.startScan() } } else { section = 1 } } label: {
+                Button { if section == 1 { store.startScan() } else { section = 1 } } label: {
                     VStack(spacing:3) {
                         Image(systemName:"arrow.clockwise")
-                        Text(section == 1 ? "تحديث" : "المجاورة").font(.caption2.weight(.semibold))
-                    }.frame(width:56,height:56)
+                        Text(section == 1 ? "فحص الجوار" : "المجاورة").font(.caption2.weight(.semibold))
+                    }.frame(width:64,height:56)
                 }.foregroundStyle(MessiDesign.accent)
+                    .disabled(section == 1 && !store.canScanNeighbors)
+                    .opacity(section == 1 && !store.canScanNeighbors ? 0.45 : 1)
                     .accessibilityIdentifier("cells-refresh")
+                    .accessibilityHint(section == 1 && !store.canScanNeighbors
+                        ? "غير متاح الآن: يحتاج اتصالًا مؤكدًا وقراءة حديثة وشبكة Wi-Fi محلية" : "")
             }
             HStack(spacing:8) {
                 countPill("4G",lte,MessiDesign.lte)
@@ -586,7 +593,7 @@ struct CellsView: View {
         ScrollView(.horizontal,showsIndicators:false) {
             HStack(spacing:8) {
                 chip("الكل",generation == 0) { generation = 0 }
-                chip("5G",generation == 5) { generation = 5 }
+                if section != 1 { chip("5G",generation == 5) { generation = 5 } }
                 chip("4G",generation == 4) { generation = 4 }
                 chip("أفضل تغطية",metric == .rsrp && !recentFirst) { metric = .rsrp; recentFirst = false }
                 chip("أقل تشويش",(metric == .sinr || metric == .rsrq) && !recentFirst) {
@@ -760,9 +767,9 @@ struct GamingView: View {
         guard !store.ready, !store.probing else { return nil }
         if store.connected == nil { return "اتصل بالراوتر أولًا لبدء قياس Ping/TCP." }
         if !store.wifiAvailable { return "يلزم اتصال Wi-Fi بالراوتر لبدء قياس Ping/TCP." }
-        if let reason = store.readOnlyReason { return reason + "؛ يلزم تأكيد الجلسة لبدء القياس." }
+        if let reason = store.readOnlyReason { return reason + "؛ يلزم تأكيد الجلسة لبدء التتبّع." }
         if !store.targetVerified { return "لم يتأكد طراز الراوتر بعد؛ القياس مقفل حتى التأكيد." }
-        if store.busy { return "عملية جارية الآن؛ انتظر انتهاءها لبدء القياس." }
+        if store.busy { return "عملية جارية الآن؛ انتظر انتهاءها لبدء التتبّع." }
         return "بانتظار قراءة حديثة من الراوتر لبدء قياس Ping/TCP."
     }
     private func measurementTitle(_ record:GameRecord) -> String {

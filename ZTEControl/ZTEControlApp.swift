@@ -251,7 +251,7 @@ struct ContentView: View {
         }.background(MessiDesign.canvas)
         .navigationBarHidden(true)
         .sheet(isPresented:$showEditor) { ProfileEditor(store:store,profile:editing) }
-        .confirmationDialog("حذف الجهاز المحفوظ؟",isPresented:$showDelete,titleVisibility:.visible) {
+        .confirmationDialog(deleteTarget.map { "حذف \($0.name)؟" } ?? "حذف الجهاز المحفوظ؟",isPresented:$showDelete,titleVisibility:.visible) {
             Button("حذف الجهاز وكلمة المرور",role:.destructive) {
                 if let p = deleteTarget { Task { await store.remove(p) } }
             }
@@ -322,6 +322,9 @@ struct ContentView: View {
     private func deviceCard(_ p:RouterProfile) -> some View {
         VStack(alignment:.leading,spacing:12) {
             MessiSectionHeader(title:"معلومات الجهاز",icon:MessiDesign.Symbol.router,tint:MessiDesign.lte)
+            if !store.readingFresh {
+                Text("قراءة سابقة · القيم أدناه ليست لحظية").font(.caption).foregroundStyle(.orange)
+            }
             infoRow("الراوتر",p.name)
             infoRow("الطراز",store.details["model_name"] ?? store.details["product_name"])
             infoRow("المشغل",RouterFieldText.provider(store.fields))
@@ -419,7 +422,7 @@ struct ServicesView: View {
                 groupHeader("الشبكة",MessiDesign.nr,icon:"network",count:4)
                 serviceRow("DNS","عناوين DNS اليدوية أو التلقائية","globe",MessiDesign.nr,
                            badge:store.readingFresh ? RouterFieldText.dnsBadge(store.fields) : nil,
-                           blocked:store.capabilities.dns ? nil : "غير مؤكد في هذا الفيرموير") {
+                           blocked:store.capabilities.dns ? nil : (store.capabilities.inspected ? "غير مؤكد في هذا الفيرموير" : "بانتظار فحص التوافق")) {
                     AdvancedView(store:store,controlsFirst:true,section:.dns)
                 }
                 serviceRow("APN","نقطة الوصول المبلّغة من الراوتر","simcard",MessiDesign.violet,
@@ -449,7 +452,7 @@ struct ServicesView: View {
                 groupHeader("التحكم المتقدم",MessiDesign.violet,icon:"slider.horizontal.3",count:3)
                 serviceRow("قفل الخلية","قفل خلية 4G عند إثبات الدعم؛ قفل 5G غير مؤكد في هذا الفيرموير","lock",MessiDesign.lte,
                            badge:nil,
-                           blocked:store.capabilities.lteCell ? nil : "غير مؤكد في هذا الفيرموير") {
+                           blocked:store.capabilities.lteCell ? nil : (store.capabilities.inspected ? "غير مؤكد في هذا الفيرموير" : "بانتظار فحص التوافق")) {
                     AdvancedView(store:store,controlsFirst:true,section:.cellLock)
                 }
                 serviceRow("التحكم بالراوتر","WAN واستعادة التلقائي وفحص التوافق؛ الجسر غير مؤكد","slider.horizontal.3",MessiDesign.violet,

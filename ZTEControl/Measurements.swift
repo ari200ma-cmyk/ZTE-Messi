@@ -46,8 +46,10 @@ struct MeasuredCell: Identifiable {
             let ch = radio.channel(nr:nr)
             let pci = RouterProtocol.pci(f[nr ? "nr5g_pci" : "lte_pci"],nr:nr).flatMap { Int($0) }
             let ids = nr ? ["nr5g_cell_id","Z5g_CELL_ID"] : ["cell_id"]
-            let cid = ids.compactMap { RadioNumber.hex(f[$0]) }.first { $0 > 0 && $0 <= (nr ? 0xFFFFFFFFF : 0xFFFFFFF) }
-            let width = nr ? ["nr5g_action_bandwidth","nr5g_bandwidth"].compactMap { RadioNumber.double(f[$0],range:0.1...400) }.first : radio.primaryBandwidth
+            let idValues = Set(ids.compactMap { RadioNumber.hex(f[$0]) }.filter { $0 > 0 && $0 <= (nr ? 0xFFFFFFFFF : 0xFFFFFFF) })
+            let cid = idValues.count == 1 ? idValues.first : nil
+            let widths = Set(nr ? ["nr5g_action_bandwidth","nr5g_bandwidth"].compactMap { RadioNumber.double(f[$0],range:0.1...400) } : [])
+            let width = nr ? (widths.count == 1 ? widths.first : nil) : radio.primaryBandwidth
             let active = nr ? radio.liveNR : radio.liveLTE
             guard band != nil || (active && !metrics.isEmpty) else { continue }
             // Reported metrics stay visible even when activity is not
@@ -258,6 +260,11 @@ struct NRLockTarget:Equatable, Sendable {
         guard let cell = MeasuredCell.current(fields).first(where:{ $0.nr && $0.active && $0.identified }),
               let pci = cell.pci, let channel = cell.channel, let name = cell.band,
               let band = Int(name.dropFirst()), RouterProtocol.nrBands.contains(band) else { return nil }
+        // nr5g_pci radix is unproven in service.js: a purely numeric
+        // value whose decimal and hex readings differ cannot seed a lock.
+        if let raw = fields["nr5g_pci"]?.trimmingCharacters(in:.whitespacesAndNewlines).lowercased(),
+           !raw.hasPrefix("0x"), raw.utf8.allSatisfy({ (48...57).contains($0) }),
+           let dec = Int(raw), dec != pci { return nil }
         let ids = ["nr5g_cell_id","Z5g_CELL_ID"].compactMap { RadioNumber.hex(fields[$0]) }.filter { $0 > 0 }
         guard Set(ids).count <= 1, ids.allSatisfy({ $0 <= 0xFFFFFFFFF }) else { return nil }
         self.identity = cell.id

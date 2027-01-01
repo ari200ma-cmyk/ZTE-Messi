@@ -239,7 +239,8 @@ struct MessiGauge: View {
         return "ضعيف"
     }
     private var verdictColor: Color {
-        value == nil ? Color.secondary : fixedTint
+        if value == nil { return Color.secondary }
+        return fraction <= 0.2 ? MessiDesign.warning : fixedTint
     }
     private var spokenLabel: String {
         switch metric {
@@ -263,7 +264,7 @@ struct MessiGauge: View {
                     .stroke(Color.white.opacity(0.14),
                             style: StrokeStyle(lineWidth: 7, lineCap: .round))
                     .rotationEffect(.degrees(135))
-                Circle().trim(from: 0, to: 0.75 * max(0.02, fraction))
+                Circle().trim(from: 0, to: 0.75 * (value == nil ? 0 : max(0.02, fraction)))
                     .stroke(fixedTint, style: StrokeStyle(lineWidth: 7, lineCap: .round))
                     .rotationEffect(.degrees(135))
                 VStack(spacing: 1) {
@@ -446,7 +447,7 @@ struct BandConfirmSheet: View {
         let tint = nr ? MessiDesign.nr : MessiDesign.lte
         // Fixed-size chips in a fixed column count, ascending, so the
         // confirmation reads exactly like the selection grid.
-        let columns = Array(repeating: GridItem(.fixed(78), spacing: 8),
+        let columns = Array(repeating: GridItem(.flexible(minimum: 64), spacing: 8),
                             count: typeSize.isAccessibilitySize ? 2 : 4)
         return VStack(alignment: .leading, spacing: 8) {
             HStack {
@@ -465,7 +466,7 @@ struct BandConfirmSheet: View {
                     ForEach(choice.values.sorted(), id: \.self) { band in
                         Text(chipLabel(band,nr:nr))
                             .font(.headline.monospacedDigit()).foregroundStyle(.black)
-                            .frame(width: 78, height: 44)
+                            .frame(maxWidth: .infinity, minHeight: 44)
                             .background(LinearGradient(colors: [tint, tint.opacity(0.72)],
                                                        startPoint: .topLeading,
                                                        endPoint: .bottomTrailing),

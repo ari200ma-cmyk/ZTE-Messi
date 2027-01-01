@@ -34,15 +34,15 @@ struct TrafficCard: View {
                 rate("تحميل",fresh ? meter.down : nil,meter.peakDown,MessiDesign.accent,"arrow.down")
                 rate("رفع",fresh ? meter.up : nil,meter.peakUp,MessiDesign.nr,"arrow.up")
             }
-            DetailRow(label:"الاستقبال منذ الاتصال",value:byteString(meter.sessionRX))
-            DetailRow(label:"الإرسال منذ الاتصال",value:byteString(meter.sessionTX))
+            DetailRow(label:"الاستقبال منذ اتصال WAN",value:byteString(meter.sessionRX))
+            DetailRow(label:"الإرسال منذ اتصال WAN",value:byteString(meter.sessionTX))
             DetailRow(label:"استهلاك الشهر • تحميل",value:byteString(meter.monthlyRX))
             DetailRow(label:"استهلاك الشهر • رفع",value:byteString(meter.monthlyTX))
             DetailRow(label:"مدة الاتصال",value:RouterFieldText.duration(meter.sessionSeconds))
             HStack {
                 Button("تصفير القمم",action:reset).buttonStyle(.bordered).controlSize(.large)
                 Spacer()
-                Link(destination:URL(string:"https://fast.com")!) { Label("اختبار السرعة",systemImage:"speedometer") }
+                Link(destination:URL(string:"https://fast.com")!) { Label("اختبار السرعة",systemImage:"speedometer").frame(minHeight:44) }
             }.tint(MessiDesign.accent)
             Text("معدل نقل جميع الأجهزة من فرق عدادات البايت بالراوتر. لا يمثل أقصى سرعة الخط؛ القمم محسوبة منذ اتصال التطبيق. يفتح Fast.com في المتصفح بطلبك.").font(.caption).foregroundStyle(.secondary)
         }.surface(tint:MessiDesign.accent)
@@ -84,7 +84,7 @@ private struct SignalHistoryCard: View {
             HStack {
                 MessiSectionHeader(title:"تاريخ الإشارة",icon:"waveform.path.ecg",tint:MessiDesign.accent)
                 Spacer()
-                Button("مسح",action:reset).font(.footnote).disabled(history.isEmpty)
+                Button("مسح",action:reset).font(.footnote).frame(minWidth:44,minHeight:44).disabled(history.isEmpty)
                     .accessibilityLabel("مسح تاريخ الإشارة وسجل الخلايا")
             }
             if history.count < 2 {
@@ -155,6 +155,9 @@ private struct RouterAdministrationPanel: View {
                 }
                     .font(.footnote).frame(minHeight:44)
                     .accessibilityIdentifier("read-administration")
+            }
+            if store.connected != nil && !store.readingFresh {
+                Text("قراءة سابقة · القيم أدناه ليست لحظية").font(.caption).foregroundStyle(.orange)
             }
             if let report {
                 HStack {

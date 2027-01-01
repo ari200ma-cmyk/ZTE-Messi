@@ -131,6 +131,10 @@ def compare(actual, reference):
         # normalized signatures instead of blocking the IPA on environment drift.
         print(f"warning: snapshot runtime changed {reference['runner']} -> {actual['runner']}")
     stripe = WIDTH * HEIGHT * 3 // REGIONS
+    missing = [name for name in NAMES if name not in reference.get("snapshots", {})]
+    if missing:
+        raise ValueError("Snapshot baseline is missing entries (re-record and review first): "
+                         + ", ".join(missing))
     failures = []
     for name in NAMES:
         new = actual["snapshots"][name]

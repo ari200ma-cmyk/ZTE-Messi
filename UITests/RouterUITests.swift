@@ -503,6 +503,10 @@ final class RouterUITests: XCTestCase {
         let app = launch(["-offline-radio","-wide-fixture","-band-fixture"])
         XCTAssertTrue(app.buttons["nav-home"].waitForExistence(timeout:8))
         show(app,app.buttons["band-home-B3"])
+        // Stage a valid draft first, so the disabled apply below
+        // proves the session gate, not an empty selection.
+        tapWhenHittable(app.buttons["band-home-B3"])
+        wait(app.buttons["band-home-B3"],"isSelected == true")
         show(app,app.buttons["band-home-n78"])
         show(app,app.buttons["home-apply-draft"])
         // No confirmed session offline: apply must not open the sheet.

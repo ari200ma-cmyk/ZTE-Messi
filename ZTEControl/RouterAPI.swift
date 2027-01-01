@@ -265,7 +265,8 @@ struct RadioSnapshot {
         return n
     }
     var secondary: [Secondary] {
-        // The script's field positions: 0:index, 1:PCI, 3:band, 4:EARFCN, 5:MHz.
+        // Assumed field positions (not proven by service.js, which
+        // only forwards this field): 0:index, 1:PCI, 3:band, 4:EARFCN, 5:MHz.
         // Keep repeated bands: intra-band CA is a distinct carrier.
         var seen = Set<String>()
         var result: [Secondary] = []
@@ -277,9 +278,11 @@ struct RadioSnapshot {
                   let arfcn = Self.channel(values[4],nr:false) else { continue }
             let key = "\(values[0])|\(values[1])|\(b)|\(arfcn)"
             guard seen.insert(key).inserted else { continue }
-            // Match signal records positionally; fewer signal records
-            // than carriers only leaves the trailing carriers blank.
-            let sig = index < signalRecords.count ? signalRecords[index].split(separator:",",omittingEmptySubsequences:false).map(String.init) : []
+            // Signal records are matched positionally only when the
+            // counts agree exactly; otherwise RSRP/SINR could be
+            // attributed to the wrong carrier, so they stay blank.
+            let sig = signalRecords.count == records.count
+                ? signalRecords[index].split(separator:",",omittingEmptySubsequences:false).map(String.init) : []
             let rsrp = sig.count >= 3 ? RadioNumber.double(sig[0],range:SignalMetric.rsrp.range) : nil
             let sinr = sig.count >= 3 ? RadioNumber.double(sig[2],range:-30 ... 50) : nil
             result.append(Secondary(band:b,channel:String(arfcn),bandwidth:positiveBandwidth(values[5]),pci:RouterProtocol.pci(values[1],nr:false),pciRaw:values[1],rsrp:rsrp,sinr:sinr,identity:key))
@@ -589,12 +592,15 @@ actor RouterAPI {
         }
         guard let http = response as? HTTPURLResponse else { throw RouterError.invalidResponse }
         let object = (try? JSONSerialization.jsonObject(with:data)) as? [String:Any]
+        let wasAuthenticated = authenticated
         try checkSession(http,object:object,tolerateLoginfo:(values["cmd"] ?? "").components(separatedBy:",").contains("loginfo"))
+        let sessionInvalidated = wasAuthenticated && !authenticated
         guard http.statusCode == 200, let object else { throw RouterError.invalidResponse }
         let headers = http.allHeaderFields.reduce(into: [String:String]()) { result, pair in
             result[String(describing: pair.key)] = String(describing: pair.value)
         }
-        if let token = HTTPCookie.cookies(withResponseHeaderFields: headers, for: url).first(where: { $0.name == "stok" }) {
+        if !sessionInvalidated,
+           let token = HTTPCookie.cookies(withResponseHeaderFields: headers, for: url).first(where: { $0.name == "stok" }) {
             // Some firmware quotes the stok value; echoing the quotes back
             // is tolerated by reads but can fail write authentication.
             stok = token.value.trimmingCharacters(in: CharacterSet(charactersIn: "\"' \t"))

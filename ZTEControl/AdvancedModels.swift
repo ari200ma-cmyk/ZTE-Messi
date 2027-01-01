@@ -179,7 +179,11 @@ struct NeighborCell: Identifiable, Equatable {
             let knownLayout = p.count == 4 || (p.count == 5 &&
                 p[4].range(of:#"\A-?[0-9]+(?:\.[0-9]+)?\z"#,options:.regularExpression) != nil &&
                 Double(p[4])?.isFinite == true)
+            // ngbr_cell_info is absent from service.js, so its PCI
+            // radix is unproven: a value whose decimal and hex
+            // readings differ (30 vs 0x30=48) must not be lockable.
             let unverified = !knownLayout || (!p[3].isEmpty && rsrp == nil) || (!p[2].isEmpty && rsrq == nil)
+                || !RadioNumber.ltePCIIsUnambiguous(p[1])
             let id = "\(channel)-\(pci)"
             guard let cell = Self(pci:pci,channel:channel,rsrp:rsrp,rsrq:rsrq,
                                   hasUnverifiedFormat:unverified || cells[id]?.hasUnverifiedFormat == true) else { continue }
@@ -1089,6 +1093,7 @@ struct RouterCapabilities {
         // the documented-values fallback; a bare declarative literal
         // with an ambiguous config list stays blocked.
         let bearerWrapper = modeCommand && sources.contains { $0.contains("strBearerPreference") }
+            && modes.isEmpty && valid
         return Self(serviceRead:service.isEmpty ? .missing : (primary == nil ? .malformed : .read),
              lteBands:supports("BAND_SELECT"),
              nrBands:supports("WAN_PERFORM_NR5G_BAND_LOCK"),inspected:complete && parsed && !service.isEmpty,
@@ -1133,11 +1138,14 @@ struct DNSSetting {
     }
     init?(fields f: [String:String],dns:DNSChoice) {
         let mode = dns.automatic ? "auto" : "manual"
-        // Preserve the reported IPv6 mode instead of mirroring the
-        // IPv4 choice onto it; an unreported mode follows the choice.
+        // Literal reference form: the builder mirrors dns_mode into
+        // ipv6_dns_mode unconditionally. Any other pairing is a body
+        // the reference never produces and the firmware is not proven
+        // to accept. The reported IPv6 mode must still be known so
+        // the confirmation can state what will change.
         let mode6 = f["ipv6_dns_mode"]?.trimmingCharacters(in:.whitespacesAndNewlines).lowercased()
         guard mode6 == nil || ["auto","manual"].contains(mode6!) else { return nil }
-        var body = ["goformId":"ROUTER_DNS_SETTING","dns_mode":mode,"ipv6_dns_mode":mode6 ?? mode]
+        var body = ["goformId":"ROUTER_DNS_SETTING","dns_mode":mode,"ipv6_dns_mode":mode]
         if !dns.automatic {
             // Manual IPv4 always carries its pair, as in the
             // reference builder. Gating it on the IPv6 mode dropped
@@ -1150,24 +1158,15 @@ struct DNSSetting {
                   let secondary6 = f["ipv6_standby_dns_manual"],
                   primary6.isEmpty || Self.validIPv6(primary6),
                   secondary6.isEmpty || Self.validIPv6(secondary6),
-                  mode6 != "manual" || !(primary6.isEmpty && secondary6.isEmpty)
+                  !(primary6.isEmpty && secondary6.isEmpty)
             else { return nil }
             body["prefer_dns_manual"] = dns.primary
             body["standby_dns_manual"] = dns.secondary
             body["ipv6_prefer_dns_manual"] = primary6
             body["ipv6_standby_dns_manual"] = secondary6
-        } else if mode6 == "manual" {
-            // Returning IPv4 to automatic must not silently switch
-            // a manual IPv6 pair off: resend it unchanged.
-            guard let primary6 = f["ipv6_prefer_dns_manual"],
-                  let secondary6 = f["ipv6_standby_dns_manual"],
-                  primary6.isEmpty || Self.validIPv6(primary6),
-                  secondary6.isEmpty || Self.validIPv6(secondary6),
-                  !(primary6.isEmpty && secondary6.isEmpty)
-            else { return nil }
-            body["ipv6_prefer_dns_manual"] = primary6
-            body["ipv6_standby_dns_manual"] = secondary6
         }
+        // Automatic sends no addresses at all, exactly as the
+        // reference builder does; IPv6 follows IPv4 to automatic.
         self.body = body
     }
 }
@@ -1221,7 +1220,7 @@ enum AdvancedCommand: Equatable, Identifiable {
         case .nrCell(let pci,let channel,let band,let scs,let clear):
             return (clear ? "" : "PCI \(pci) · ARFCN \(channel) · n\(band) · SCS \(scs)\n") + "قد يؤدي قفل الخلية إلى انقطاع الاتصال. تأكد من القيم ودعم إصدار الفيرموير."
         case .dns(let dns):
-            return (dns.automatic ? "DNS التلقائي" : dns.primary + (dns.secondary.isEmpty ? "" : " / " + dns.secondary)) + "\nيُرسل بأمر DNS المباشر المثبت في واجهة الراوتر، مع الحفاظ على إعداد DNS الخاص بـIPv6 كما هو. قد ينقطع الإنترنت مؤقتًا."
+            return (dns.automatic ? "DNS التلقائي" : dns.primary + (dns.secondary.isEmpty ? "" : " / " + dns.secondary)) + "\nيُرسل بأمر DNS المباشر المثبت في واجهة الراوتر. وضع IPv6 يتبع اختيارك كما في واجهة الراوتر: اليدوي يُبقي زوج IPv6 المبلّغ كما هو، والتلقائي يجعل IPv6 تلقائيًا أيضًا. قد ينقطع الإنترنت مؤقتًا."
         case .bridge:
             return "قد تفقد الوصول إلى الراوتر وتحتاج اتصال Ethernet لتعيد وضع الراوتر. لا تستخدمه دون معرفة طريقة الاستعادة."
         case .resetBands:
@@ -1242,6 +1241,9 @@ enum AdvancedCommand: Equatable, Identifiable {
         case .dns(let dns):
             guard let mode = fields["dns_mode"], !mode.isEmpty else { return result(nil) }
             guard ["auto","manual"].contains(mode) else { return result(nil) }
+            if let mode6 = fields["ipv6_dns_mode"], !mode6.isEmpty, mode6 != mode {
+                return result(false)
+            }
             if mode == "manual" {
                 guard let a = fields["prefer_dns_manual"], let b = fields["standby_dns_manual"],
                       DNSChoice(primary:a,secondary:b,automatic:false) != nil else { return result(nil) }

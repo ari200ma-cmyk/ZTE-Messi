@@ -298,15 +298,16 @@ import Foundation
     precondition(DNSSetting(fields:["wan_apn":"x"],dns:dns) == nil)
     let auto = DNSSetting(fields:dnsFields,dns:DNSChoice(primary:"",secondary:"",automatic:true)!)
     precondition(auto?.body["dns_mode"] == "auto" && auto?.body["prefer_dns_manual"] == nil)
-    precondition(auto?.body["ipv6_dns_mode"] == "manual" && auto?.body["ipv6_prefer_dns_manual"] == "2001:db8::1")
+    // Literal reference form: automatic mirrors into IPv6 and
+    // carries no addresses at all.
+    precondition(auto?.body["ipv6_dns_mode"] == "auto" && auto?.body["ipv6_prefer_dns_manual"] == nil)
     // Manual IPv4 with IPv6 auto: the IPv4 pair must be sent, the
     // reported IPv6 mode and pair preserved unchanged.
     var auto6 = dnsFields
     auto6["ipv6_dns_mode"] = "auto"; auto6["ipv6_prefer_dns_manual"] = ""; auto6["ipv6_standby_dns_manual"] = ""
-    let manualAuto6 = DNSSetting(fields:auto6,dns:dns)
-    precondition(manualAuto6?.body["dns_mode"] == "manual" && manualAuto6?.body["prefer_dns_manual"] == "1.1.1.1")
-    precondition(manualAuto6?.body["standby_dns_manual"] == "" && manualAuto6?.body["ipv6_dns_mode"] == "auto")
-    precondition(manualAuto6?.body["ipv6_prefer_dns_manual"] == "" && manualAuto6?.body["ipv6_standby_dns_manual"] == "")
+    // Manual mirrors into IPv6 too, so an empty reported IPv6 pair
+    // refuses the write instead of blanking IPv6 DNS.
+    precondition(DNSSetting(fields:auto6,dns:dns) == nil)
     var stale6 = auto6; stale6["ipv6_prefer_dns_manual"] = "2001:db8::2"
     precondition(DNSSetting(fields:stale6,dns:dns)?.body["ipv6_prefer_dns_manual"] == "2001:db8::2")
     var badAuto6 = auto6; badAuto6["ipv6_standby_dns_manual"] = "not-an-ip"

@@ -95,7 +95,7 @@ struct DashboardView: View {
                   secondaryButton:.cancel(Text("إلغاء")))
         }
         .onChange(of:store.connected?.id) { _ in
-            request = nil; modeRequest = nil; notice = ""
+            request = nil; modeRequest = nil; notice = ""; refreshNotice = ""
             if store.connected == nil { draft = BandDraft() }
         }
         .task(id:store.connected?.id) {
@@ -336,9 +336,6 @@ struct DashboardView: View {
                      : "لم تتأكد أوضاع الشبكة في واجهة الفيرموير بعد؛ يكتمل الفحص تلقائيًا عند الاتصال.")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            if !store.advancedResult.isEmpty {
-                Text(store.advancedResult).font(.footnote).foregroundStyle(MessiDesign.accent)
-            }
         }.surface(tint:MessiDesign.nr)
     }
 
@@ -361,8 +358,8 @@ struct DashboardView: View {
                 }
                 .contentShape(RoundedRectangle(cornerRadius:11))
         }.buttonStyle(.plain)
-            .disabled(mode == nil || !store.canApply)
-            .opacity(mode == nil ? 0.45 : 1)
+            .disabled(mode == nil || selected || !store.canApply)
+            .opacity(mode == nil || !store.canApply ? 0.45 : 1)
             .accessibilityIdentifier("home-mode-" + title)
             .accessibilityLabel("وضع الشبكة: " + title)
             .accessibilityAddTraits(selected ? .isSelected : [])
@@ -411,7 +408,7 @@ struct DashboardView: View {
                 Label(warning,systemImage:"exclamationmark.triangle")
                     .font(.caption).foregroundStyle(MessiDesign.warning)
             }
-            Text("الشريط أسفل الشريحة يعني القناع المضبوط، والنقطة تعني حاملًا نشطًا، والتعبئة تعني اختيارك.")
+            Text("الشريط أسفل الشريحة يعني القناع المضبوط، والنقطة تعني حاملًا نشطًا، والتعبئة تعني اختيارك، و«؟» تعني دعم فيرموير غير مؤكد.")
                 .font(.caption2).foregroundStyle(.secondary)
             if !resultText.isEmpty {
                 Text(resultText).font(.footnote).foregroundStyle(MessiDesign.accent)
@@ -547,7 +544,7 @@ struct DashboardView: View {
     private func activeCard(_ data:DashboardEvidence) -> some View {
         VStack(alignment:.leading,spacing:12) {
             HStack {
-                MessiSectionHeader(title:"الترددات النشطة",icon:"dot.scope",tint:MessiDesign.accent)
+                MessiSectionHeader(title:"الترددات الأساسية النشطة",icon:"dot.scope",tint:MessiDesign.accent)
                 if !data.primary.isEmpty { MessiStatusPill(text:"نشط",spoken:"الترددات النشطة الآن") }
             }
             if data.primary.isEmpty {
@@ -612,7 +609,7 @@ struct DashboardView: View {
                     .environment(\.layoutDirection,.leftToRight)
                     .accessibilityLabel("الحامل الأساسي " + (cell.nr ? "5G" : "4G") + "، تردد " + (cell.band ?? "غير معروف"))
                 LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:6),
-                                        count:typeSize.isAccessibilitySize ? 2 : 4),spacing:10) {
+                                        count:typeSize >= .xxxLarge ? 2 : 4),spacing:10) {
                     ForEach(SignalMetric.allCases,id:\.self) { metric in
                         MessiGauge(metric:metric,value:cell.metrics[metric],
                                    tint:cell.nr ? MessiDesign.nr : MessiDesign.lte,
