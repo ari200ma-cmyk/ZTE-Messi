@@ -5,7 +5,7 @@ import Darwin
 
 @main struct ZTEControlApp: App {
     private var simulatorWidth: CGFloat? {
-        #if targetEnvironment(simulator)
+        #if DEBUG && targetEnvironment(simulator)
         if CommandLine.arguments.contains("-offline-radio") {
             return CommandLine.arguments.contains("-wide-fixture") ? 430 : 320
         }
@@ -230,7 +230,7 @@ struct ContentView: View {
     private var settings: some View {
         ScrollView {
             VStack(alignment:.leading,spacing:14) {
-                MessiScreenHeader(title:"الإعدادات والتشخيص")
+                MessiScreenHeader(title:"الإعدادات والتشخيص").accessibilityIdentifier("settings-title")
                 sessionCard
                 versionCard
                 if let p = store.connected { deviceCard(p) }
@@ -266,7 +266,7 @@ struct ContentView: View {
         let connected = store.connected != nil
         return VStack(alignment:.leading,spacing:12) {
             HStack {
-                MessiSectionHeader(title:"الاتصال والجلسة",icon:"checkmark.shield",tint:MessiDesign.accent)
+                MessiSectionHeader(title:"الاتصال والجلسة",icon:"checkmark.shield",tint:MessiDesign.accent).accessibilityIdentifier("session-title")
                 if connected && store.readOnlyReason == nil && store.readingFresh { MessiStatusPill(text:"نشط",spoken:"جلسة الاتصال نشطة") }
             }
             HStack(spacing:10) {
@@ -280,7 +280,7 @@ struct ContentView: View {
             }.padding(12).background(MessiDesign.tile,in:RoundedRectangle(cornerRadius:15))
             LazyVGrid(columns:[GridItem(.adaptive(minimum:110),spacing:8)],spacing:8) {
                 settingStat("مدة الاتصال",sessionDuration)
-                settingStat("آخر قراءة",store.lastUpdate.map { $0.formatted(date:.omitted,time:.standard) })
+                settingStat("آخر قراءة",store.lastUpdate.map { FixtureClock.display($0).formatted(date:.omitted,time:.standard) })
                 settingStat("عنوان IP",store.connected?.address)
                 settingStat("الحالة",sessionState)
             }
@@ -526,7 +526,7 @@ struct ServicesView: View {
     }
     private var neighborBadge: String? {
         guard !store.neighbors.isEmpty, let time = store.neighborReading?.time else { return nil }
-        let stamp = time.formatted(date:.omitted,time:.shortened)
+        let stamp = FixtureClock.display(time).formatted(date:.omitted,time:.shortened)
         return store.neighborReading?.isFresh(at:Date()) == true
             ? "\(store.neighbors.count) خلية · آخر قراءة \(stamp)"
             : "\(store.neighbors.count) خلية · قراءة سابقة \(stamp)"
@@ -930,7 +930,7 @@ struct BandView: View {
                     else { notice = "القراءة ليست حديثة؛ لم يُنسخ قناع قديم. انتظر قراءة حديثة." }
                 } label: {
                     Text("تحرير القناع").frame(minHeight:44).contentShape(Rectangle())
-                }
+                }.accessibilityIdentifier("edit-configured-mask")
             }
             if supported, let previous {
                 Button {

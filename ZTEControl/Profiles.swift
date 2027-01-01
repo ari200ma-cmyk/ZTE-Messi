@@ -64,6 +64,22 @@ enum Credentials {
     static func remove(_ id: UUID) { SecItemDelete(query(id) as CFDictionary) }
 }
 
+/// Simulator UI-test fixtures keep live freshness logic, but any clock
+/// text they render is frozen so snapshot baselines do not depend on
+/// the wall-clock time the runner happened to start.
+enum FixtureClock {
+    static var enabled: Bool {
+        #if DEBUG && targetEnvironment(simulator)
+        CommandLine.arguments.contains("-offline-radio")
+        #else
+        false
+        #endif
+    }
+    static func display(_ date:Date) -> Date {
+        enabled ? Date(timeIntervalSince1970:1_700_000_000) : date
+    }
+}
+
 @MainActor final class RouterStore: ObservableObject {
     @Published var profiles: [RouterProfile] = []
     @Published var connected: RouterProfile?
@@ -234,7 +250,7 @@ enum Credentials {
         message = readOnlyReason ?? (targetVerified ? "تم الاتصال" : "متصل · لم يتأكد طراز MC801A بعد")
     }
     func observeWiFi(_ observation:WiFiObservation) {
-        #if targetEnvironment(simulator)
+        #if DEBUG && targetEnvironment(simulator)
         if CommandLine.arguments.contains("-offline-radio") { return }
         #endif
         switch observation {
@@ -270,7 +286,7 @@ enum Credentials {
     // A confirmed loss or replacement is destructive, even when the next
     // callback immediately reports another usable Wi-Fi network.
     func pathChanged(available:Bool) {
-        #if targetEnvironment(simulator)
+        #if DEBUG && targetEnvironment(simulator)
         if CommandLine.arguments.contains("-offline-radio") { return }
         #endif
         wifiRoute = nil
@@ -352,7 +368,17 @@ enum Credentials {
     }
     #endif
     init() {
-        #if targetEnvironment(simulator)
+        #if DEBUG && targetEnvironment(simulator)
+        // UI tests must not inherit saved profiles or favorites
+        // from an earlier run on the same simulator: several
+        // assertions depend on the empty state. This runs before
+        // the offline fixture returns, or fixture tests would
+        // keep a previous run's favorites.
+        if CommandLine.arguments.contains("-reset-saved-routers") {
+            for key in [storeKey,"favoriteLTE","favoriteNR","jointFavoriteLTE","jointFavoriteNR"] {
+                UserDefaults.standard.removeObject(forKey:key)
+            }
+        }
         if CommandLine.arguments.contains("-offline-radio") {
             // No RouterAPI or Keychain access for simulator UI tests. A light
             // heartbeat keeps the fixture reading inside the freshness window
@@ -404,19 +430,14 @@ enum Credentials {
                     try? await Task.sleep(for:.seconds(5))
                     guard let self else { return }
                     self.lastUpdate = Date()
+                    // Keep the neighbor reading inside its freshness
+                    // window too; otherwise a slow runner crosses
+                    // 10 seconds and stale-state lines appear in
+                    // the middle of a snapshot.
+                    self.neighborReading = NeighborReading(fields:self.fields,at:Date())
                 }
             }
             return
-        }
-        #endif
-        #if DEBUG && targetEnvironment(simulator)
-        // UI tests must not inherit saved profiles or favorites
-        // from an earlier run on the same simulator: several
-        // assertions depend on the empty state.
-        if CommandLine.arguments.contains("-reset-saved-routers") {
-            for key in [storeKey,"favoriteLTE","favoriteNR","jointFavoriteLTE","jointFavoriteNR"] {
-                UserDefaults.standard.removeObject(forKey:key)
-            }
         }
         #endif
         if let data = UserDefaults.standard.data(forKey: storeKey),

@@ -422,7 +422,7 @@ struct NeighborControls: View {
                 Text(status(at:context.date)).font(.footnote).accessibilityIdentifier("neighbor-reading-state")
             }
             if let time = store.neighborReading?.time {
-                Label { Text(time,style:.time) } icon: { Image(systemName:"clock") }
+                Label { Text(FixtureClock.display(time),style:.time) } icon: { Image(systemName:"clock") }
                     .font(.caption).foregroundStyle(.secondary).accessibilityIdentifier("neighbor-reading-time")
             }
             Text("تجمع القراءة ما يبلّغ عنه الراوتر عن LTE، دون تغيير الترددات أو قطع الاتصال.").font(.caption)
@@ -569,7 +569,7 @@ struct CellsView: View {
                     if let time = store.neighborReading?.time {
                         HStack(spacing:5) {
                             Text(section == 1 ? "آخر تحديث" : "آخر قراءة جوار").foregroundStyle(.secondary)
-                            Text(time,style:.time).monospacedDigit()
+                            Text(FixtureClock.display(time),style:.time).monospacedDigit()
                         }.font(.caption)
                     } else {
                         Text(store.connected == nil ? "اتصل بالراوتر لقراءة الخلايا" : "من آخر قراءة مبلّغة")
@@ -679,7 +679,7 @@ struct CellsView: View {
                          (entry.bestRSRQ.map(technicalNumber) ?? "—") + " dB")
                         .monospacedDigit().environment(\.layoutDirection,.leftToRight)
                 }.font(.caption)
-            } else if let time = row.time { Text(time,style:.time).font(.caption).foregroundStyle(.secondary) }
+            } else if let time = row.time { Text(FixtureClock.display(time),style:.time).font(.caption).foregroundStyle(.secondary) }
             let metrics: [SignalMetric] = metricOptions
             let columns: [GridItem] = metrics.count > 2
                 ? [GridItem(.adaptive(minimum:76),spacing:8)]

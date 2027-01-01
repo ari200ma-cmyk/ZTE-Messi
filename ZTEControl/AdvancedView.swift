@@ -28,7 +28,7 @@ struct TrafficCard: View {
     let reset: () -> Void
     var body: some View {
         VStack(alignment:.leading,spacing:12) {
-            MessiSectionHeader(title:fresh ? "استخدام الإنترنت اللحظي" : "استخدام الإنترنت",icon:"arrow.up.arrow.down",tint:MessiDesign.accent)
+            MessiSectionHeader(title:fresh ? "استخدام الإنترنت اللحظي" : "استخدام الإنترنت",icon:"arrow.up.arrow.down",tint:MessiDesign.accent).accessibilityIdentifier("advanced-traffic-title")
             if !fresh { Text("قراءة سابقة · المعدلات اللحظية غير حديثة").font(.caption).foregroundStyle(.orange) }
             HStack(alignment:.top,spacing:12) {
                 rate("تحميل",fresh ? meter.down : nil,meter.peakDown,MessiDesign.accent,"arrow.down")

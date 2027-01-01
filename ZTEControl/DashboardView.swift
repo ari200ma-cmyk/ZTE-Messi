@@ -51,10 +51,12 @@ struct DashboardView: View {
                             if professional { Text("عرض مبسّط") }
                             else { Label("عرض مبسّط",systemImage:"checkmark") }
                         }.accessibilityAddTraits(professional ? [] : .isSelected)
+                            .accessibilityIdentifier("home-display-simple")
                         Button { professional = true } label: {
                             if professional { Label("عرض محترف",systemImage:"checkmark") }
                             else { Text("عرض محترف") }
                         }.accessibilityAddTraits(professional ? .isSelected : [])
+                            .accessibilityIdentifier("home-display-professional")
                     } label: {
                         Image(systemName:"ellipsis.circle").frame(width:44,height:44)
                             .accessibilityHidden(true)
@@ -154,11 +156,11 @@ struct DashboardView: View {
                         .foregroundStyle(stateColor)
                         .accessibilityIdentifier("home-status")
                     if mock {
-                        Text("معاينة محلية · بيانات تجريبية").font(.caption).foregroundStyle(.secondary)
+                        Text("معاينة محلية · بيانات تجريبية").font(.caption).foregroundStyle(.secondary).accessibilityIdentifier("home-fixture-note")
                     } else if let date = store.lastUpdate {
                         HStack(spacing:6) {
                             Text("آخر قراءة").foregroundStyle(.secondary)
-                            Text(date,style:.time).monospacedDigit().environment(\.layoutDirection,.leftToRight)
+                            Text(FixtureClock.display(date),style:.time).monospacedDigit().environment(\.layoutDirection,.leftToRight)
                         }.font(.caption)
                     } else if !store.message.isEmpty {
                         Text(store.message).font(.caption).foregroundStyle(.secondary)
@@ -231,7 +233,7 @@ struct DashboardView: View {
             if let probe = data.probe {
                 Text("زمن الرد " + (probe.summary.average.map(technicalNumber) ?? "—") + " ms · تذبذب " +
                      (probe.summary.jitter.map(technicalNumber) ?? "—") + " ms · " +
-                     probe.date.formatted(date:.omitted,time:.shortened))
+                     FixtureClock.display(probe.date).formatted(date:.omitted,time:.shortened))
                     .font(.caption).foregroundStyle(.secondary)
                     .accessibilityIdentifier("home-probe")
             } else {
