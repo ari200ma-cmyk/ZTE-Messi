@@ -780,7 +780,7 @@ struct BandView: View {
                     // real content does not provide at large type.
                     if CommandLine.arguments.contains("-bands-capture-grid") ||
                        CommandLine.arguments.contains("-bands-capture-shortcuts") {
-                        Color.clear.frame(height:360).accessibilityHidden(true)
+                        Color.clear.frame(height:1200).accessibilityHidden(true)
                     }
                     #endif
                 }.padding(.horizontal,16).padding(.vertical,12)
@@ -792,11 +792,13 @@ struct BandView: View {
                 let target = args.contains("-bands-capture-grid") ? "band-grid-position" :
                     (args.contains("-bands-capture-shortcuts") ? "band-shortcuts-position" : nil)
                 if let target {
-                    await Task.yield()
-                    scrollPosition.scrollTo(target,anchor:.top)
-                    // The push transition can still be running; pin
-                    // again once it settles.
-                    try? await Task.sleep(nanoseconds:350_000_000)
+                    // The push transition and lazy-grid geometry
+                    // estimates keep shifting the section after the
+                    // first pin, so re-pin until layout settles.
+                    for _ in 0..<8 {
+                        scrollPosition.scrollTo(target,anchor:.top)
+                        try? await Task.sleep(nanoseconds:300_000_000)
+                    }
                     scrollPosition.scrollTo(target,anchor:.top)
                 }
             }

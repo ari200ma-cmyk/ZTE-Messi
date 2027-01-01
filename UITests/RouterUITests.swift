@@ -27,6 +27,17 @@ final class RouterUITests: XCTestCase {
 
     private func tapWhenHittable(_ element:XCUIElement,timeout:TimeInterval = 8) {
         wait(element,"isHittable == true",timeout:timeout)
+        // A tap landing while scroll momentum or a layout shift is
+        // still moving the element is consumed stopping the scroll
+        // (or lands on whatever slid under the point) and the
+        // navigation never happens. Wait for a stable frame first.
+        var previous = element.frame
+        for _ in 0..<10 {
+            settle(0.3)
+            let current = element.frame
+            if current == previous && element.isHittable { break }
+            previous = current
+        }
         element.tap()
     }
 
@@ -62,16 +73,30 @@ final class RouterUITests: XCTestCase {
 
     private func openBands(_ app:XCUIApplication) {
         // Bands live on the home board; the full manager (presets,
-        // favorites, joint apply) is pushed from there.
-        let full = app.buttons["home-bands-full"]
-        show(app,full)
-        tapWhenHittable(full)
-        XCTAssertTrue(app.buttons["band-generation-4G"].waitForExistence(timeout:8))
+        // favorites, joint apply) is pushed from there. Without
+        // fixtures the first Wi-Fi path update inserts a status
+        // line and shifts the board while it is being scrolled, so
+        // a single tap can miss the link; retry only while the
+        // destination has not appeared.
+        let destination = app.buttons["band-generation-4G"]
+        for _ in 0..<3 {
+            if destination.exists { return }
+            let full = app.buttons["home-bands-full"]
+            show(app,full)
+            tapWhenHittable(full)
+            if destination.waitForExistence(timeout:4) { return }
+        }
+        XCTAssertTrue(destination.waitForExistence(timeout:8))
     }
 
     private func useProfessional(_ app:XCUIApplication) {
         let menu = app.buttons["home-display"]
         XCTAssertTrue(menu.waitForExistence(timeout:7))
+        // The accessibility audit and earlier scrolling can leave
+        // the board anywhere; the display menu sits at the top.
+        for _ in 0..<24 where !menu.isHittable {
+            app.swipeDown(); settle(0.25)
+        }
         tapWhenHittable(menu)
         tapWhenHittable(app.buttons["عرض محترف"])
         settle()
@@ -237,7 +262,7 @@ final class RouterUITests: XCTestCase {
             XCTAssertTrue(start.waitForExistence(timeout:8))
             // Wait for the fixture scrollTo animation to settle instead of
             // assuming a fixed delay is enough on a slow runner.
-            for _ in 0..<25 {
+            for _ in 0..<40 {
                 let top = max(app.scrollViews.firstMatch.frame.minY,app.navigationBars.firstMatch.frame.maxY)
                 if start.isHittable && start.frame.minY >= top - 2 && start.frame.minY <= top + 26 { break }
                 settle(0.2)
