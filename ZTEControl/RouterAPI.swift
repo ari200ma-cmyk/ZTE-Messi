@@ -181,10 +181,11 @@ struct RadioSnapshot {
     private func clean(_ key: String) -> String {
         (fields[key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
     }
+    private static let lteBandRegex = try? NSRegularExpression(pattern:"^(?:LTE BAND\\s*|B)?([0-9]{1,2})$")
+    private static let nrBandRegex = try? NSRegularExpression(pattern:"^(?:NR5G BAND\\s*|NR BAND\\s*|N)?([0-9]{1,3})$")
     private func band(_ text: String, prefix: String) -> String? {
         let normalized = text.uppercased()
-        let pattern = prefix == "B" ? "^(?:LTE BAND\\s*|B)?([0-9]{1,2})$" : "^(?:NR5G BAND\\s*|NR BAND\\s*|N)?([0-9]{1,3})$"
-        guard let regex = try? NSRegularExpression(pattern: pattern),
+        guard let regex = prefix == "B" ? Self.lteBandRegex : Self.nrBandRegex,
               let m = regex.firstMatch(in: normalized, range: NSRange(normalized.startIndex..., in: normalized)),
               let range = Range(m.range(at: 1), in: normalized),
               let n = Int(normalized[range]), n > 0 else { return nil }

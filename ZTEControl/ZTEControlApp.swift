@@ -187,8 +187,22 @@ struct ContentView: View {
         // Re-evaluate freshness labels even when no new reading lands,
         // so «مباشر/متصل الآن» never outlive their ten-second window.
         .onReceive(Timer.publish(every:2,on:.main,in:.common).autoconnect()) { _ in
-            store.objectWillChange.send()
+            // Only while a freshness label can still change: an
+            // unconditional 2s invalidation redraws the whole
+            // visible screen forever, even disconnected.
+            let now = Date()
+            let readingAge = store.lastUpdate.map { now.timeIntervalSince($0) } ?? .infinity
+            let neighborAge = store.neighborReading.map { now.timeIntervalSince($0.time) } ?? .infinity
+            if store.connected != nil && (readingAge <= 12 || neighborAge <= 62) {
+                store.objectWillChange.send()
+            }
         }
+        // VoiceOver users must hear operation results, not hunt
+        // for them visually.
+        .onChange(of:store.bandResult) { announce($0) }
+        .onChange(of:store.combinedResult) { announce($0) }
+        .onChange(of:store.advancedResult) { announce($0) }
+        .onChange(of:store.restartResult) { announce($0) }
         .onChange(of:scenePhase) { phase in
             switch phase {
             case .active:
@@ -200,6 +214,11 @@ struct ContentView: View {
                 store.setForeground(false)
             }
         }
+    }
+
+    private func announce(_ text:String) {
+        guard !text.isEmpty else { return }
+        UIAccessibility.post(notification:.announcement,argument:text)
     }
 
     /// Floating bottom bar from the approved mockups:
@@ -397,10 +416,10 @@ struct ContentView: View {
                             .disabled(store.busy || store.connected?.id == p.id)
                         Button { editing = p; showEditor = true } label: {
                             Image(systemName:"pencil").frame(width:44,height:44)
-                        }.buttonStyle(.bordered).accessibilityLabel("تعديل الجهاز").disabled(store.busy)
+                        }.buttonStyle(.bordered).accessibilityLabel("تعديل " + p.name).disabled(store.busy)
                         Button(role:.destructive) { deleteTarget = p; showDelete = true } label: {
                             Image(systemName:"trash").frame(width:44,height:44)
-                        }.buttonStyle(.bordered).accessibilityLabel("حذف الجهاز").disabled(store.busy)
+                        }.buttonStyle(.bordered).accessibilityLabel("حذف " + p.name).disabled(store.busy)
                     }
                 }.padding(12).background(MessiDesign.tile,in:RoundedRectangle(cornerRadius:16))
                     .overlay(RoundedRectangle(cornerRadius:16).stroke(MessiDesign.cardBorder,lineWidth:1))
@@ -610,6 +629,7 @@ private struct SpeedServiceView: View {
     @ObservedObject var store: RouterStore
     enum Focus { case speed, ping }
     var focus: Focus = .speed
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
@@ -622,7 +642,8 @@ private struct SpeedServiceView: View {
             .background(MessiDesign.canvas)
             .onAppear {
                 DispatchQueue.main.asyncAfter(deadline:.now() + 0.35) {
-                    withAnimation { proxy.scrollTo(focus == .ping ? "ping" : "speed",anchor:.top) }
+                    if reduceMotion { proxy.scrollTo(focus == .ping ? "ping" : "speed",anchor:.top) }
+                    else { withAnimation { proxy.scrollTo(focus == .ping ? "ping" : "speed",anchor:.top) } }
                 }
             }
         }
@@ -970,6 +991,7 @@ struct BandView: View {
         Button { select(draft.current.automatic ? BandChoice() : .auto) } label: {
             shortcutLabel("تلقائي",draft.current.automatic ? "checkmark.circle.fill" : "arrow.triangle.2.circlepath")
         }.tint(draft.current.automatic ? tint : Color.white).accessibilityIdentifier("band-auto")
+            .accessibilityAddTraits(draft.current.automatic ? .isSelected : [])
         presetMenu
         Button { select(BandChoice(values:Set(draft.common + draft.extras))) } label: {
             shortcutLabel("الكل","square.grid.2x2")

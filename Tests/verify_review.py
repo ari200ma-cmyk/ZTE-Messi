@@ -29,3 +29,9 @@ _profiles=(root/'ZTEControl/Profiles.swift').read_text()
 _clock=_profiles.split('enum FixtureClock',1)[1].split('}',1)[0]
 assert '#if DEBUG && targetEnvironment(simulator)' in _clock and '"-offline-radio"' in _clock
 print('PASS: FixtureClock stays behind DEBUG simulator fixture')
+
+# Concurrency guards from the deep audit must not regress silently.
+for marker in ['refreshingOwners','advancedInFlight','guard api === current else { return }',
+               'pendingAPI','func setInactive()']:
+    assert marker in _profiles, marker
+print('PASS: concurrency guards present')

@@ -483,7 +483,7 @@ struct CellsView: View {
     var body: some View {
         let visibleRows: [CellRow] = rows
         return ScrollView {
-            VStack(alignment:.leading,spacing:14) {
+            LazyVStack(alignment:.leading,spacing:14) {
                 MessiScreenHeader(title:section == 0 ? "الخلايا الحالية" : section == 1 ? "الخلايا المجاورة" : "سجل الخلايا")
                 summary(visibleRows)
                 filterChips

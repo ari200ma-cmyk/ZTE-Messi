@@ -19,6 +19,7 @@ private struct DetailRow: View {
                 .multilineTextAlignment(.trailing).environment(\.layoutDirection,.leftToRight)
                 .textSelection(.enabled)
         }.font(.subheadline)
+            .accessibilityElement(children:.combine)
     }
     // Router-reported text is untrusted display data: strip control
     // and bidi characters and cap length like administration rows.
@@ -303,6 +304,7 @@ struct AdvancedView: View {
     var fromDeviceList = false
     var section: AdvancedSection? = nil
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var request:AdvancedRequest?
     @State private var dns1 = ""
     @State private var dns2 = ""
@@ -357,7 +359,8 @@ struct AdvancedView: View {
             guard let section else { return }
             // Land on the requested section, not the top of the page.
             DispatchQueue.main.asyncAfter(deadline:.now() + 0.35) {
-                withAnimation { proxy.scrollTo(section.rawValue,anchor:.top) }
+                if reduceMotion { proxy.scrollTo(section.rawValue,anchor:.top) }
+                else { withAnimation { proxy.scrollTo(section.rawValue,anchor:.top) } }
             }
         }
         }
