@@ -11,7 +11,7 @@ case "${1:-}" in
         python3 Tests/verify_ui_toolkit.py
         python3 Tests/verify_advanced.py
         node Tests/diagnostic_mock_test.cjs
-        if [[ ${1:-} == --static-only ]]; then exit 0; fi
+        if [[ ${1:-} == --static-only ]]; then echo "NOT TYPECHECKED: static gates only; Swift compilation not run."; exit 0; fi
         ;;
     --after-static) ;; # Only used after the workflow's Linux checks succeed.
     *) echo "Unknown option" >&2; exit 2 ;;

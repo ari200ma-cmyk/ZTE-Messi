@@ -6,6 +6,12 @@
 
 ## Unreleased — فرع feature/gaming-ping (PR مسودة #4)
 
+- **إصلاح فشل بناء #51**: `fetchRelays` كان يستخدم
+  `router?.gamingBusy` بعد `guard let router` حيث القيمة غير
+  اختيارية؛ صار `router.gamingBusy`. فُحصت كل مواضع `?.`
+  ‏(341 موضعًا) فلا مشابه مؤكد آخر. و`--static-only` يطبع الآن
+  `NOT TYPECHECKED` صراحة حتى لا يُقرأ نجاحه تجميعًا.
+
 - **بوابتا GameServers**: `verify_project.py` يتحقق أن
   `GameServers.json` موجود على القرص وداخل مرحلة Resources فعليًا
   لا مرجعًا فقط، و`verify_ipa.py` يرفض IPA بلا الملف أو بمخطط/

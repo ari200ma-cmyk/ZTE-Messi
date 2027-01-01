@@ -248,7 +248,7 @@ final class GamingStore: ObservableObject {
         activity = .fetchingRelays
         // Reserve the link exactly like a measurement, so the
         // legacy probe cannot start beside the fetch.
-        router?.gamingBusy = true
+        router.gamingBusy = true
         relayMessage = "جارٍ جلب عناوين وسيط Valve حيًا…"
         relayMessageKind = .info
         generation += 1
