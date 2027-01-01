@@ -6,6 +6,10 @@
 
 ## Unreleased — فرع feature/gaming-ping (PR مسودة #4)
 
+- **مراجعة تصميم بعد البرومبت**: شارة «أفضل سيرفر مكتشف» على أول
+  نتيجة مرتّبة في الاكتشاف، وPing مباشر أثناء القياس في شاشتي
+  Gaming Ping وServers، ومعاينة محدثة واضحة.
+
 - وثائق السياق الثلاث (`PROJECT_CONTEXT.md` و`CHANGELOG.md`
   و`KNOWN_ISSUES.md`) بعد دمج 0.8.8.
 - **Gaming Ping**: عشر ألعاب بترتيب المستخدم (Valorant، CS2، PUBG،

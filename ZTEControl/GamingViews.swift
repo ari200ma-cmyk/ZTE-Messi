@@ -164,6 +164,9 @@ private struct GamingDiscoverySection: View {
                             .font(.subheadline.bold().monospacedDigit())
                             .foregroundStyle(MessiDesign.accent)
                         Text(row.targetTitle).font(.subheadline.weight(.semibold))
+                        if row.measured && index == gaming.discoveryResults.firstIndex(where: { $0.measured }) {
+                            MessiStatusPill(text: "أفضل سيرفر مكتشف", tint: MessiDesign.accent)
+                        }
                         Spacer(minLength: 0)
                         MessiStatusPill(text: row.methodLabel, tint: MessiDesign.blue)
                     }
@@ -249,6 +252,11 @@ struct GamingPingView: View {
                              total: Double(GamingCatalog.sampleCount))
                 Text("العينة \(gaming.samples.count) من \(GamingCatalog.sampleCount)")
                     .font(.caption.monospacedDigit())
+                if let live = gaming.samples.last ?? nil {
+                    Text("Ping مباشر: \(gamingNumber(live)) ms")
+                        .font(.title3.bold().monospacedDigit()).foregroundStyle(MessiDesign.accent)
+                        .accessibilityIdentifier("gaming-live-ping")
+                }
                 Button("إيقاف الاختبار", role: .destructive) { gaming.stop() }
                     .buttonStyle(.bordered).controlSize(.large).frame(minHeight: 44)
                     .accessibilityIdentifier("gaming-stop")
@@ -453,6 +461,11 @@ struct GamingServersView: View {
             if gaming.activity == .ping {
                 ProgressView(value: Double(gaming.samples.count),
                              total: Double(GamingCatalog.sampleCount))
+                if let live = gaming.samples.last ?? nil {
+                    Text("Ping مباشر: \(gamingNumber(live)) ms")
+                        .font(.title3.bold().monospacedDigit()).foregroundStyle(MessiDesign.accent)
+                        .accessibilityIdentifier("servers-live-ping")
+                }
                 Button("إيقاف الاختبار", role: .destructive) { gaming.stop() }
                     .buttonStyle(.bordered).frame(minHeight: 44)
                     .accessibilityIdentifier("servers-stop")
