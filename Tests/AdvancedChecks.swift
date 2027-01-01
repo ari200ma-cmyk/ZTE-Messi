@@ -728,7 +728,12 @@ private actor ReviewWire {
         let posts = await wire.backend.posts, paths = await wire.paths
         if paths.contains("/js/config/old/config.js") ||
             (name.hasPrefix("device-") && !paths.contains("/js/config/new/config.js")) { failures.append(name+"-path") }
-        if epochs.contains(name) && paths.contains("/js/main.js") { failures.append(name+"-continued") }
+        // Only cases losing the session during discovery itself must
+        // not continue to entry bundles. keys* lose it later, at the
+        // command token read, after a legitimate discovery scan of
+        // the incomplete native fixture already read main.js.
+        if ["auto403","autoJSON","logoutService","logoutConfig"].contains(name) &&
+            paths.contains("/js/main.js") { failures.append(name+"-continued") }
         if posts.count != expected { failures.append(name+"=\(posts.count)") }
         if name == "keysNo" {
             let replacement = try RouterAPI(address:"192.168.0.1")
