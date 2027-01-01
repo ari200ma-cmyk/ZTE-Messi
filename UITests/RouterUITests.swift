@@ -7,7 +7,10 @@ final class RouterUITests: XCTestCase {
 
     private func launch(_ arguments:[String] = []) -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments = ["-AppleLanguages","(ar)","-AppleLocale","ar_SA","-messi.dashboard.professional","NO"] + arguments
+        // A launch-argument value for the AppStorage key itself would
+        // pin professional mode off for the whole run (argument domain
+        // outranks writes), so reset through a separate fixture flag.
+        app.launchArguments = ["-AppleLanguages","(ar)","-AppleLocale","ar_SA","-reset-dashboard-professional"] + arguments
         app.launch()
         return app
     }
@@ -61,16 +64,17 @@ final class RouterUITests: XCTestCase {
         // Bands live on the home board; the full manager (presets,
         // favorites, joint apply) is pushed from there.
         let full = app.buttons["home-bands-full"]
-        XCTAssertTrue(full.waitForExistence(timeout:8))
         show(app,full)
-        full.tap()
+        tapWhenHittable(full)
+        XCTAssertTrue(app.buttons["band-generation-4G"].waitForExistence(timeout:8))
     }
 
     private func useProfessional(_ app:XCUIApplication) {
         let menu = app.buttons["home-display"]
         XCTAssertTrue(menu.waitForExistence(timeout:7))
-        menu.tap()
+        tapWhenHittable(menu)
         tapWhenHittable(app.buttons["عرض محترف"])
+        settle()
     }
 
     func testDashboardWidePresentationAndAccessibilityAudit() throws {
@@ -90,7 +94,10 @@ final class RouterUITests: XCTestCase {
             try app.performAccessibilityAudit(for:[.sufficientElementDescription])
         }
         useProfessional(app)
-        XCTAssertTrue(app.staticTexts["signal-4G"].waitForExistence(timeout:6))
+        showExists(app,app.staticTexts["signal-4G"])
+        for _ in 0..<24 where !app.buttons["home-display"].isHittable {
+            app.swipeDown(); settle(0.25)
+        }
         tapWhenHittable(app.buttons["home-display"])
         tapWhenHittable(app.buttons["عرض مبسّط"])
     }
@@ -284,18 +291,27 @@ final class RouterUITests: XCTestCase {
             let app = launch(["-offline-radio",scenario])
             show(app,app.buttons["home-aim"])
             app.buttons["home-aim"].tap()
-            XCTAssertTrue(app.staticTexts["aim-header-4G"].waitForExistence(timeout:5))
-            app.swipeUp()
-            let nr = app.staticTexts["aim-header-5G"]
-            XCTAssertEqual(nr.exists,scenario == "-conflict")
-            if scenario == "-conflict" { show(app,app.staticTexts["aim-nr-missing-RSRQ"]) }
+            showExists(app,app.staticTexts["aim-header-4G"])
+            if scenario == "-conflict" {
+                showExists(app,app.staticTexts["aim-header-5G"])
+                showExists(app,app.staticTexts["aim-nr-missing-RSRQ"])
+            } else {
+                // Scroll through the LTE carrier region first, so the
+                // absence below is evidence, not an unbuilt lazy view.
+                showExists(app,app.staticTexts["aim-missing-RSRQ"])
+                XCTAssertFalse(app.staticTexts["aim-header-5G"].exists)
+            }
             app.terminate()
             let signalApp = launch(["-offline-radio",scenario])
             useProfessional(signalApp)
-            XCTAssertTrue(signalApp.staticTexts["signal-4G"].waitForExistence(timeout:5))
-            signalApp.swipeUp()
-            XCTAssertEqual(signalApp.staticTexts["signal-5G"].exists,scenario == "-conflict")
-            if scenario == "-conflict" { show(signalApp,signalApp.staticTexts["signal-5G-RSRQ-missing"]) }
+            showExists(signalApp,signalApp.staticTexts["signal-4G"])
+            if scenario == "-conflict" {
+                showExists(signalApp,signalApp.staticTexts["signal-5G"])
+                showExists(signalApp,signalApp.staticTexts["signal-5G-RSRQ-missing"])
+            } else {
+                showExists(signalApp,signalApp.staticTexts["dual-lte-band"])
+                XCTAssertFalse(signalApp.staticTexts["signal-5G"].exists)
+            }
             signalApp.terminate()
         }
     }
@@ -317,9 +333,8 @@ final class RouterUITests: XCTestCase {
         useProfessional(app)
         let lteBand = app.staticTexts["dual-lte-band"]
         let nrBand = app.staticTexts["dual-nr-band"]
-        XCTAssertTrue(lteBand.waitForExistence(timeout:5))
-        show(app,lteBand)
-        XCTAssertTrue(nrBand.exists)
+        showExists(app,lteBand)
+        showExists(app,nrBand)
         XCTAssertEqual(lteBand.label,lte)
         XCTAssertEqual(nrBand.label,nr)
     }
@@ -437,10 +452,10 @@ final class RouterUITests: XCTestCase {
     func testLTEWithoutBandShowsMeasuredSignal() {
         let app = launch(["-offline-radio","-missing-lte-band"])
         useProfessional(app)
-        XCTAssertTrue(app.staticTexts["signal-4G"].waitForExistence(timeout:5))
-        XCTAssertTrue(app.staticTexts["signal-4G-band-unknown"].waitForExistence(timeout:5))
+        showExists(app,app.staticTexts["signal-4G"])
+        showExists(app,app.staticTexts["signal-4G-band-unknown"])
         showExists(app,app.staticTexts["signal-4G-RSRP"])
-        XCTAssertTrue(app.staticTexts["signal-4G-SINR"].waitForExistence(timeout:5))
+        showExists(app,app.staticTexts["signal-4G-SINR"])
     }
 
     func testOpenAndDismissRouterEditor() {
@@ -450,10 +465,12 @@ final class RouterUITests: XCTestCase {
         XCTAssertTrue(add.waitForExistence(timeout: 10))
         // On a clean simulator the only action here is Add Router; never send a request.
         XCTAssertTrue(add.label.contains("إضافة راوتر"))
-        add.tap()
-        XCTAssertTrue(app.buttons["editor-cancel"].waitForExistence(timeout: 10))
-        app.buttons["editor-cancel"].tap()
-        XCTAssertTrue(add.waitForExistence(timeout: 5))
+        tapWhenHittable(add)
+        let cancel = app.buttons["editor-cancel"]
+        XCTAssertTrue(cancel.waitForExistence(timeout: 10))
+        tapWhenHittable(cancel)
+        wait(cancel,"exists == false")
+        XCTAssertTrue(add.isHittable)
     }
     func testHomeBoardShowsBothBandGridsAndApplyIsGatedOffline() {
         let app = launch(["-offline-radio","-wide-fixture","-band-fixture"])

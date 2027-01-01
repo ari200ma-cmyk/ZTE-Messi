@@ -13,6 +13,7 @@ struct DashboardView: View {
     @State private var modeRequest: AdvancedRequest?
     @State private var notice = ""
     @AppStorage("messi.dashboard.professional") private var professional = false
+    @State private var didResetProfessional = false
     @Environment(\.dynamicTypeSize) private var typeSize
     @ScaledMetric(relativeTo: .largeTitle) private var generationSize: CGFloat = 42
 
@@ -50,8 +51,9 @@ struct DashboardView: View {
                         Button("عرض محترف") { professional = true }
                     } label: {
                         Image(systemName:"ellipsis.circle").frame(width:44,height:44)
-                            .accessibilityLabel("خيارات العرض")
+                            .accessibilityHidden(true)
                     }.accessibilityIdentifier("home-display")
+                        .accessibilityLabel("خيارات العرض")
                 }
                 statusCard(data)
                 modeCard
@@ -67,6 +69,18 @@ struct DashboardView: View {
         }
         .background(MessiDesign.canvas)
         .navigationBarHidden(true)
+        .onAppear {
+            #if DEBUG && targetEnvironment(simulator)
+            // UI tests reset through a fixture flag instead of a
+            // launch-argument value for the AppStorage key, which
+            // would pin the mode for the whole run.
+            if !didResetProfessional,
+               CommandLine.arguments.contains("-reset-dashboard-professional") {
+                didResetProfessional = true
+                professional = false
+            }
+            #endif
+        }
         .sheet(item:$request) { item in
             BandConfirmSheet(draft:item.draft,both:item.both,
                              note:confirmNote(item),
@@ -454,10 +468,12 @@ struct DashboardView: View {
                     setChoice(nr:nr,choice.automatic ? BandChoice() : .auto)
                 }.font(.caption.weight(.semibold)).foregroundStyle(tint).frame(minHeight:44)
                     .accessibilityIdentifier((nr ? "home-auto-5G" : "home-auto-4G") + (extras ? "-extras" : ""))
+                    .accessibilityLabel("تلقائي ترددات " + (nr ? "5G" : "4G"))
                 Button("الكل") {
                     setChoice(nr:nr,BandChoice(values:Set(probe.common + probe.extras)))
                 }.font(.caption.weight(.semibold)).foregroundStyle(tint).frame(minHeight:44)
                     .accessibilityIdentifier((nr ? "home-all-5G" : "home-select-all") + (extras ? "-extras" : ""))
+                    .accessibilityLabel("اختيار كل ترددات " + (nr ? "5G" : "4G"))
             }
             LazyVGrid(columns:bandColumns,spacing:6) {
                 ForEach(bands,id:\.self) { band in

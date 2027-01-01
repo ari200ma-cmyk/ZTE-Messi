@@ -105,7 +105,7 @@ struct MessiStatusPill: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            Circle().fill(tint).frame(width: 7, height: 7)
+            Circle().fill(tint).frame(width: 7, height: 7).accessibilityHidden(true)
             Text(text).font(.caption.weight(.semibold))
         }
         .foregroundStyle(tint)
@@ -237,6 +237,14 @@ struct MessiGauge: View {
     private var verdictColor: Color {
         value == nil ? Color.secondary : fixedTint
     }
+    private var spokenLabel: String {
+        switch metric {
+        case .rsrp: return "الإشارة RSRP"
+        case .rsrq: return "الجودة RSRQ"
+        case .sinr: return "نسبة الإشارة SINR"
+        case .rssi: return "الاستقبال RSSI"
+        }
+    }
     private var spokenValue: String {
         guard let value else { return "غير متاح" }
         return technicalNumber(value) + " " + metric.unit + "، " + verdict
@@ -271,7 +279,7 @@ struct MessiGauge: View {
         }.frame(maxWidth: .infinity)
             .padding(.top, 6).padding(.bottom, 14)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(metric.rawValue)
+            .accessibilityLabel(spokenLabel)
             .accessibilityValue(spokenValue)
     }
 }
@@ -291,7 +299,7 @@ struct MessiBandChip: View {
     }
     private var strokeWidth: CGFloat { active ? 1.6 : 1.2 }
     private var spokenLabel: String {
-        var label: String = name
+        var label: String = "تردد " + name
         if configured { label += "، مطبّق" }
         if active { label += "، نشط" }
         if unverified { label += "، دعم الفيرموير غير مؤكد" }

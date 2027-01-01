@@ -691,6 +691,7 @@ struct SignalCard: View {
                 }
                 Spacer()
                 Image(systemName:"cellularbars").font(.title).foregroundStyle(color)
+                    .accessibilityHidden(true)
             }
             HStack(spacing:10) {
                 meta("القناة",cell.channel.map { String($0) })
@@ -709,13 +710,24 @@ struct SignalCard: View {
 }
 
 struct BandView: View {
+    // One sheet state for both presentations: two sheet modifiers on
+    // the same root can swallow one presentation in SwiftUI.
+    private enum BandSheet: Identifiable {
+        case addRouter
+        case confirm(BandRequest)
+        var id: String {
+            switch self {
+            case .addRouter: return "add-router"
+            case .confirm: return "confirm-bands"
+            }
+        }
+    }
     @ObservedObject var store: RouterStore
     @State private var draft = BandDraft()
     @State private var more = false
     @State private var joint = false
-    @State private var request: BandRequest?
+    @State private var request: BandSheet?
     @State private var notice = ""
-    @State private var addRouter = false
     @State private var showNetworkMode = false
     @AppStorage("favoriteLTE") private var favoriteLTE = ""
     @AppStorage("favoriteNR") private var favoriteNR = ""
@@ -762,6 +774,15 @@ struct BandView: View {
                     Divider()
                     DisclosureGroup("خيارات الدمج",isExpanded:$joint) { jointOptions.padding(.top,12) }
                         .font(.subheadline.weight(.medium)).tint(Color.secondary)
+                    #if DEBUG && targetEnvironment(simulator)
+                    // Snapshot fixtures pin a section to the top; the
+                    // grid section needs scroll room below it that the
+                    // real content does not provide at large type.
+                    if CommandLine.arguments.contains("-bands-capture-grid") ||
+                       CommandLine.arguments.contains("-bands-capture-shortcuts") {
+                        Color.clear.frame(height:360).accessibilityHidden(true)
+                    }
+                    #endif
                 }.padding(.horizontal,16).padding(.vertical,12)
             }
             #if DEBUG && targetEnvironment(simulator)
@@ -773,6 +794,10 @@ struct BandView: View {
                 if let target {
                     await Task.yield()
                     scrollPosition.scrollTo(target,anchor:.top)
+                    // The push transition can still be running; pin
+                    // again once it settles.
+                    try? await Task.sleep(nanoseconds:350_000_000)
+                    scrollPosition.scrollTo(target,anchor:.top)
                 }
             }
             #endif
@@ -783,8 +808,9 @@ struct BandView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement:.navigationBarTrailing) {
-                NavigationLink { CarrierList(store:store) } label: { Image(systemName:MessiDesign.Symbol.signal) }
-                    .accessibilityLabel("تفاصيل الإشارة")
+                NavigationLink { CarrierList(store:store) } label: {
+                    Image(systemName:MessiDesign.Symbol.signal).accessibilityHidden(true)
+                }.accessibilityLabel("تفاصيل الإشارة")
             }
             ToolbarItem(placement:.navigationBarLeading) {
                 Menu {
@@ -792,17 +818,21 @@ struct BandView: View {
                     Button { store.tab = MessiTab.cells.rawValue } label: { Label("الخلايا",systemImage:MessiDesign.Symbol.cells) }
                 } label: {
                     Image(systemName:"ellipsis.circle").frame(minWidth:44,minHeight:44)
-                        .accessibilityLabel("أدوات الراوتر")
-                }
+                        .accessibilityHidden(true)
+                }.accessibilityLabel("أدوات الراوتر")
             }
         }
         .navigationDestination(isPresented:$showNetworkMode) { AdvancedView(store:store,controlsFirst:true,section:.mode) }
-        .sheet(isPresented:$addRouter) { ProfileEditor(store:store,profile:nil) }
-        .sheet(item:$request) { item in
-            BandConfirmSheet(draft:item.draft,both:item.both,
-                             note:confirmNote(item),
-                             confirm:{ Task { await store.apply(item) } },
-                             cancel:{})
+        .sheet(item:$request) { sheet in
+            switch sheet {
+            case .addRouter:
+                ProfileEditor(store:store,profile:nil)
+            case .confirm(let item):
+                BandConfirmSheet(draft:item.draft,both:item.both,
+                                 note:confirmNote(item),
+                                 confirm:{ Task { await store.apply(item) } },
+                                 cancel:{})
+            }
         }
         .onChange(of:store.connected?.id) { _ in
             request = nil; notice = ""
@@ -824,7 +854,7 @@ struct BandView: View {
                 }
             } else {
                 Button(store.profiles.isEmpty ? "إضافة راوتر" : "اتصال") {
-                    if store.profiles.isEmpty { addRouter = true }
+                    if store.profiles.isEmpty { request = .addRouter }
                     else if store.profiles.count == 1, let p = store.profiles.first { Task { await store.connect(p) } }
                     else { store.tab = MessiTab.settings.rawValue }
                 }.font(.subheadline.bold()).buttonStyle(.bordered).controlSize(.large).accessibilityIdentifier("router-connect-or-add")
@@ -1054,7 +1084,7 @@ struct BandView: View {
     private func stage(_ both: Bool) {
         guard let id = store.connected?.id else { return }
         notice = ""
-        request = BandRequest(router:id,draft:draft,both:both,epoch:store.epoch)
+        request = .confirm(BandRequest(router:id,draft:draft,both:both,epoch:store.epoch))
     }
     private func outsideWarning(nr:Bool) -> String? {
         let configured: Set<Int> = BandAudit.configured(snapshot,nr:nr) ?? []
