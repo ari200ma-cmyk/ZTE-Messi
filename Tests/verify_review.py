@@ -1177,3 +1177,21 @@ assert re.search(
     r'\s*return VStack\(alignment:\.leading,spacing:4\)',
     _app_code_all), 'aimStat missing explicit return'
 print('PASS: aimStat explicit-return guard')
+# Type-check timeout guard (build #62): the six reported sites
+# (ZTEControlApp DualStatusCard, RadioViews diagnostic/cellCard/
+# metricTile, MessiDesign confirm chip, GamingViews speedRow)
+# were large single expressions. Pin the decomposition: shared
+# card/announce/tile chains stay explicit ViewModifiers, and the
+# reported bodies stay split into typed sub-expressions.
+for _name in ('MessiSurfaceModifier', 'MessiGlowCardModifier',
+              'MessiAnnounceModifier', 'MessiIdentifierModifier',
+              'GamingTileModifier', 'ConfirmBandChip',
+              'cellCardHeader', 'cellCardHistory', 'cellCardMetrics',
+              'cellCardFooter', 'secondaryRow', 'speedRowLayout',
+              'eventRow', 'historyDisclosure'):
+    assert _name in _app_code_all, f'build62 decomposition lost: {_name}'
+assert 'func surface() -> some View' not in _app_code_all, \
+    'surface must stay an explicit modifier'
+assert 'func glowCard(tint: Color = MessiDesign.accent) -> some View' \
+    not in _app_code_all, 'glowCard must stay an explicit modifier'
+print('PASS: build62 type-check decomposition guard')

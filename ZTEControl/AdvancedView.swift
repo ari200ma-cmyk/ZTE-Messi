@@ -226,9 +226,8 @@ private struct RouterAdministrationPanel: View {
     private var report: RouterAdministration? { store.administration }
     private var status: [String:String] { store.fields }
 
-    var body: some View {
-        VStack(alignment:.leading,spacing:12) {
-            HStack {
+    private var adminHeader: some View {
+        return HStack {
                 MessiSectionHeader(title:"إدارة الراوتر",icon:"wifi.router",tint:MessiDesign.accent)
                 Spacer()
                 Button("قراءة الإعدادات") {
@@ -242,6 +241,8 @@ private struct RouterAdministrationPanel: View {
                     .font(.footnote).frame(minHeight:44)
                     .accessibilityIdentifier("read-administration")
             }
+    }
+    @ViewBuilder private var adminNotices: some View {
             if store.connected != nil && !store.readingFresh {
                 Text("قراءة سابقة · القيم أدناه ليست لحظية").font(.caption).foregroundStyle(.orange)
             }
@@ -257,6 +258,8 @@ private struct RouterAdministrationPanel: View {
             if !store.administrationMessage.isEmpty {
                 Text(store.administrationMessage).font(.footnote).accessibilityIdentifier("administration-state")
             }
+    }
+    @ViewBuilder private var adminGroups: some View {
             deviceGroup
             networkGroup.id(AdvancedSection.apn.rawValue)
             wifiGroup
@@ -266,6 +269,12 @@ private struct RouterAdministrationPanel: View {
                 Link(destination:local) { Label("فتح لوحة الراوتر المحلية",systemImage:"arrow.up.right.square").frame(minHeight:44) }
                     .accessibilityIdentifier("open-local-router-page")
             }
+    }
+    var body: some View {
+        VStack(alignment:.leading,spacing:12) {
+            adminHeader
+            adminNotices
+            adminGroups
         }.surface(tint:MessiDesign.accent)
         .announceChanges(of:notice)
         .announceChanges(of:store.administrationMessage)
@@ -396,42 +405,22 @@ struct AdvancedView: View {
     private var currentCell: MeasuredCell? {
         MeasuredCell.current(field).first { !$0.nr && !$0.secondary && $0.active && $0.identified }
     }
-    var body: some View {
-        ScrollViewReader { proxy in
-        ScrollView {
-            VStack(alignment:.leading,spacing:14) {
-                if let reason = store.readOnlyReason {
-                    Label(reason,systemImage:"lock").font(.footnote)
-                }
-                if !store.restartResult.isEmpty {
-                    Label(store.restartResult,systemImage:"arrow.clockwise")
-                        .font(.footnote).surface().accessibilityIdentifier("router-restart-status")
-                }
-                if store.connected == nil {
-                    VStack(alignment:.leading,spacing:12) {
-                        Label("اتصل بالراوتر أولًا",systemImage:"wifi.slash").font(.headline)
-                        Text("تظهر القراءات وخيارات التحكم بعد الاتصال بجهاز MC801A وتأكيد الطراز والجلسة.").foregroundStyle(.secondary)
-                        Button("الأجهزة والإعدادات") {
-                            if fromDeviceList {
-                                dismiss()
-                            } else {
-                                store.tab = MessiTab.settings.rawValue
-                                dismiss()
-                            }
-                        }.buttonStyle(.borderedProminent).controlSize(.large).accessibilityIdentifier("advanced-connect")
-                    }.surface()
+    private var disconnectedCard: some View {
+        VStack(alignment:.leading,spacing:12) {
+            Label("اتصل بالراوتر أولًا",systemImage:"wifi.slash").font(.headline)
+            Text("تظهر القراءات وخيارات التحكم بعد الاتصال بجهاز MC801A وتأكيد الطراز والجلسة.").foregroundStyle(.secondary)
+            Button("الأجهزة والإعدادات") {
+                if fromDeviceList {
+                    dismiss()
                 } else {
-                    if store.lastUpdate == nil { Label("بانتظار استعادة قراءة الراوتر",systemImage:"hourglass").surface() }
-                    RouterAdministrationPanel(store:store,expandAPN:section == .apn)
-                    if controlsFirst { controls }
-                    TrafficCard(meter:store.traffic,fresh:store.readingFresh,measuring:store.gamingBusy || store.probing,titleIdentifier:"advanced-traffic-title",lockedIdentifier:"advanced-traffic-fast-locked",resetIdentifier:"advanced-traffic-reset",fastIdentifier:"advanced-traffic-fast",reset:store.resetPeaks)
-                    SignalHistoryCard(history:store.signalHistory,reset:store.resetHistory).id(AdvancedSection.history.rawValue)
-                    towerCard
-                    scanCard
-                    // The gaming center lives in one place; advanced
-                    // controls link to it instead of embedding a
-                    // second copy with its own state.
-                    NavigationLink { GamingCenterView(store:store,initialSection:.ping) } label: {
+                    store.tab = MessiTab.settings.rawValue
+                    dismiss()
+                }
+            }.buttonStyle(.borderedProminent).controlSize(.large).accessibilityIdentifier("advanced-connect")
+        }.surface()
+    }
+    private var gamingLink: some View {
+        return NavigationLink { GamingCenterView(store:store,initialSection:.ping) } label: {
                         HStack(spacing:12) {
                             Image(systemName:"gamecontroller").font(.title3.weight(.semibold)).accessibilityHidden(true)
                                 .foregroundStyle(MessiDesign.accent)
@@ -452,8 +441,37 @@ struct AdvancedView: View {
                             .overlay(RoundedRectangle(cornerRadius:20).stroke(MessiDesign.accent.opacity(0.65),lineWidth:1.2))
                     }.buttonStyle(.plain)
                         .accessibilityIdentifier("advanced-gaming-link")
-                    if !controlsFirst { controls }
-                }
+    }
+    @ViewBuilder private var advancedContent: some View {
+        if let reason = store.readOnlyReason {
+            Label(reason,systemImage:"lock").font(.footnote)
+        }
+        if !store.restartResult.isEmpty {
+            Label(store.restartResult,systemImage:"arrow.clockwise")
+                .font(.footnote).surface().accessibilityIdentifier("router-restart-status")
+        }
+        if store.connected == nil {
+            disconnectedCard
+        } else {
+            if store.lastUpdate == nil { Label("بانتظار استعادة قراءة الراوتر",systemImage:"hourglass").surface() }
+            RouterAdministrationPanel(store:store,expandAPN:section == .apn)
+            if controlsFirst { controls }
+            TrafficCard(meter:store.traffic,fresh:store.readingFresh,measuring:store.gamingBusy || store.probing,titleIdentifier:"advanced-traffic-title",lockedIdentifier:"advanced-traffic-fast-locked",resetIdentifier:"advanced-traffic-reset",fastIdentifier:"advanced-traffic-fast",reset:store.resetPeaks)
+            SignalHistoryCard(history:store.signalHistory,reset:store.resetHistory).id(AdvancedSection.history.rawValue)
+            towerCard
+            scanCard
+            // The gaming center lives in one place; advanced
+            // controls link to it instead of embedding a
+            // second copy with its own state.
+            gamingLink
+            if !controlsFirst { controls }
+        }
+    }
+    var body: some View {
+        ScrollViewReader { proxy in
+        ScrollView {
+            VStack(alignment:.leading,spacing:14) {
+                advancedContent
             }.padding()
         }.accessibilityIdentifier("main-scroll-advanced")
         .background(MessiDesign.canvas).navigationTitle(section?.title ?? "التحكم المتقدم")

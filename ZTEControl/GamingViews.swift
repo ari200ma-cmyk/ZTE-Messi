@@ -23,15 +23,26 @@ private func gamingSpokenUnit(_ unit: String) -> String {
     }
 }
 
-private extension View {
-    /// Inner tile inside a glowing card, matching the services rows.
-    func gamingTile(tint: Color, selected: Bool = false) -> some View {
-        padding(12)
+private struct GamingTileModifier: ViewModifier {
+    let tint: Color
+    let selected: Bool
+    func body(content: Content) -> some View {
+        let stroke: Color = tint.opacity(selected ? 0.9 : 0.4)
+        let lineWidth: CGFloat = selected ? 1.6 : 1
+        return content
+            .padding(12)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(MessiDesign.tile, in: RoundedRectangle(cornerRadius: 16))
             .overlay(RoundedRectangle(cornerRadius: 16)
-                .stroke(tint.opacity(selected ? 0.9 : 0.4),
-                        lineWidth: selected ? 1.6 : 1))
+                .stroke(stroke, lineWidth: lineWidth))
+    }
+}
+
+private extension View {
+    /// Inner tile inside a glowing card, matching the services rows.
+    func gamingTile(tint: Color, selected: Bool = false)
+        -> ModifiedContent<Self, GamingTileModifier> {
+        modifier(GamingTileModifier(tint: tint, selected: selected))
     }
 }
 
@@ -452,14 +463,7 @@ private struct GamingDiscoverySection: View {
     private var discoveryRows: [(offset: Int, element: DiscoveryResult)] {
         Array(gaming.discoveryResults.enumerated())
     }
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Divider()
-            MessiSectionHeader(title: "اكتشاف سيرفرات الألعاب",
-                               icon: "magnifyingglass", tint: MessiDesign.accent)
-            Text("يفحص الوجهات الموثقة للألعاب العشر (\(GamingCatalog.discoverySampleCount) عينات لكل وجهة) ويرتّبها بفقد الحزم ثم الوسيط ثم التذبذب. تقدير المنطقة لا يدخل الترتيب، ومن لا وجهة موثوقة له يظهر صراحة.")
-                .font(.caption).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+    @ViewBuilder private var discoveryControls: some View {
             if gaming.activity == .discovery {
                 ProgressView().accessibilityLabel("جارٍ اكتشاف سيرفرات الألعاب")
                 Text(gaming.discoveryProgress).font(.caption)
@@ -487,6 +491,8 @@ private struct GamingDiscoverySection: View {
                                      suffix: "discovery-\(suffix)")
                 }
             }
+    }
+    @ViewBuilder private var discoveryResults: some View {
             if gaming.discoveryPartial, !gaming.discoveryResults.isEmpty {
                 Label("نتائج جزئية: لم يكتمل الاكتشاف (" + ArabicCount.destinations(done: gaming.discoveryDoneCount, total: gaming.discoveryTotalCount) + ")، فلا شارة «الأفضل» ولا ترتيب نهائي.",
                       systemImage: "exclamationmark.triangle")
@@ -506,6 +512,17 @@ private struct GamingDiscoverySection: View {
                         discoverySpokenLabel(entry.offset, entry.element))
                     .accessibilityHint("يفتح هذه اللعبة في قسم بنق الألعاب")
             }
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Divider()
+            MessiSectionHeader(title: "اكتشاف سيرفرات الألعاب",
+                               icon: "magnifyingglass", tint: MessiDesign.accent)
+            Text("يفحص الوجهات الموثقة للألعاب العشر (\(GamingCatalog.discoverySampleCount) عينات لكل وجهة) ويرتّبها بفقد الحزم ثم الوسيط ثم التذبذب. تقدير المنطقة لا يدخل الترتيب، ومن لا وجهة موثوقة له يظهر صراحة.")
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            discoveryControls
+            discoveryResults
             GamingDiagnosisCard(gaming: gaming, origins: [.discovery],
                                 suffix: "discovery-\(suffix)")
         }
@@ -873,24 +890,7 @@ struct GamingPingView: View {
         Array(current.ranked(store.gameRecords).prefix(5))
     }
 
-    private var history: some View {
-        Group {
-            if let current = currentRecord {
-                Divider()
-                MessiSectionHeader(title: "السجل والمقارنة", icon: "chart.bar",
-                                   tint: MessiDesign.blue)
-                Text(recordTitle(current)).font(.subheadline.weight(.semibold))
-                    .fixedSize(horizontal: false, vertical: true)
-                if current.samples.isEmpty {
-                    Text("سجل قديم بلا عينات محفوظة؛ لا إحصاءات له ولا يدخل المقارنة.")
-                        .font(.caption).foregroundStyle(MessiDesign.warning)
-                        .fixedSize(horizontal: false, vertical: true)
-                } else {
-                    GamingStatsGrid(summary: current.summary,
-                                    identifier: "gaming-stats-history")
-                }
-                GamingSamplesChart(samples: current.samples,
-                                   identifier: "gaming-chart-history")
+    @ViewBuilder private func historyRanked(_ current: GameRecord) -> some View {
                 let ranked: [GameRecord] = rankedRecords(current)
                 if ranked.count > 1 {
                     Text("الأفضل بين قياسات اللعبة والوجهة والطريقة والعدد وسياق الإشارة أنفسهم:")
@@ -914,6 +914,8 @@ struct GamingPingView: View {
                         .font(.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+    }
+    @ViewBuilder private func historyDisclosure(_ current: GameRecord) -> some View {
                 DisclosureGroup("كل الاختبارات المحفوظة (\(store.gameRecords.count))") {
                     ForEach(store.gameRecords) { row in
                         Button { selectedRecordID = row.id.uuidString } label: {
@@ -956,6 +958,27 @@ struct GamingPingView: View {
                             .font(.caption).foregroundStyle(MessiDesign.warning)
                     }
                 }.frame(minHeight:44).font(.subheadline).accessibilityIdentifier("gaming-history-disclosure")
+    }
+    private var history: some View {
+        Group {
+            if let current = currentRecord {
+                Divider()
+                MessiSectionHeader(title: "السجل والمقارنة", icon: "chart.bar",
+                                   tint: MessiDesign.blue)
+                Text(recordTitle(current)).font(.subheadline.weight(.semibold))
+                    .fixedSize(horizontal: false, vertical: true)
+                if current.samples.isEmpty {
+                    Text("سجل قديم بلا عينات محفوظة؛ لا إحصاءات له ولا يدخل المقارنة.")
+                        .font(.caption).foregroundStyle(MessiDesign.warning)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    GamingStatsGrid(summary: current.summary,
+                                    identifier: "gaming-stats-history")
+                }
+                GamingSamplesChart(samples: current.samples,
+                                   identifier: "gaming-chart-history")
+                historyRanked(current)
+                historyDisclosure(current)
             }
         }.announceChanges(of: historyAnnouncement)
     }
@@ -1278,8 +1301,7 @@ struct GamingSpeedtestView: View {
     @State private var showClear = false
     @Environment(\.dynamicTypeSize) private var typeSize
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+    @ViewBuilder private var speedIntro: some View {
             MessiStatusPill(text: "المصدر: " + messiBidiIsolate(CloudflareSpeed.sourceLabel),
                             tint: MessiDesign.orange)
             Text(CloudflareSpeed.disclaimer).font(.caption).foregroundStyle(.secondary)
@@ -1287,6 +1309,8 @@ struct GamingSpeedtestView: View {
             Text("يستهلك الاختبار حتى \(CloudflareSpeed.maximumBytes / 1_000_000) ميغابايت تقريبًا من بياناتك، ويعمل عبر Wi-Fi الراوتر فقط، ولا يعمل مع قياس آخر في الوقت نفسه.")
                 .font(.caption).foregroundStyle(MessiDesign.warning)
                 .fixedSize(horizontal: false, vertical: true)
+    }
+    @ViewBuilder private var speedControls: some View {
             if gaming.activity == .speedtest {
                 ProgressView(value: gaming.speedProgress)
                     .environment(\.layoutDirection, .leftToRight)
@@ -1308,11 +1332,8 @@ struct GamingSpeedtestView: View {
                     .accessibilityIdentifier("speedtest-start")
                 GamingLockReason(store: store, gaming: gaming, suffix: "speed")
             }
-            if let record = gaming.lastSpeed {
-                resultCard(record)
-            }
-            GamingDiagnosisCard(gaming: gaming, origins: [.speed], suffix: "speed")
-            GamingMessageView(gaming: gaming, origins: [.speed], suffix: "speed")
+    }
+    @ViewBuilder private var speedRecordsSection: some View {
             if !gaming.speedRecords.isEmpty {
                 Divider()
                 MessiSectionHeader(title: "سجل السرعة", icon: "chart.bar",
@@ -1334,6 +1355,17 @@ struct GamingSpeedtestView: View {
                         .font(.caption).foregroundStyle(MessiDesign.warning)
                 }
             }
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            speedIntro
+            speedControls
+            if let record = gaming.lastSpeed {
+                resultCard(record)
+            }
+            GamingDiagnosisCard(gaming: gaming, origins: [.speed], suffix: "speed")
+            GamingMessageView(gaming: gaming, origins: [.speed], suffix: "speed")
+            speedRecordsSection
         }.glowCard(tint: MessiDesign.orange)
             .confirmationDialog("بدء قياس السرعة عبر Cloudflare؟",
                                 isPresented: $confirmData) {
@@ -1379,22 +1411,25 @@ struct GamingSpeedtestView: View {
             .accessibilityIdentifier("speedtest-chart")
     }
 
-    @ViewBuilder private func speedRow(_ record: SpeedRecord) -> some View {
-        Group {
-            if typeSize.isAccessibilitySize {
-                VStack(alignment: .leading, spacing: 3) {
-                    speedRowContent(record, horizontal: false)
-                }
-            } else {
-                HStack(spacing: 8) { speedRowContent(record, horizontal: true) }
+    @ViewBuilder private func speedRowLayout(_ record: SpeedRecord) -> some View {
+        if typeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: 3) {
+                speedRowContent(record, horizontal: false)
             }
-        }.frame(minHeight: 44)
+        } else {
+            HStack(spacing: 8) { speedRowContent(record, horizontal: true) }
+        }
+    }
+    private func speedRow(_ record: SpeedRecord) -> some View {
+        let spoken: String = "قياس سرعة " +
+            messiBidiIsolate(record.date.formatted(date: .abbreviated, time: .shortened)) +
+            "، تحميل " + messiBidiIsolate(gamingNumber(record.downloadMbps)) +
+            " ميغابت في الثانية، رفع " +
+            messiBidiIsolate(gamingNumber(record.uploadMbps)) + " ميغابت في الثانية"
+        return speedRowLayout(record)
+            .frame(minHeight: 44)
             .accessibilityElement(children: .combine)
-            .accessibilityLabel("قياس سرعة " +
-                messiBidiIsolate(record.date.formatted(date: .abbreviated, time: .shortened)) +
-                "، تحميل " + messiBidiIsolate(gamingNumber(record.downloadMbps)) +
-                " ميغابت في الثانية، رفع " +
-                messiBidiIsolate(gamingNumber(record.uploadMbps)) + " ميغابت في الثانية")
+            .accessibilityLabel(spoken)
             .accessibilityIdentifier("speedtest-record-\(record.id.uuidString)")
     }
 

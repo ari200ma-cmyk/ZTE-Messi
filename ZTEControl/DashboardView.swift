@@ -40,30 +40,32 @@ struct DashboardView: View {
         return sample
     }
 
-    var body: some View {
-        let data = evidence
-        ScrollView {
-            VStack(alignment:.leading,spacing:14) {
-                HStack(alignment:.center,spacing:10) {
+    private var dashboardHeader: some View {
+        let value: String = professional ? "محترف" : "مبسّط"
+        let simpleTraits: AccessibilityTraits = professional ? [] : .isSelected
+        let proTraits: AccessibilityTraits = professional ? .isSelected : []
+        return HStack(alignment:.center,spacing:10) {
                     MessiScreenHeader(title:"لوحة تحكم الراوتر")
                     Menu {
                         Button { professional = false } label: {
                             if professional { Text("عرض مبسّط") }
                             else { Label("عرض مبسّط",systemImage:"checkmark") }
-                        }.accessibilityAddTraits(professional ? [] : .isSelected)
+                        }.accessibilityAddTraits(simpleTraits)
                             .accessibilityIdentifier("home-display-simple")
                         Button { professional = true } label: {
                             if professional { Label("عرض محترف",systemImage:"checkmark") }
                             else { Text("عرض محترف") }
-                        }.accessibilityAddTraits(professional ? .isSelected : [])
+                        }.accessibilityAddTraits(proTraits)
                             .accessibilityIdentifier("home-display-professional")
                     } label: {
                         Image(systemName:"ellipsis.circle").frame(width:44,height:44)
                             .accessibilityHidden(true)
                     }.accessibilityIdentifier("home-display")
                         .accessibilityLabel("خيارات العرض")
-                        .accessibilityValue(professional ? "محترف" : "مبسّط")
+                        .accessibilityValue(value)
                 }
+    }
+    @ViewBuilder private func dashboardCards(_ data:DashboardEvidence) -> some View {
                 statusCard(data)
                 modeCard
                 bandLockCard
@@ -74,6 +76,13 @@ struct DashboardView: View {
                 }
                 if let text = data.suggestion { recommendation(text) }
                 quickLinks
+    }
+    var body: some View {
+        let data = evidence
+        ScrollView {
+            VStack(alignment:.leading,spacing:14) {
+                dashboardHeader
+                dashboardCards(data)
             }.padding(.horizontal,16).padding(.top,8).padding(.bottom,32)
         }.accessibilityIdentifier("main-scroll-home")
         .background(MessiDesign.canvas)
@@ -160,20 +169,9 @@ struct DashboardView: View {
 
     // MARK: Status
 
-    private func statusCard(_ data:DashboardEvidence) -> some View {
-        let fresh = data.fresh
-        let connected = store.connected != nil || mock
-        let state: String
-        if store.busy { state = "جارٍ الاتصال أو تنفيذ طلب" }
-        else if fresh { state = "قراءة حديثة" }
-        else if connected { state = "بانتظار استعادة القراءة" }
-        else if !wifiAvailable { state = "بانتظار شبكة لاسلكية" }
-        else { state = "غير متصل بالراوتر" }
-        let generation: String = statusGeneration(fresh:fresh)
-        let provider: String? = fresh ? statusProvider : nil
-        let stateColor: Color = fresh ? MessiDesign.accent : Color.white
-        return VStack(alignment:.leading,spacing:12) {
-            HStack(alignment:.top,spacing:10) {
+    private func statusHeader(_ data:DashboardEvidence,fresh:Bool,provider:String?,
+                              state:String,stateColor:Color,generation:String) -> some View {
+        return HStack(alignment:.top,spacing:10) {
                 VStack(alignment:.leading,spacing:6) {
                     if fresh { MessiStatusPill(text:"متصل الآن") }
                     Text(provider ?? (store.connected == nil ? "المشغل يظهر بعد الاتصال" : "المشغل غير مبلّغ"))
@@ -238,6 +236,8 @@ struct DashboardView: View {
                     }
                 }
             }
+    }
+    @ViewBuilder private func statusNotices(fresh:Bool) -> some View {
             if !refreshNotice.isEmpty {
                 Text(refreshNotice).font(.caption).foregroundStyle(.orange)
                     .accessibilityIdentifier("home-refresh-notice")
@@ -249,7 +249,8 @@ struct DashboardView: View {
                     .fixedSize(horizontal:false,vertical:true)
                     .accessibilityIdentifier("home-read-only-reason")
             }
-            Divider().overlay(MessiDesign.cardBorder)
+    }
+    @ViewBuilder private func statusStats(fresh:Bool) -> some View {
             if typeSize.isAccessibilitySize {
                 VStack(spacing:10) {
                     HStack(spacing:8) {
@@ -274,6 +275,8 @@ struct DashboardView: View {
                     stat("حرارة الجهاز","thermometer.medium",nil,nil,text:fresh ? temperatureText : nil,id:"home-stat-temperature",spokenUnit:"درجة مئوية")
                 }
             }
+    }
+    @ViewBuilder private func statusProbe(_ data:DashboardEvidence) -> some View {
             if let probe = data.probe {
                 Text("التأخير: " + probeLine(probe))
                     .font(.caption).foregroundStyle(.secondary)
@@ -286,6 +289,8 @@ struct DashboardView: View {
                     .accessibilityLabel("تأخير الاتصال: لا قياس حديث لهذه الوصلة بعد")
                     .accessibilityIdentifier("home-delay-unavailable")
             }
+    }
+    @ViewBuilder private func statusConnect(connected:Bool) -> some View {
             if !connected && !store.busy {
                 if let profile = store.profiles.first, store.profiles.count == 1 {
                     Button { Task { await store.connect(profile) } } label: {
@@ -301,7 +306,29 @@ struct DashboardView: View {
                     .buttonStyle(.bordered)
                     .accessibilityIdentifier("home-devices-settings")
             }
-        }.glowCard(tint:fresh ? MessiDesign.accent : MessiDesign.warning)
+    }
+    private func statusCard(_ data:DashboardEvidence) -> some View {
+        let fresh = data.fresh
+        let connected = store.connected != nil || mock
+        let state: String
+        if store.busy { state = "جارٍ الاتصال أو تنفيذ طلب" }
+        else if fresh { state = "قراءة حديثة" }
+        else if connected { state = "بانتظار استعادة القراءة" }
+        else if !wifiAvailable { state = "بانتظار شبكة لاسلكية" }
+        else { state = "غير متصل بالراوتر" }
+        let generation: String = statusGeneration(fresh:fresh)
+        let provider: String? = fresh ? statusProvider : nil
+        let stateColor: Color = fresh ? MessiDesign.accent : Color.white
+        let glowTint: Color = fresh ? MessiDesign.accent : MessiDesign.warning
+        return VStack(alignment:.leading,spacing:12) {
+            statusHeader(data,fresh:fresh,provider:provider,state:state,
+                         stateColor:stateColor,generation:generation)
+            statusNotices(fresh:fresh)
+            Divider().overlay(MessiDesign.cardBorder)
+            statusStats(fresh:fresh)
+            statusProbe(data)
+            statusConnect(connected:connected)
+        }.glowCard(tint:glowTint)
     }
 
     // Typed pieces, not one chained expression: build #52 failed
@@ -469,9 +496,8 @@ struct DashboardView: View {
 
     // MARK: Band lock
 
-    private var bandLockCard: some View {
-        VStack(alignment:.leading,spacing:14) {
-            HStack {
+    private var bandLockHeader: some View {
+        return HStack {
                 MessiSectionHeader(title:"قفل الترددات",icon:MessiDesign.Symbol.bands,tint:MessiDesign.accent)
                 Button {
                     if store.connected == nil {
@@ -495,15 +521,8 @@ struct DashboardView: View {
                 }.foregroundStyle(MessiDesign.nr)
                     .accessibilityIdentifier("home-band-reset")
             }
-            bandGrid(nr:false)
-            bandGrid(nr:true)
-            DisclosureGroup {
-                bandGrid(nr:false,extras:true).padding(.top,10)
-                bandGrid(nr:true,extras:true).padding(.top,10)
-            } label: {
-                Text("باقي الترددات").frame(minHeight:44).contentShape(Rectangle())
-            }.font(.subheadline.weight(.medium)).tint(MessiDesign.accent)
-                .accessibilityIdentifier("home-extra-bands")
+    }
+    @ViewBuilder private var bandLockWarnings: some View {
             if draft.nr.values.contains(40) {
                 Label("اخترت n40 ودعم الفيرموير لقفلها غير مؤكد.",systemImage:"exclamationmark.triangle")
                     .font(.caption.weight(.semibold)).foregroundStyle(MessiDesign.warning)
@@ -540,6 +559,20 @@ struct DashboardView: View {
                     .fixedSize(horizontal:false,vertical:true)
                     .accessibilityIdentifier("home-band-choice-needed")
             }
+    }
+    private var bandLockCard: some View {
+        VStack(alignment:.leading,spacing:14) {
+            bandLockHeader
+            bandGrid(nr:false)
+            bandGrid(nr:true)
+            DisclosureGroup {
+                bandGrid(nr:false,extras:true).padding(.top,10)
+                bandGrid(nr:true,extras:true).padding(.top,10)
+            } label: {
+                Text("باقي الترددات").frame(minHeight:44).contentShape(Rectangle())
+            }.font(.subheadline.weight(.medium)).tint(MessiDesign.accent)
+                .accessibilityIdentifier("home-extra-bands")
+            bandLockWarnings
             Button { stageApply() } label: {
                 Label("تطبيق",systemImage:applyDisabled ? "lock.fill" : "checkmark")
                     .font(.headline).frame(maxWidth:.infinity,minHeight:52)
@@ -711,36 +744,22 @@ struct DashboardView: View {
         -> [(offset:Int, element:MeasuredCell)] {
         Array(data.primary.enumerated())
     }
-    private func activeCard(_ data:DashboardEvidence) -> some View {
-        VStack(alignment:.leading,spacing:12) {
-            HStack {
-                MessiSectionHeader(title:"الترددات الأساسية النشطة",icon:"dot.scope",tint:MessiDesign.accent)
-                if !data.primary.isEmpty { MessiStatusPill(text:"نشط",spoken:"الترددات النشطة الآن") }
-            }
-            if data.primary.isEmpty {
-                Text("لا توجد قراءة مؤكدة").foregroundStyle(.secondary)
-                    .fixedSize(horizontal:false,vertical:true)
-                    .accessibilityLabel("الترددات الأساسية النشطة: لا توجد قراءة مؤكدة")
-                    .accessibilityIdentifier("home-active-empty")
-            }
-            // Plain rows split by dividers, no tile per carrier; the
-            // PCI value sits in its own small box as in the mockup.
-            ForEach(primaryRows(data),id:\.element.id) { entry in
-                let index: Int = entry.offset
-                let cell: MeasuredCell = entry.element
-                if index > 0 { Divider().overlay(MessiDesign.cardBorder) }
-                HStack(spacing:10) {
-                    Text(cell.nr ? "5G" : "4G").font(.caption.bold().monospacedDigit()).foregroundStyle(.black)
+    private func activeRow(_ cell:MeasuredCell) -> some View {
+        let generation: String = cell.nr ? "5G" : "4G"
+        let tint: Color = cell.nr ? MessiDesign.nr : MessiDesign.lte
+        let detail: String = [cell.bandwidth.map { technicalNumber($0) + " MHz" },
+                              cell.channel.map { (cell.nr ? "ARFCN " : "EARFCN ") + String($0) }]
+                                .compactMap { $0 }.joined(separator:" • ")
+        return HStack(spacing:10) {
+                    Text(generation).font(.caption.bold().monospacedDigit()).foregroundStyle(.black)
                         .padding(.horizontal,9).padding(.vertical,4)
-                        .background(cell.nr ? MessiDesign.nr : MessiDesign.lte,
+                        .background(tint,
                                     in:RoundedRectangle(cornerRadius:8))
                         .environment(\.layoutDirection,.leftToRight)
                     VStack(alignment:.leading,spacing:2) {
                         Text(cell.band ?? "التردد غير معروف").font(.headline.monospacedDigit())
                             .environment(\.layoutDirection,.leftToRight)
-                        Text([cell.bandwidth.map { technicalNumber($0) + " MHz" },
-                              cell.channel.map { (cell.nr ? "ARFCN " : "EARFCN ") + String($0) }]
-                                .compactMap { $0 }.joined(separator:" • "))
+                        Text(detail)
                             .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                             .environment(\.layoutDirection,.leftToRight)
                     }
@@ -760,6 +779,26 @@ struct DashboardView: View {
                         (cell.band ?? "unknown") + "-" +
                         (cell.channel.map(String.init) ?? "unknown") + "-" +
                         (cell.pci.map(String.init) ?? "unknown"))
+    }
+    private func activeCard(_ data:DashboardEvidence) -> some View {
+        VStack(alignment:.leading,spacing:12) {
+            HStack {
+                MessiSectionHeader(title:"الترددات الأساسية النشطة",icon:"dot.scope",tint:MessiDesign.accent)
+                if !data.primary.isEmpty { MessiStatusPill(text:"نشط",spoken:"الترددات النشطة الآن") }
+            }
+            if data.primary.isEmpty {
+                Text("لا توجد قراءة مؤكدة").foregroundStyle(.secondary)
+                    .fixedSize(horizontal:false,vertical:true)
+                    .accessibilityLabel("الترددات الأساسية النشطة: لا توجد قراءة مؤكدة")
+                    .accessibilityIdentifier("home-active-empty")
+            }
+            // Plain rows split by dividers, no tile per carrier; the
+            // PCI value sits in its own small box as in the mockup.
+            ForEach(primaryRows(data),id:\.element.id) { entry in
+                let index: Int = entry.offset
+                let cell: MeasuredCell = entry.element
+                if index > 0 { Divider().overlay(MessiDesign.cardBorder) }
+                activeRow(cell)
             }
         }.surface(tint:MessiDesign.accent)
     }

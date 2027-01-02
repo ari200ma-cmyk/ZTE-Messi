@@ -6,6 +6,31 @@
 
 ## Unreleased — فرع feature/gaming-ping (PR مسودة #4)
 
+- **تفكيك تعبيرات مهلة فحص الأنواع بعد فشل بناء #62 على
+  06347ba** (36 مجموعة): الأسطر الستة المُبلَّغة حقيقية هذه
+  المرة (ZTEControlApp:1591 بطاقة الدمج، RadioViews:70
+  التشخيص و1101 بطاقة الخلية و1197 بلاطة القياس،
+  MessiDesign:530 شريحة التأكيد، GamingViews:1385 صف
+  السرعة) وكلها داخل أجسام View كبيرة واحدة. فُكّكت الأجسام
+  الستة إلى دوال/خصائص مكتوبة النوع (ترويسة/محتوى/تذييل،
+  ConfirmBandChip مستقلة، speedRowLayout)، وحُوّلت السلاسل
+  المشتركة surface/glowCard/announceChanges/
+  messiAccessibilityIdentifier/gamingTile إلى ViewModifier
+  صريحة ترجع ModifiedContent فتُفحص مرة ضد Content لا داخل
+  كل شاشة، واستُبدلت فروع خلفية if/else في MessiBandChip
+  وApplyBandStyle بـAnyShapeStyle واحد. وبنفس النمط فُكّك
+  كل جسم مشابه كبير في ملفات الواجهة كلها: CellsView وhero
+  وAiming وNeighborControls وsummary في RadioViews، وBandView
+  وServices وContentView وProfileEditor وprofilesCard
+  وjointOptions في ZTEControlApp، وhistory وdiscovery
+  وspeed في GamingViews، وstatusCard وبطاقة قفل الترددات
+  وصف الحامل النشط وترويسة اللوحة في DashboardView، ولوحة
+  الإدارة ومحتوى AdvancedView، وأجسام MessiDesign الباقية
+  (BandConfirmSheet وMessiGauge والترويسات والحبة). وأُضيفت
+  بوابة في verify_review تحرس التفكيك. بلا تغيير تصميم أو
+  نص أو معرّف وصول (المعرّفات الديناميكية بقيت حرفية في
+  مواضعها)؛ الحكم لبناء macOS، ولا بناء هنا.
+
 - **إصلاح خطأ التجميع المؤكد بعد فشل بناء #61 على 1cef274**
   (3 مجموعات): مقتطف الخطأ المُبلَّغ (`GamePingView.swift`
   أسطر 57/60/83) يشير لملف غير موجود أصلًا، فلم يُبنَ
