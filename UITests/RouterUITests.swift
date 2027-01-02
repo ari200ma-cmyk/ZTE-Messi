@@ -278,10 +278,65 @@ final class RouterUITests: XCTestCase {
         XCTAssertTrue(destination.waitForExistence(timeout:8))
     }
 
-    private func tapDisplayMode(_ app:XCUIApplication,professional:Bool) {
-        let byID = app.buttons[professional ? "home-display-professional" : "home-display-simple"]
-        if byID.waitForExistence(timeout:3) { tapWhenHittable(byID); return }
-        tapWhenHittable(app.buttons[professional ? "عرض محترف" : "عرض مبسّط"])
+    private func chooseDisplayMode(_ app:XCUIApplication,professional:Bool) {
+        // Existence is not presentation for a SwiftUI Menu: its
+        // items can be in the hierarchy while the menu is closed,
+        // existing but never hittable, so waiting on the item
+        // alone times out when the opening tap was consumed by a
+        // layout shift instead of presenting the menu (build #57:
+        // home-display-professional in the ENDC dual-card test,
+        // while the same helper passed in sibling tests). Only a
+        // hittable item proves the menu presented; retry the
+        // opening tap until that proof appears, dismissing a
+        // presented-but-unhittable menu before retrying so the
+        // next tap opens rather than closes it.
+        let menu = app.buttons["home-display"]
+        let candidates = [
+            app.buttons[professional ? "home-display-professional" : "home-display-simple"],
+            app.buttons[professional ? "عرض محترف" : "عرض مبسّط"]
+        ]
+        func hittableItem() -> XCUIElement? {
+            for _ in 0..<16 {
+                if let item = candidates.first(where:{ $0.exists && $0.isHittable }) {
+                    return item
+                }
+                settle(0.25)
+            }
+            return candidates.first(where:{ $0.exists && $0.isHittable })
+        }
+        func dismissPresentedMenu() {
+            let presented = app.menus.firstMatch
+            guard presented.exists else { return }
+            // Tap below the presented menu; the dismissal tap is
+            // consumed by the menu overlay, not the board beneath.
+            let y = min(app.frame.height - 20,presented.frame.maxY + 40)
+            app.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:y / app.frame.height)).tap()
+            for _ in 0..<12 where app.menus.firstMatch.exists { settle(0.25) }
+        }
+        for _ in 0..<3 {
+            dismissPresentedMenu()
+            XCTAssertTrue(menu.waitForExistence(timeout:7))
+            // Earlier scrolling can leave the board anywhere; the
+            // display menu sits at the top.
+            for _ in 0..<24 where !menu.isHittable {
+                app.swipeDown(); settle(0.25)
+            }
+            tapWhenHittable(menu)
+            if let item = hittableItem() {
+                tapWhenHittable(item)
+                // Prove the switch landed instead of assuming the
+                // tap did: the presented menu must dismiss (its
+                // animation can outlast the tap) and the menu
+                // button must be hittable again on the rebuilt
+                // board.
+                for _ in 0..<12 where app.menus.firstMatch.exists { settle(0.25) }
+                wait(menu,"isHittable == true")
+                XCTAssertFalse(app.menus.firstMatch.exists)
+                settle()
+                return
+            }
+        }
+        XCTFail("display menu never presented a hittable item")
     }
 
     private func tapSegment(_ app:XCUIApplication,identifier:String,label:String) {
@@ -301,26 +356,13 @@ final class RouterUITests: XCTestCase {
     }
 
     private func useProfessional(_ app:XCUIApplication) {
-        let menu = app.buttons["home-display"]
-        XCTAssertTrue(menu.waitForExistence(timeout:7))
-        // The accessibility audit and earlier scrolling can leave
-        // the board anywhere; the display menu sits at the top.
-        for _ in 0..<24 where !menu.isHittable {
-            app.swipeDown(); settle(0.25)
-        }
-        tapWhenHittable(menu)
-        tapDisplayMode(app,professional:true)
-        // Prove the switch landed instead of assuming the tap did:
-        // the menu must be hittable again on the rebuilt board.
-        wait(menu,"isHittable == true")
-        settle()
+        chooseDisplayMode(app,professional:true)
     }
 
     func testDashboardWidePresentationAndAccessibilityAudit() throws {
         let app = launch(["-offline-radio","-dashboard-fixture","-wide-fixture"])
         XCTAssertTrue(app.staticTexts["home-status"].waitForExistence(timeout:8))
-        tapWhenHittable(app.buttons["home-display"])
-        tapDisplayMode(app,professional:false)
+        chooseDisplayMode(app,professional:false)
         XCTAssertTrue(app.staticTexts["home-fixture-note"].waitForExistence(timeout:5))
         wait(app.staticTexts["home-delay-unavailable"],"exists == false")
         XCTAssertTrue(app.buttons["nav-cells"].waitForExistence(timeout:5))
@@ -334,11 +376,7 @@ final class RouterUITests: XCTestCase {
         }
         useProfessional(app)
         showExists(app,app.staticTexts["signal-4G"])
-        for _ in 0..<24 where !app.buttons["home-display"].isHittable {
-            app.swipeDown(); settle(0.25)
-        }
-        tapWhenHittable(app.buttons["home-display"])
-        tapDisplayMode(app,professional:false)
+        chooseDisplayMode(app,professional:false)
         // Traverse the board so the absence below is evidence from
         // built content, not a lazy view never scrolled into being.
         showExists(app,app.buttons["home-bands-full"])
