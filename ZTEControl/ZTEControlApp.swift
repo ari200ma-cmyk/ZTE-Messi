@@ -161,6 +161,7 @@ struct ContentView: View {
     @StateObject private var gaming = GamingStore()
     @StateObject private var wifiPath = WiFiPathObserver()
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var editing: RouterProfile?
     @State private var showEditor = false
     @State private var deleteTarget: RouterProfile?
@@ -345,7 +346,7 @@ struct ContentView: View {
         VStack(alignment:.leading,spacing:3) {
             Text(title).font(.caption2).foregroundStyle(.secondary)
             Text(value?.isEmpty == false ? value! : "—").font(.subheadline.bold())
-                .lineLimit(2).minimumScaleFactor(0.7)
+                .fixedSize(horizontal:false,vertical:true)
         }.frame(maxWidth:.infinity,alignment:.leading)
             .accessibilityElement(children:.combine)
     }
@@ -380,6 +381,12 @@ struct ContentView: View {
                 .font(.caption).foregroundStyle(.secondary)
             Button("قطع الاتصال بالتطبيق",role:.destructive) { Task { await store.disconnect() } }
                 .disabled(store.busy).frame(minHeight:44).accessibilityIdentifier("device-disconnect")
+                .accessibilityHint(store.busy ? "عملية جارية الآن؛ انتظر انتهاءها" : "")
+            if store.busy {
+                Text("عملية جارية الآن؛ قطع الاتصال مقفل حتى تنتهي.")
+                    .font(.caption).foregroundStyle(.orange)
+                    .fixedSize(horizontal:false,vertical:true)
+            }
         }.surface(tint:MessiDesign.lte)
     }
 
@@ -403,6 +410,11 @@ struct ContentView: View {
     private var profilesCard: some View {
         VStack(alignment:.leading,spacing:12) {
             MessiSectionHeader(title:"الأجهزة المحفوظة",icon:"wifi.router",tint:MessiDesign.accent)
+            if store.busy {
+                Text("عملية جارية الآن؛ الاتصال والتعديل والحذف وإضافة راوتر مقفلة حتى تنتهي.")
+                    .font(.caption).foregroundStyle(.orange)
+                    .fixedSize(horizontal:false,vertical:true)
+            }
             if store.profiles.isEmpty { Text("لا توجد أجهزة محفوظة.").foregroundStyle(.secondary) }
             ForEach(store.profiles) { p in
                 VStack(alignment:.leading,spacing:12) {
@@ -455,11 +467,22 @@ struct ContentView: View {
         let arabic:Bool = cleaned.unicodeScalars.contains {
             (0x0600...0x06FF).contains($0.value)
         }
-        return HStack(alignment:.top) {
-            Text(label).foregroundStyle(.secondary); Spacer(minLength:8)
-            Text(cleaned).multilineTextAlignment(.trailing)
-                .fontWeight(.medium).textSelection(.enabled)
-                .environment(\.layoutDirection,arabic ? .rightToLeft : .leftToRight)
+        let valueText = Text(cleaned)
+            .fontWeight(.medium).textSelection(.enabled)
+            .fixedSize(horizontal:false,vertical:true)
+            .environment(\.layoutDirection,arabic ? .rightToLeft : .leftToRight)
+        return Group {
+            if typeSize.isAccessibilitySize {
+                VStack(alignment:.leading,spacing:2) {
+                    Text(label).foregroundStyle(.secondary)
+                    valueText
+                }
+            } else {
+                HStack(alignment:.top) {
+                    Text(label).foregroundStyle(.secondary); Spacer(minLength:8)
+                    valueText.multilineTextAlignment(.trailing)
+                }
+            }
         }.font(.subheadline)
             .accessibilityElement(children:.combine)
     }
@@ -690,19 +713,20 @@ struct SignalCard: View {
         let tint: Color = metricTint(value:value,level:level)
         let quality: String = metricQuality(value:value,level:level)
         return VStack(alignment:.leading,spacing:5) {
-            Text(label(metric)).font(.caption.weight(.medium)).foregroundStyle(.secondary)
+            Text(label(metric)).font(.caption.weight(.medium)).foregroundStyle(.secondary).accessibilityHidden(true)
             HStack(alignment:.firstTextBaseline,spacing:3) {
                 Text(value.map(technicalNumber) ?? "—")
                     .font(.system(.title2,design:.rounded).bold()).foregroundStyle(tint)
                     .accessibilityLabel(label(metric) + " " + metric.rawValue)
-                    .accessibilityValue(value.map { technicalNumber($0) + " " + metric.unit } ?? "غير متاح")
+                    .accessibilityValue(value.map { technicalNumber($0) + " " + metric.unit + (quality.isEmpty ? "" : "، " + quality) } ?? "غير متاح")
                     .accessibilityIdentifier("signal-" + generation + "-" + metric.rawValue + (value == nil ? "-missing" : ""))
-                Text(metric.unit).font(.caption2).foregroundStyle(.secondary)
+                Text(metric.unit).font(.caption2).foregroundStyle(.secondary).accessibilityHidden(true)
             }.environment(\.layoutDirection,.leftToRight)
             if value != nil { ProgressView(value:level).tint(tint).environment(\.layoutDirection,.leftToRight).accessibilityHidden(true) }
             Text(value == nil ? metric.rawValue : metric.rawValue + " · " + quality)
                 .font(.caption2).foregroundStyle(Color.secondary)
                 .fixedSize(horizontal:false,vertical:true)
+                .accessibilityHidden(true)
         }.padding(10).frame(maxWidth:.infinity,alignment:.leading).background(MessiDesign.canvas.opacity(0.65),in:RoundedRectangle(cornerRadius:13))
     }
     private func metricTint(value:Double?,level:Double) -> Color {
@@ -756,6 +780,7 @@ struct SignalCard: View {
     }
     private func meta(_ label:String,_ value:String?) -> some View {
         VStack(alignment:.leading,spacing:4) { Text(label).font(.caption).foregroundStyle(.secondary); Text(value?.isEmpty == false ? value! : "—").font(.subheadline.monospacedDigit()) }.frame(maxWidth:.infinity,alignment:.leading)
+            .accessibilityElement(children:.combine)
     }
 }
 
@@ -868,6 +893,7 @@ struct BandView: View {
             ToolbarItem(placement:.navigationBarTrailing) {
                 NavigationLink { CarrierList(store:store) } label: {
                     Image(systemName:MessiDesign.Symbol.signal).accessibilityHidden(true)
+                        .frame(minWidth:44,minHeight:44).contentShape(Rectangle())
                 }.accessibilityLabel("تفاصيل الإشارة").accessibilityIdentifier("band-carriers-toolbar")
             }
             ToolbarItem(placement:.navigationBarLeading) {
@@ -1041,6 +1067,7 @@ struct BandView: View {
         }.disabled(!draft.current.valid)
             .accessibilityIdentifier("band-clear")
             .accessibilityLabel("مسح اختيار ترددات " + generationLabel)
+            .accessibilityHint(draft.current.valid ? "" : "اختر ترددًا أولًا")
     }
 
     private func shortcutLabel(_ title:String,_ icon:String) -> some View {
@@ -1069,6 +1096,7 @@ struct BandView: View {
                 if draft.isNR { favoriteNR = draft.current.encoded } else { favoriteLTE = draft.current.encoded }
                 notice = "حُفظت المفضلة على الجهاز"
             }.disabled(!draft.current.valid).accessibilityIdentifier("band-preset-save-favorite")
+                .accessibilityHint(draft.current.valid ? "" : "اختر ترددًا أولًا")
         } label: { shortcutLabel("مجموعات","star") }
             .accessibilityIdentifier("band-presets")
             .accessibilityLabel("مجموعات ترددات " + generationLabel)
@@ -1209,6 +1237,7 @@ struct BandView: View {
                     Text("حفظ واستبدال المجموعة").frame(minHeight:44).contentShape(Rectangle())
                 }.disabled(!draft.bothReady)
                     .accessibilityIdentifier("band-joint-save")
+                    .accessibilityHint(draft.bothReady ? "" : "اختر ترددًا أولًا")
                 Spacer()
                 Button {
                     let lte = BandChoice.saved(jointLTE,nr:false)
@@ -1400,6 +1429,7 @@ struct BandTile: View {
 
 struct DualStatusCard: View {
     let snapshot: RadioSnapshot
+    @Environment(\.dynamicTypeSize) private var typeSize
     private var status: String {
         switch snapshot.dual {
         case .active: return "EN-DC نشط"
@@ -1442,13 +1472,16 @@ struct DualStatusCard: View {
                 Text("لا توجد خلايا ثانوية مبلّغ عنها.").font(.caption).foregroundStyle(.secondary)
             } else {
                 ForEach(snapshot.secondary) { carrier in
-                    HStack {
-                        Text("B\(carrier.band)").font(.system(.subheadline,design:.monospaced)).foregroundStyle(MessiDesign.accent)
-                        Spacer()
-                        Text(carrier.channel.isEmpty ? "—" : "EARFCN " + carrier.channel).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                        if let bw = carrier.bandwidth { Text(technicalNumber(bw) + " MHz").font(.caption.monospacedDigit()) }
-                        if let pci = carrier.pci { Text("PCI " + pci).font(.caption.monospacedDigit()) }
+                    Group {
+                        if typeSize.isAccessibilitySize {
+                            VStack(alignment:.leading,spacing:3) {
+                                secondaryRowContent(carrier,horizontal:false)
+                            }
+                        } else {
+                            HStack { secondaryRowContent(carrier,horizontal:true) }
+                        }
                     }.environment(\.layoutDirection,.leftToRight)
+                        .accessibilityElement(children:.combine)
                 }
             }
             if let bandwidth = snapshot.reportedLTEBandwidth {
@@ -1457,6 +1490,13 @@ struct DualStatusCard: View {
             }
             Text("البرج والراوتر يقرران الدمج الفعلي. قد تُبلّغ الخلايا الثانوية حتى عندما لا تكون مفعّلة.").font(.caption2).foregroundStyle(.secondary)
         }.surface()
+    }
+    @ViewBuilder private func secondaryRowContent(_ carrier:RadioSnapshot.Secondary,horizontal:Bool) -> some View {
+        Text("B\(carrier.band)").font(.system(.subheadline,design:.monospaced)).foregroundStyle(MessiDesign.accent)
+        if horizontal { Spacer() }
+        Text(carrier.channel.isEmpty ? "—" : "EARFCN " + carrier.channel).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+        if let bw = carrier.bandwidth { Text(technicalNumber(bw) + " MHz").font(.caption.monospacedDigit()) }
+        if let pci = carrier.pci { Text("PCI " + pci).font(.caption.monospacedDigit()) }
     }
 }
 
@@ -1487,20 +1527,45 @@ struct ProfileEditor: View {
             Form {
                 Section {
                     TextField("الاسم",text:$name).accessibilityIdentifier("editor-name")
-                    TextField("عنوان الراوتر",text:$address).keyboardType(.numbersAndPunctuation).textInputAutocapitalization(.never).autocorrectionDisabled().accessibilityIdentifier("editor-address")
+                    if name.count >= 64 {
+                        Text("بلغت الحد الأقصى للاسم (64 حرفًا).").font(.caption2).foregroundStyle(.secondary)
+                    }
+                    // Arabic label stays on the RTL leading side;
+                    // only the typed address itself is LTR.
+                    LabeledContent {
+                        TextField("",text:$address).keyboardType(.numbersAndPunctuation).textInputAutocapitalization(.never).autocorrectionDisabled()
+                            .multilineTextAlignment(.leading)
+                            .environment(\.layoutDirection,.leftToRight)
+                            .accessibilityLabel("عنوان الراوتر")
+                            .accessibilityIdentifier("editor-address")
+                    } label: {
+                        Text("عنوان الراوتر")
+                    }
+                    if address.count >= 15 {
+                        Text("بلغت الحد الأقصى للعنوان (15 حرفًا).").font(.caption2).foregroundStyle(.secondary)
+                    }
                     LabeledContent("المستخدم", value:"admin")
-                    HStack {
-                        if showPassword {
-                            TextField(profile == nil ? "كلمة مرور الإدارة" : "كلمة مرور جديدة (اختياري)",text:$password).accessibilityIdentifier("editor-password")
-                        } else {
-                            SecureField(profile == nil ? "كلمة مرور الإدارة" : "كلمة مرور جديدة (اختياري)",text:$password).accessibilityIdentifier("editor-password")
-                        }
-                        Button { showPassword.toggle() } label: {
-                            Image(systemName:showPassword ? "eye.slash" : "eye").frame(width:44,height:44)
-                        }.buttonStyle(.plain)
-                            .accessibilityLabel(showPassword ? "إخفاء كلمة المرور" : "إظهار كلمة المرور")
-                            .accessibilityIdentifier("editor-password-visibility")
-                    }.textInputAutocapitalization(.never).autocorrectionDisabled()
+                    LabeledContent {
+                        HStack {
+                            Group {
+                                if showPassword {
+                                    TextField("",text:$password)
+                                } else {
+                                    SecureField("",text:$password)
+                                }
+                            }.multilineTextAlignment(.leading)
+                                .environment(\.layoutDirection,.leftToRight)
+                                .accessibilityLabel(profile == nil ? "كلمة مرور الإدارة" : "كلمة مرور جديدة (اختياري)")
+                                .accessibilityIdentifier("editor-password")
+                            Button { showPassword.toggle() } label: {
+                                Image(systemName:showPassword ? "eye.slash" : "eye").frame(width:44,height:44)
+                            }.buttonStyle(.plain)
+                                .accessibilityLabel(showPassword ? "إخفاء كلمة المرور" : "إظهار كلمة المرور")
+                                .accessibilityIdentifier("editor-password-visibility")
+                        }.textInputAutocapitalization(.never).autocorrectionDisabled()
+                    } label: {
+                        Text(profile == nil ? "كلمة مرور الإدارة" : "كلمة مرور جديدة (اختياري)")
+                    }
                 } header: {
                     Text("الراوتر")
                 } footer: {

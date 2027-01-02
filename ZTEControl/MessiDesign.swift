@@ -1,5 +1,37 @@
 import SwiftUI
 
+/// Arabic spoken names shared by every signal tile, picker, and
+/// gauge, so VoiceOver never has to guess at a Latin abbreviation.
+extension SignalMetric {
+    var spokenName: String {
+        switch self {
+        case .rsrp: return "الإشارة RSRP"
+        case .rsrq: return "الجودة RSRQ"
+        case .sinr: return "نسبة الإشارة SINR"
+        case .rssi: return "الاستقبال RSSI"
+        }
+    }
+    var spokenUnit: String { unit == "dBm" ? "ديسيبل ميلي واط" : "ديسيبل" }
+}
+
+/// Isolate a Latin or numeric run inside Arabic text so bidi
+/// reordering cannot move it away from the words it belongs to.
+func messiBidiIsolate(_ text: String) -> String {
+    "\u{2066}" + text + "\u{2069}"
+}
+
+extension View {
+    /// Apply an identifier only when one was supplied; an empty
+    /// identifier would be duplicated on every unidentified row.
+    @ViewBuilder func messiAccessibilityIdentifier(_ identifier: String?) -> some View {
+        if let identifier {
+            accessibilityIdentifier(identifier)
+        } else {
+            self
+        }
+    }
+}
+
 /// Design tokens for the 0.8.8 dashboard redesign.
 ///
 /// Visual layer only: no router state, command, or session logic lives
@@ -94,7 +126,8 @@ struct MessiSectionHeader: View {
                 .frame(width: 34, height: 34)
                 .background(tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 10))
                 .accessibilityHidden(true)
-            Text(title).font(.headline).accessibilityAddTraits(.isHeader)
+            Text(title).font(.headline).fixedSize(horizontal: false, vertical: true)
+                .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 0)
         }.accessibilityElement(children: .contain)
     }
@@ -112,6 +145,7 @@ struct MessiStatusPill: View {
         HStack(spacing: 6) {
             Circle().fill(tint).frame(width: 7, height: 7).accessibilityHidden(true)
             Text(text).font(.caption.weight(.semibold))
+                .fixedSize(horizontal: true, vertical: false)
                 .accessibilityLabel(spoken ?? text)
         }
         .foregroundStyle(tint)
@@ -181,7 +215,7 @@ struct MessiScreenHeader: View {
     var subtitle: String {
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
         return version.isEmpty ? "\u{2066}ZTE MC801A\u{2069}"
-            : "\u{2066}ZTE MC801A\u{2069} • الإصدار " + version
+            : "\u{2066}ZTE MC801A\u{2069} • الإصدار " + messiBidiIsolate(version)
     }
     var body: some View {
         HStack(alignment: .center, spacing: 12) {
@@ -201,7 +235,8 @@ struct MessiScreenHeader: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityAddTraits(.isHeader)
                 Text(subtitle).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                    .lineLimit(1).minimumScaleFactor(0.8)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .multilineTextAlignment(.leading)
             }
             Spacer(minLength: 0)
         }.accessibilityElement(children: .contain)
@@ -216,6 +251,10 @@ struct MessiGauge: View {
     /// (RSRP/RSRQ green, SINR/RSSI sky) so a metric reads the same
     /// on every carrier.
     var size: CGFloat = 96
+    /// Carrier context prepended to the spoken label, and an
+    /// identifier for the simplified dashboard gauges.
+    var context: String? = nil
+    var identifier: String? = nil
     @ScaledMetric(relativeTo: .title3) private var scaledSize: CGFloat = 96
     private var gaugeSize: CGFloat { scaledSize * size / 96 }
     private var fixedTint: Color {
@@ -247,16 +286,11 @@ struct MessiGauge: View {
         return fraction <= 0.2 ? MessiDesign.warning : fixedTint
     }
     private var spokenLabel: String {
-        switch metric {
-        case .rsrp: return "الإشارة RSRP"
-        case .rsrq: return "الجودة RSRQ"
-        case .sinr: return "نسبة الإشارة SINR"
-        case .rssi: return "الاستقبال RSSI"
-        }
+        context.map { $0 + "، " + metric.spokenName } ?? metric.spokenName
     }
     private var spokenValue: String {
         guard let value else { return "غير متاح" }
-        return technicalNumber(value) + " " + metric.unit + "، " + verdict
+        return messiBidiIsolate(technicalNumber(value)) + " " + metric.spokenUnit + "، " + verdict
     }
     var body: some View {
         // One group of four gauges inside the quality card: no tile
@@ -290,6 +324,7 @@ struct MessiGauge: View {
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(spokenLabel)
             .accessibilityValue(spokenValue)
+            .messiAccessibilityIdentifier(identifier)
     }
 }
 
@@ -318,7 +353,8 @@ struct MessiBandChip: View {
         Button(action: tap) {
             HStack(spacing: 3) {
                 Text(name).font(.subheadline.bold().monospacedDigit())
-                    .lineLimit(1).minimumScaleFactor(0.65)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .multilineTextAlignment(.center)
                 if unverified { Text("؟").font(.caption.bold()).accessibilityHidden(true) }
             }
             .foregroundStyle(chosen ? Color.black : Color.white)
@@ -410,6 +446,7 @@ struct BandConfirmSheet: View {
                 Text(note).font(.footnote).foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("confirm-note")
                 HStack(spacing: 12) {
                     Button {
                         dismiss(); confirm()
@@ -460,13 +497,19 @@ struct BandConfirmSheet: View {
                 Text(nr ? "5G" : "4G").font(.caption.bold().monospacedDigit()).foregroundStyle(.black)
                     .padding(.horizontal, 9).padding(.vertical, 3)
                     .background(tint, in: RoundedRectangle(cornerRadius: 7))
+                    .accessibilityHidden(true)
                 Text("ترددات " + (nr ? "5G" : "4G")).font(.subheadline.weight(.semibold))
+                    .fixedSize(horizontal: false, vertical: true)
                 Spacer()
             }
             if choice.automatic {
                 Text("تلقائي").font(.headline).foregroundStyle(tint)
+                    .accessibilityLabel("ترددات " + (nr ? "5G" : "4G") + ": تلقائي")
+                    .accessibilityIdentifier(nr ? "confirm-nr-automatic" : "confirm-lte-automatic")
             } else if choice.values.isEmpty {
                 Text("دون تغيير").font(.subheadline).foregroundStyle(.secondary)
+                    .accessibilityLabel("ترددات " + (nr ? "5G" : "4G") + ": دون تغيير")
+                    .accessibilityIdentifier(nr ? "confirm-nr-unchanged" : "confirm-lte-unchanged")
             } else {
                 LazyVGrid(columns: columns, alignment: .leading, spacing: 8) {
                     ForEach(choice.values.sorted(), id: \.self) { band in
@@ -482,6 +525,11 @@ struct BandConfirmSheet: View {
                             // active now, and a staged choice is
                             // not active until it is applied.
                             .environment(\.layoutDirection, .leftToRight)
+                            .accessibilityLabel("تردد " + (nr ? "5G " : "4G ") +
+                                (nr ? "n" : "B") + String(band) +
+                                (nr && RouterProtocol.unverifiedNRBands.contains(band)
+                                    ? "، دعم فيرموير غير مؤكد" : ""))
+                            .accessibilityIdentifier("confirm-band-" + (nr ? "n" : "B") + String(band))
                     }
                 }
             }

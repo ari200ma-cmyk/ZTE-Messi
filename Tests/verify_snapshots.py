@@ -33,7 +33,8 @@ def entry(value):
 
 
 def bundle(value):
-    return {"runner": ["Xcode 1", "Build version 1", "-- iOS 1 --"],
+    return {"runner": ["Xcode 16.2", "Build version 16C5032a",
+                "-- iOS 18.2 --"],
             "snapshots": {name: entry(value) for name in snap.NAMES}}
 
 
@@ -133,7 +134,7 @@ with tempfile.TemporaryDirectory() as tmp:
     results = tmp / "results"
     (results / "attachments").mkdir(parents=True)
     (results / "environment.txt").write_text(
-        "Xcode 1\nBuild version 1\n-- iOS 1 --\n")
+        "Xcode 16.2\nBuild version 16C5032a\n-- iOS 18.2 --\n")
     manifest = [{"attachments": [
         {"suggestedHumanReadableName": name + "_0.png",
          "deviceName": "iPhone",
@@ -232,7 +233,7 @@ with tempfile.TemporaryDirectory() as tmp:
     signatures = []
     for mode in range(5):
         shot = Path(tmp) / f"filter{mode}.png"
-        shot.write_bytes(_filtered_png(192, 288, mode))
+        shot.write_bytes(_filtered_png(192, 320, mode))
         signatures.append(snap.signature(shot)["rgb"])
     assert len(set(signatures)) == 1, "PNG filter decoding diverged"
 
@@ -299,7 +300,7 @@ with tempfile.TemporaryDirectory() as tmp:
                 + _chunk(b"IDAT", compressed) + tail,
         "gama": head + _chunk(b"gAMA", struct.pack(">I", 45455))
                 + _chunk(b"IDAT", compressed) + tail,
-        "trns": head + _chunk(b"tRNS", b"\x00\x00" * 3)
+        "trns-used": head + _chunk(b"tRNS", b"\x00\x0a\x00\x14\x00\x1e")
                 + _chunk(b"IDAT", compressed) + tail,
         # Colour-management / metadata chunks are rejected like
         # iCCP/gAMA: they change rendering or smuggle metadata.
@@ -362,7 +363,7 @@ def _manifest_results(parent, label, entries):
     results = parent / label
     (results / "attachments").mkdir(parents=True)
     (results / "environment.txt").write_text(
-        "Xcode 1\nBuild version 1\n-- iOS 1 --\n")
+        "Xcode 16.2\nBuild version 16C5032a\n-- iOS 18.2 --\n")
     manifest = [{"attachments": [
         {"suggestedHumanReadableName": suggested,
          "deviceName": device,
@@ -371,7 +372,9 @@ def _manifest_results(parent, label, entries):
     (results / "attachments/manifest.json").write_text(json.dumps(manifest))
     for _, exported, _, data in entries:
         if data is not None:
-            (results / "attachments" / exported).write_bytes(data)
+            target = results / "attachments" / exported
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
     return results
 
 
@@ -523,4 +526,499 @@ with tempfile.TemporaryDirectory() as tmp:
     assert f"candidate-sha256={digest}" in run.stdout, run.stdout
     assert approved.read_text() == payload
 
-print("PASS: snapshot compare/signature/containment/record guards")
+# ---- Hardening groups 1-12 (synthetic, platform independent) ----
+_clean_env = {k: v for k, v in os.environ.items()
+              if k not in ("GITHUB_ACTIONS", "UI_SNAPSHOTS_ALLOW_RECORD")}
+
+
+def _run_tool(mode, results, baseline, extra=()):
+    return subprocess.run(
+        [sys.executable, str(root / "Tests/ui_snapshots.py"),
+         mode, str(results), str(baseline)] + list(extra),
+        capture_output=True, text=True, env=_clean_env)
+
+
+def _expect_value_error(label, thunk):
+    try:
+        thunk()
+    except ValueError:
+        return
+    raise AssertionError(f"accepted invalid input: {label}")
+
+
+# Group 12 (threshold boundaries): sums landing exactly on / one
+# unit past each threshold prove the denominator is 255. Mean:
+# 0.025 * 10368 * 255 = 66096 exactly. Band: 0.060 * 2592 * 255
+# = 39657.6, so 39657 passes and 39658 fails.
+def _rgb_entry(rgb):
+    return {"device": "iPhone", "size": [100, 200],
+            "rgb": base64.b64encode(bytes(rgb)).decode("ascii")}
+
+
+def _one_name_bundle(rgb):
+    data = bundle(0)
+    data["snapshots"][snap.NAMES[0]] = _rgb_entry(rgb)
+    return data
+
+
+_total = snap.WIDTH * snap.HEIGHT * 3
+_mean_exact = bytearray([6]) * _total
+for _i in range(3888):
+    _mean_exact[_i] = 7
+assert sum(_mean_exact) == 66096
+_printed = io.StringIO()
+with contextlib.redirect_stdout(_printed):
+    assert snap.compare(_one_name_bundle(_mean_exact), bundle(0),
+                        names=(snap.NAMES[0],)) == []
+assert "mean 0.025000 (threshold 0.025000)" in _printed.getvalue()
+_mean_over = bytearray(_mean_exact)
+_mean_over[5000] = 7
+assert sum(_mean_over) == 66097
+_expect_value_error(
+    "mean one unit over threshold",
+    lambda: snap.compare(_one_name_bundle(_mean_over), bundle(0),
+                         names=(snap.NAMES[0],)))
+_stripe = _total // snap.REGIONS
+_band_under = bytearray(_total)
+for _i in range(_stripe):
+    _band_under[_i] = 15
+for _i in range(777):
+    _band_under[_i] = 16
+assert sum(_band_under) == 39657
+_printed = io.StringIO()
+with contextlib.redirect_stdout(_printed):
+    assert snap.compare(_one_name_bundle(_band_under), bundle(0),
+                        names=(snap.NAMES[0],)) == []
+assert "largest horizontal band 0.059999 (threshold 0.060000)" \
+    in _printed.getvalue(), _printed.getvalue()
+_band_over = bytearray(_band_under)
+_band_over[777] = 16
+assert sum(_band_over) == 39658
+_expect_value_error(
+    "band one unit over threshold",
+    lambda: snap.compare(_one_name_bundle(_band_over), bundle(0),
+                         names=(snap.NAMES[0],)))
+
+# Group 7 (strict JSON depth): RecursionError becomes ValueError.
+_expect_value_error("deeply nested JSON",
+                    lambda: snap.strict_json_loads(
+                        "[" * 20000 + "]" * 20000))
+
+with tempfile.TemporaryDirectory() as tmp:
+    tmp = Path(tmp)
+
+    # Group 2: atomic write never follows a planted .tmp symlink,
+    # and a refusing before_replace leaves target and directory
+    # exactly as they were (no temp left behind).
+    _target = tmp / "candidate.json"
+    _target.write_text("old")
+    _victim = tmp / "victim.txt"
+    _victim.write_text("keep")
+    (_tmp_link := tmp / "candidate.json.tmp").symlink_to(_victim)
+    snap.atomic_write_bytes(_target, b"new")
+    assert _target.read_text() == "new"
+    assert _victim.read_text() == "keep" and _tmp_link.is_symlink()
+
+    def _refuse():
+        raise ValueError("changed since guard")
+    try:
+        snap.atomic_write_bytes(_target, b"newer", before_replace=_refuse)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("atomic write ignored before_replace refusal")
+    assert _target.read_text() == "new"
+    assert sorted(p.name for p in tmp.iterdir()) == [
+        "candidate.json", "candidate.json.tmp", "victim.txt"]
+
+    # Groups 1/4/7: decoded-content digest, sample-point
+    # distinctness, regular-file and pixel caps.
+    _plain = tmp / "plain.png"
+    _plain.write_bytes(png_bytes(192, 320, (10, 20, 30)))
+    _ihdr = struct.pack(">IIBBBBB", 192, 320, 8, 2, 0, 0, 0)
+    _raw = b"".join(b"\x00" + bytes((10, 20, 30)) * 192
+                    for _ in range(320))
+    _with_text = tmp / "with-text.png"
+    _with_text.write_bytes(
+        b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", _ihdr)
+        + _chunk(b"tEXt", b"Comment\x00same pixels")
+        + _chunk(b"IDAT", zlib.compress(_raw)) + _chunk(b"IEND", b""))
+    _rgba_same = tmp / "rgba-same.png"
+    _rgba_same.write_bytes(_png_pixels(
+        192, 320, lambda x, y: (10, 20, 30, 255), color=6))
+    _digests = {snap._signature_and_digest(p)[1]
+                for p in (_plain, _with_text, _rgba_same)}
+    assert len(_digests) == 1, "decoded digest depends on file encoding"
+    _bigger = tmp / "bigger.png"
+    _bigger.write_bytes(png_bytes(384, 640, (10, 20, 30)))
+    assert snap._signature_and_digest(_bigger)[1] not in _digests, \
+        "decoded digest ignores dimensions"
+    _entry0, _ = snap._signature_and_digest(_plain)
+    assert set(_entry0) == {"size", "rgb"}, "digest stored in entry"
+
+    for _label, _size in (("narrow", (96, 320)), ("short", (192, 288))):
+        _small = tmp / f"{_label}.png"
+        _small.write_bytes(png_bytes(_size[0], _size[1], (1, 2, 3)))
+        _expect_value_error(f"sample points collapse: {_label}",
+                            lambda p=_small: snap.signature(p))
+
+    _link = tmp / "link.png"
+    _link.symlink_to(_plain)
+    _expect_value_error("symlink PNG", lambda: snap.signature(_link))
+    _expect_value_error("directory PNG", lambda: snap.signature(tmp))
+    _saved_cap = snap.MAX_PNG_BYTES
+    snap.MAX_PNG_BYTES = 10
+    try:
+        _expect_value_error("PNG size cap", lambda: snap.signature(_plain))
+    finally:
+        snap.MAX_PNG_BYTES = _saved_cap
+    _huge = tmp / "huge.png"
+    _huge.write_bytes(
+        b"\x89PNG\r\n\x1a\n"
+        + _chunk(b"IHDR", struct.pack(">IIBBBBB", 4000, 3000,
+                                      8, 2, 0, 0, 0))
+        + _chunk(b"IDAT", zlib.compress(b"\x00"))
+        + _chunk(b"IEND", b""))
+    try:
+        snap.signature(_huge)
+    except ValueError as error:
+        assert "pixel" in str(error), error
+    else:
+        raise AssertionError("signature accepted over pixel cap")
+
+    # Group 5: chunk allowlist, value ranges and ordering.
+    def _inserted(before, color=2, pixel=(10, 20, 30)):
+        channels = 3 if color == 2 else 4
+        ihdr = struct.pack(">IIBBBBB", 192, 320, 8, color, 0, 0, 0)
+        raw = b"".join(b"\x00" + bytes(pixel) * 192 for _ in range(320))
+        assert channels == len(pixel)
+        return (b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", ihdr) + before
+                + _chunk(b"IDAT", zlib.compress(raw))
+                + _chunk(b"IEND", b""))
+
+    _samples = lambda *values: struct.pack(">" + "H" * len(values), *values)
+    _allowed_chunks = {
+        "text-twice": _chunk(b"tEXt", b"k\x00v")
+                      + _chunk(b"tEXt", b"Other Key\x00text"),
+        "sbit-plte-bkgd-hist": _chunk(b"sBIT", bytes([8, 8, 8]))
+                      + _chunk(b"PLTE", bytes([0, 0, 0]))
+                      + _chunk(b"bKGD", _samples(10, 20, 30))
+                      + _chunk(b"hIST", _samples(1)),
+        "phys-unit-0": _chunk(b"pHYs", struct.pack(">IIB", 2835, 2835, 0)),
+        "phys-unit-1": _chunk(b"pHYs", struct.pack(">IIB", 2835, 2835, 1)),
+        "time-valid": _chunk(b"tIME", struct.pack(">HBBBBB",
+                                                  2027, 1, 2, 3, 4, 5)),
+        "trns-unused": _chunk(b"tRNS", _samples(1, 2, 3)),
+    }
+    for _label, _data in _allowed_chunks.items():
+        _shot = tmp / f"allowed-{_label}.png"
+        _shot.write_bytes(_inserted(_data))
+        assert snap.signature(_shot)["size"] == [192, 320], _label
+    _rejected_chunks = {
+        "cicp": _inserted(_chunk(b"cICP", b"\x00" * 4)),
+        "mdcv": _inserted(_chunk(b"mDCV", b"\x00" * 24)),
+        "splt": _inserted(_chunk(b"sPLT", b"name\x00\x08")),
+        "itxt": _inserted(_chunk(b"iTXt", b"k\x00\x00\x00\x00\x00v")),
+        "ztxt": _inserted(_chunk(b"zTXt", b"k\x00\x00"
+                                         + zlib.compress(b"v"))),
+        "unknown-ancillary": _inserted(_chunk(b"vpAg", b"\x00")),
+        "sbit-zero": _inserted(_chunk(b"sBIT", bytes([0, 8, 8]))),
+        "sbit-nine": _inserted(_chunk(b"sBIT", bytes([9, 8, 8]))),
+        "sbit-after-plte": _inserted(
+            _chunk(b"PLTE", bytes([0, 0, 0]))
+            + _chunk(b"sBIT", bytes([8, 8, 8]))),
+        "bkgd-256": _inserted(
+            _chunk(b"PLTE", bytes([0, 0, 0]))
+            + _chunk(b"bKGD", _samples(256, 0, 0))),
+        "bkgd-before-plte": _inserted(
+            _chunk(b"bKGD", _samples(10, 20, 30))
+            + _chunk(b"PLTE", bytes([0, 0, 0]))),
+        "phys-unit-2": _inserted(
+            _chunk(b"pHYs", struct.pack(">IIB", 2835, 2835, 2))),
+        "text-no-nul": _inserted(_chunk(b"tEXt", b"keywordvalue")),
+        "text-empty-keyword": _inserted(_chunk(b"tEXt", b"\x00value")),
+        "text-long-keyword": _inserted(
+            _chunk(b"tEXt", b"k" * 80 + b"\x00value")),
+        "text-double-nul": _inserted(_chunk(b"tEXt", b"k\x00v\x00x")),
+        "text-double-space": _inserted(_chunk(b"tEXt", b"a  b\x00v")),
+        "trns-wrong-length": _inserted(_chunk(b"tRNS", b"\x00" * 4)),
+        "trns-256": _inserted(_chunk(b"tRNS", _samples(256, 0, 0))),
+        "trns-used": _inserted(_chunk(b"tRNS", _samples(10, 20, 30))),
+        "trns-rgba": _inserted(_chunk(b"tRNS", _samples(1, 2, 3)),
+                               color=6, pixel=(10, 20, 30, 255)),
+    }
+    for _label, _values in (("time-month-13", (2027, 13, 2, 3, 4, 5)),
+                            ("time-day-0", (2027, 1, 0, 3, 4, 5)),
+                            ("time-hour-24", (2027, 1, 2, 24, 4, 5)),
+                            ("time-minute-60", (2027, 1, 2, 3, 60, 5)),
+                            ("time-second-61", (2027, 1, 2, 3, 4, 61))):
+        _rejected_chunks[_label] = _inserted(
+            _chunk(b"tIME", struct.pack(">HBBBBB", *_values)))
+    for _label, _data in _rejected_chunks.items():
+        _shot = tmp / f"rejected-{_label}.png"
+        _shot.write_bytes(_data)
+        _expect_value_error(f"PNG chunk {_label}",
+                            lambda p=_shot: snap.signature(p))
+
+with tempfile.TemporaryDirectory() as tmp:
+    tmp = Path(tmp)
+    _good = _manifest_results(tmp, "good", _manifest_entries())
+    _loaded = snap.load_snapshots(_good)
+    assert all(set(e) == {"device", "size", "rgb"}
+               for e in _loaded["snapshots"].values()), \
+        "duplicate digest leaked into baseline entries"
+
+    # Group 3: runner is one line of each kind, in order, strict.
+    _valid_env = "Xcode 16.2\nBuild version 16C5032a\n-- iOS 18.2 --\n"
+    _extra_lines = _manifest_results(tmp, "env-extra", _manifest_entries())
+    (_extra_lines / "environment.txt").write_text(
+        "Simulator boot log\n" + _valid_env + "done\n")
+    assert snap.load_snapshots(_extra_lines)["runner"] == [
+        "Xcode 16.2", "Build version 16C5032a", "-- iOS 18.2 --"]
+    for _index, _env in enumerate((
+            "Xcode 16.2\nXcode 16.2\nBuild version 16C5032a\n"
+            "-- iOS 18.2 --\n",                       # duplicate
+            "Build version 16C5032a\nXcode 16.2\n-- iOS 18.2 --\n",
+            "Xcode 16.2\n-- iOS 18.2 --\nBuild version 16C5032a\n",
+            "Xcode 16\nBuild version 16C5032a\n-- iOS 18.2 --\n",
+            "Xcode 16.2.1\nBuild version 16C5032a\n-- iOS 18.2 --\n",
+            "Xcode 16.2\nBuild version\n-- iOS 18.2 --\n",
+            "Xcode 16.2\nBuild version 16C 5032a\n-- iOS 18.2 --\n",
+            "Xcode 16.2\nBuild version 16C5032a\n-- iOS 18 --\n",
+            "Xcode 16.2\nBuild version 16C5032a\niOS 18.2\n",
+            "Xcode 16.2\nBuild version 16C5032a\n")):  # missing iOS
+        _results = _manifest_results(tmp, f"env-bad-{_index}",
+                                     _manifest_entries())
+        (_results / "environment.txt").write_text(_env)
+        _expect_value_error(f"runner variant {_index}",
+                            lambda r=_results: snap.load_snapshots(r))
+
+    # Group 6: actual attachment files (recursive) must match the
+    # manifest set exactly; a nested exported name is legitimate.
+    _nested_entries = _manifest_entries()
+    _nested_entries[0][1] = "sub/shot0.png"
+    _nested = _manifest_results(tmp, "nested-ok", _nested_entries)
+    assert len(snap.load_snapshots(_nested)["snapshots"]) == len(snap.NAMES)
+    for _label, _mutate in (
+            ("extra-flat", lambda r: (r / "attachments/extra.png")
+             .write_bytes(png_bytes(192, 320, (1, 1, 1)))),
+            ("extra-nested", lambda r: (
+                (r / "attachments/sub").mkdir(),
+                (r / "attachments/sub/extra.png")
+                .write_bytes(png_bytes(192, 320, (1, 1, 1))))),
+            ("extra-symlink", lambda r: (r / "attachments/extra.png")
+             .symlink_to(r / "attachments/shot0.png"))):
+        _results = _manifest_results(tmp, _label, _manifest_entries())
+        _mutate(_results)
+        _expect_value_error(_label,
+                            lambda r=_results: snap.load_snapshots(r))
+    _missing_entries = _manifest_entries()
+    _missing_entries[0][3] = None
+    _missing = _manifest_results(tmp, "missing-file", _missing_entries)
+    _expect_value_error("missing exported file",
+                        lambda: snap.load_snapshots(_missing))
+
+    # Group 1 at load level: same decoded pixels, different file
+    # bytes (opaque RGBA vs RGB) still count as a duplicate.
+    _dup_entries = _manifest_entries()
+    _dup_entries[1][3] = _png_pixels(
+        192, 320, lambda x, y: (0, 30, 30, 255), color=6)
+    assert _dup_entries[1][3] != _dup_entries[0][3]
+    _dup = _manifest_results(tmp, "dup-decoded", _dup_entries)
+    _expect_value_error("duplicate decoded content",
+                        lambda: snap.load_snapshots(_dup))
+
+    # Group 7 at load level: symlink manifest, oversized
+    # manifest/environment are refused before parsing.
+    _link_manifest = _manifest_results(tmp, "link-manifest",
+                                       _manifest_entries())
+    _real_manifest = tmp / "real-manifest.json"
+    _real_manifest.write_bytes(
+        (_link_manifest / "attachments/manifest.json").read_bytes())
+    (_link_manifest / "attachments/manifest.json").unlink()
+    (_link_manifest / "attachments/manifest.json").symlink_to(_real_manifest)
+    _expect_value_error("symlink manifest",
+                        lambda: snap.load_snapshots(_link_manifest))
+    _big_manifest = _manifest_results(tmp, "big-manifest",
+                                      _manifest_entries())
+    (_big_manifest / "attachments/manifest.json").write_bytes(
+        b" " * (snap.MAX_MANIFEST_BYTES + 1))
+    _expect_value_error("oversized manifest",
+                        lambda: snap.load_snapshots(_big_manifest))
+    _big_env = _manifest_results(tmp, "big-env", _manifest_entries())
+    (_big_env / "environment.txt").write_bytes(
+        b"x" * (snap.MAX_ENVIRONMENT_BYTES + 1))
+    _expect_value_error("oversized environment",
+                        lambda: snap.load_snapshots(_big_env))
+
+    # Group 9: strict baseline schema before comparison, in both
+    # modes; group 7 baseline regular-file/cap/depth refusals.
+    def _schema_rejected(label, mutate, mode="verify", extra=(), rc=1):
+        data = json.loads(json.dumps(_loaded))
+        mutate(data)
+        baseline = tmp / f"schema-{label}.json"
+        baseline.write_text(json.dumps(data))
+        run = _run_tool(mode, _good, baseline, extra)
+        assert run.returncode == rc, (label, run.returncode, run.stderr)
+        assert "Traceback" not in run.stderr, (label, run.stderr)
+        return run
+
+    _first = snap.NAMES[0]
+    for _label, _mutate in (
+            ("extra-top", lambda d: d.update(extra=1)),
+            ("missing-runner", lambda d: d.pop("runner")),
+            ("runner-malformed",
+             lambda d: d["runner"].__setitem__(0, "Xcode 16")),
+            ("missing-snapshot", lambda d: d["snapshots"].pop(_first)),
+            ("extra-snapshot",
+             lambda d: d["snapshots"].update(extra=dict(
+                 d["snapshots"][_first]))),
+            ("entry-extra-key",
+             lambda d: d["snapshots"][_first].update(extra=1)),
+            ("entry-missing-key",
+             lambda d: d["snapshots"][_first].pop("rgb")),
+            ("size-bool",
+             lambda d: d["snapshots"][_first].update(size=[True, 320])),
+            ("size-float",
+             lambda d: d["snapshots"][_first].update(size=[192.0, 320])),
+            ("size-string",
+             lambda d: d["snapshots"][_first].update(size=["192", 320])),
+            ("size-three",
+             lambda d: d["snapshots"][_first].update(size=[192, 320, 3])),
+            ("device-int",
+             lambda d: d["snapshots"][_first].update(device=7)),
+            ("device-empty",
+             lambda d: d["snapshots"][_first].update(device="")),
+            ("rgb-newline", lambda d: d["snapshots"][_first].update(
+                rgb=d["snapshots"][_first]["rgb"][:10] + "\n"
+                + d["snapshots"][_first]["rgb"][10:])),
+            ("rgb-padding", lambda d: d["snapshots"][_first].update(
+                rgb=d["snapshots"][_first]["rgb"] + "=")),
+            ("rgb-short", lambda d: d["snapshots"][_first].update(
+                rgb=base64.b64encode(b"0123456789").decode("ascii")))):
+        _schema_rejected(_label, _mutate)
+    _run = _schema_rejected(
+        "record-extra-top", lambda d: d.update(extra=1), mode="record",
+        extra=("--i-reviewed-the-screenshots",
+               "--replace-pending-baseline"), rc=2)
+    assert "schema" in _run.stderr, _run.stderr
+    # A malformed entry inside a pending subset is refused before
+    # any candidate is written.
+    _pending_bad_results = _manifest_results(tmp, "pending-bad",
+                                             _manifest_entries())
+    _pending_bad = {"pending_rerecord": True, "runner": _loaded["runner"],
+                    "snapshots": {_first: dict(
+                        _loaded["snapshots"][_first], size=[192.0, 320])}}
+    _pending_bad_path = tmp / "pending-bad.json"
+    _pending_bad_path.write_text(json.dumps(_pending_bad))
+    _run = _run_tool("verify", _pending_bad_results, _pending_bad_path)
+    assert _run.returncode == 1, (_run.returncode, _run.stderr)
+    assert not (_pending_bad_results / "recorded-baseline.json").exists()
+    for _label, _write in (
+            ("symlink", lambda p: p.symlink_to(_pending_bad_path)),
+            ("oversized", lambda p: p.write_bytes(
+                b" " * (snap.MAX_BASELINE_BYTES + 1))),
+            ("deep", lambda p: p.write_text("[" * 20000 + "]" * 20000))):
+        _baseline = tmp / f"baseline-{_label}.json"
+        _write(_baseline)
+        _run = _run_tool("verify", _good, _baseline)
+        assert _run.returncode == 1, (_label, _run.returncode, _run.stderr)
+        assert "Traceback" not in _run.stderr, (_label, _run.stderr)
+
+    # Groups 8/10/11/12: pending verify succeeds, writes the exact
+    # candidate bytes, reports compared/missing/drifted counts and
+    # the unified device/size; recording the pending baseline then
+    # requires the pinned candidate hash, an approved one does not.
+    _pending = {"pending_rerecord": True, "runner": _loaded["runner"],
+                "snapshots": {name: dict(_loaded["snapshots"][name])
+                              for name in snap.NAMES[:7]}}
+    for _name in (snap.NAMES[1], snap.NAMES[4]):
+        _pending["snapshots"][_name]["rgb"] = base64.b64encode(
+            bytes([255]) * _total).decode("ascii")
+    _pending_path = tmp / "pending.json"
+    _pending_path.write_text(json.dumps(_pending))
+    _victim = tmp / "candidate-victim.txt"
+    _victim.write_text("keep")
+    (_good / "recorded-baseline.json.tmp").symlink_to(_victim)
+    _run = _run_tool("verify", _good, _pending_path)
+    assert _run.returncode == 0, (_run.returncode, _run.stderr)
+    _payload = json.dumps(_loaded, indent=2, sort_keys=True) + "\n"
+    _digest = hashlib.sha256(_payload.encode("utf-8")).hexdigest()
+    _candidate = _good / "recorded-baseline.json"
+    assert _candidate.read_text() == _payload
+    assert hashlib.sha256(_candidate.read_bytes()).hexdigest() == _digest
+    assert f"candidate-sha256={_digest}" in _run.stdout, _run.stdout
+    assert "compared 7/10 entries, missing 3" in _run.stdout, _run.stdout
+    assert "drifted 2" in _run.stdout, _run.stdout
+    assert snap.NAMES[1] in _run.stdout and snap.NAMES[-1] in _run.stdout
+    assert "no visual comparison ran" not in _run.stdout
+    assert "device=iPhone" in _run.stdout, _run.stdout
+    assert "size=192x320" in _run.stdout, _run.stdout
+    assert _victim.read_text() == "keep"
+    _pending_before = _pending_path.read_text()
+    for _extra, _needle in (
+            (("--i-reviewed-the-screenshots",
+              "--replace-pending-baseline"),
+             "--expected-candidate-sha256"),
+            (("--i-reviewed-the-screenshots",
+              "--replace-pending-baseline",
+              "--expected-candidate-sha256", "0" * 64),
+             "candidate sha256")):
+        _run = _run_tool("record", _good, _pending_path, _extra)
+        assert _run.returncode == 2, (_extra, _run.returncode, _run.stderr)
+        assert _needle in _run.stderr, (_needle, _run.stderr)
+        assert _pending_path.read_text() == _pending_before
+    _run = _run_tool("record", _good, _pending_path,
+                     ("--i-reviewed-the-screenshots",
+                      "--replace-pending-baseline",
+                      "--expected-candidate-sha256", _digest))
+    assert _run.returncode == 0, (_run.returncode, _run.stderr)
+    assert _pending_path.read_text() == _payload
+    assert "device=iPhone" in _run.stdout, _run.stdout
+    assert "size=192x320" in _run.stdout, _run.stdout
+    _approved_path = tmp / "approved-again.json"
+    _approved_path.write_text(_payload)
+    _run = _run_tool("record", _good, _approved_path,
+                     ("--i-reviewed-the-screenshots",
+                      "--replace-pending-baseline"))
+    assert _run.returncode == 0, (_run.returncode, _run.stderr)
+
+    # Group 8 race: a baseline changed after the record guard
+    # (here, while snapshots load) aborts the replace and is left
+    # as the interloper wrote it, with no temp file behind.
+    _race_path = tmp / "race.json"
+    _race_path.write_text(json.dumps(
+        {"pending_rerecord": True, "runner": _loaded["runner"],
+         "snapshots": {}}))
+    _mutated = '{"pending_rerecord": true, "snapshots": {}}'
+    _real_load = snap.load_snapshots
+    _saved_argv = sys.argv
+    _saved_ci = {key: os.environ.pop(key, None)
+                 for key in ("GITHUB_ACTIONS", "UI_SNAPSHOTS_ALLOW_RECORD")}
+    snap.load_snapshots = lambda results: (
+        _race_path.write_text(_mutated), _loaded)[1]
+    sys.argv = ["ui_snapshots.py", "record", str(_good), str(_race_path),
+                "--i-reviewed-the-screenshots",
+                "--replace-pending-baseline",
+                "--expected-candidate-sha256", _digest]
+    _stderr = io.StringIO()
+    try:
+        with contextlib.redirect_stderr(_stderr), \
+                contextlib.redirect_stdout(io.StringIO()):
+            snap.main()
+    except SystemExit as exit_error:
+        assert exit_error.code == 1, exit_error.code
+    else:
+        raise AssertionError("record overwrote a changed baseline")
+    finally:
+        snap.load_snapshots = _real_load
+        sys.argv = _saved_argv
+        for _key, _value in _saved_ci.items():
+            if _value is not None:
+                os.environ[_key] = _value
+    assert "baseline changed since the record guard" in _stderr.getvalue()
+    assert _race_path.read_text() == _mutated
+    assert not list(tmp.glob("race.json.*.tmp")), list(tmp.iterdir())
+
+print("PASS: snapshot compare/signature/containment/record guards "
+      "+ hardening groups 1-12")

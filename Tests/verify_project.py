@@ -10,7 +10,7 @@ assert _readme_head.startswith(f"# ZTE Messi {_info['CFBundleShortVersionString'
 # Dashboard UI version must match Info.plist everywhere it is written
 # literally: the design-token comment and the review IPA name in README.
 _version=_info['CFBundleShortVersionString']; _build=_info['CFBundleVersion']
-_design_head=(root/'ZTEControl/MessiDesign.swift').read_text().splitlines()[:5]
+_design_head=(root/'ZTEControl/MessiDesign.swift').read_text().splitlines()[:60]
 assert any(f"{_version} dashboard" in line for line in _design_head),(
     f"Dashboard UI version mismatch: expected {_version}, found design comment {_design_head}")
 _readme=(root/'README.md').read_text()
@@ -146,5 +146,118 @@ _dashboard=(root/'ZTEControl/DashboardView.swift').read_text()
 assert 'seedDraft' not in _dashboard and 'seedDraftFromConfigured' not in ui
 assert 'initialSection:Int = 1' in (root/'ZTEControl/RadioViews.swift').read_text()
 assert 'wifiAvailable = true' in profile
+# --- Scheme, assets, target-phase and group-path pins ---
+# Parse pbx objects once: id -> fields (quoted values unquoted,
+# parenthesised lists kept as id lists).
+def _pbx_objects(text):
+    objects = {}
+    for line in text.splitlines():
+        match = re.match(r'\s*([A-F0-9]{24}) = \{(.*)\};\s*$', line)
+        if not match:
+            continue
+        fields = {}
+        for part in re.findall(r'(\w+) = ("(?:[^"\\]|\\.)*"|\([^)]*\)|[^;]+);',
+                               match.group(2)):
+            key, value = part
+            value = value.strip()
+            if value.startswith('"'):
+                value = value[1:-1]
+            elif value.startswith('('):
+                value = [item.strip() for item in
+                         value[1:-1].split(',') if item.strip()]
+            fields[key] = value
+        objects[match.group(1)] = fields
+    return objects
+_objects = _pbx_objects(pbx)
+_targets = {fields['name']: (oid, fields) for oid, fields in _objects.items()
+            if fields.get('isa') == 'PBXNativeTarget'}
+assert set(_targets) == {'ZTEControl', 'ZTEControlUITests'}, _targets.keys()
+# Scheme: UI tests are not skipped, blueprint ids are the real
+# target ids, and both targets build for testing.
+_scheme = ET.parse(root/'ZTEControl.xcodeproj/xcshareddata/xcschemes/ZTEControl.xcscheme').getroot()
+_testables = _scheme.findall('.//TestableReference')
+assert _testables and all(el.get('skipped') == 'NO' for el in _testables), \
+    'UI tests skipped in scheme'
+for _el in _testables:
+    _ref = _el.find('BuildableReference')
+    assert _ref is not None
+    assert _ref.get('BlueprintName') == 'ZTEControlUITests'
+    assert _ref.get('BlueprintIdentifier') == _targets['ZTEControlUITests'][0]
+_build_entries = _scheme.findall('.//BuildActionEntry')
+assert _build_entries, 'scheme has no build entries'
+for _entry in _build_entries:
+    assert _entry.get('buildForTesting') == 'YES', 'target not built for testing'
+    _ref = _entry.find('BuildableReference')
+    assert _ref is not None and _ref.get('BlueprintName') in _targets
+    assert _ref.get('BlueprintIdentifier') == \
+        _targets[_ref.get('BlueprintName')][0]
+# Every filename named in a Contents.json exists beside it, and
+# the 1024 app icon really is 1024x1024 (PNG IHDR).
+for _contents_path in sorted(root.rglob('Contents.json')):
+    _contents = json.loads(_contents_path.read_text())
+    for _image in _contents.get('images', []):
+        _filename = _image.get('filename')
+        if not _filename:
+            continue
+        _file = _contents_path.parent / _filename
+        assert _file.is_file(), f'{_contents_path}: missing {_filename}'
+        if _image.get('size') == '1024x1024':
+            _head = _file.read_bytes()[:24]
+            assert _head[:8] == b'\x89PNG\r\n\x1a\n', _file
+            _width = int.from_bytes(_head[16:20], 'big')
+            _height = int.from_bytes(_head[20:24], 'big')
+            assert (_width, _height) == (1024, 1024), \
+                f'{_file}: icon is {_width}x{_height}'
+# Files belong to their own target's phase specifically: app
+# sources/resources in the app target, UI-test source in the
+# UI-test target, and nowhere else.
+_file_refs = {fields['path']: oid for oid, fields in _objects.items()
+              if fields.get('isa') == 'PBXFileReference' and 'path' in fields}
+_build_files = {fields['fileRef']: oid for oid, fields in _objects.items()
+                if fields.get('isa') == 'PBXBuildFile'}
+def _phase_files(target_name, isa):
+    _oid, _fields = _targets[target_name]
+    files = set()
+    for _phase_id in _fields['buildPhases']:
+        _phase = _objects[_phase_id]
+        if _phase.get('isa') == isa:
+            files.update(_phase.get('files', []))
+    return files
+_app_sources = _phase_files('ZTEControl', 'PBXSourcesBuildPhase')
+_app_resources = _phase_files('ZTEControl', 'PBXResourcesBuildPhase')
+_ui_sources = _phase_files('ZTEControlUITests', 'PBXSourcesBuildPhase')
+_ui_resources = _phase_files('ZTEControlUITests', 'PBXResourcesBuildPhase')
+for _path in sorted(_pbx_swift):
+    _build_id = _build_files[_file_refs[_path]]
+    if _path == 'RouterUITests.swift':
+        assert _build_id in _ui_sources and _build_id not in _app_sources, _path
+    else:
+        assert _build_id in _app_sources and _build_id not in _ui_sources, _path
+for _path in sorted(_pbx_res):
+    _build_id = _build_files[_file_refs[_path]]
+    assert _build_id in _app_resources and _build_id not in _ui_resources, _path
+# Group paths resolve against the project root: ZTEControl and
+# UITests groups keep path + sourceTree "<group>", every file
+# reference sits in its group, and the resolved path exists.
+_groups = {oid: fields for oid, fields in _objects.items()
+           if fields.get('isa') == 'PBXGroup'}
+_group_by_path = {}
+for _oid, _fields in _groups.items():
+    if 'path' in _fields:
+        assert _fields.get('sourceTree') == '<group>', _fields
+        _group_by_path[_fields['path']] = (_oid, _fields)
+assert set(_group_by_path) == {'ZTEControl', 'UITests'}, _group_by_path.keys()
+for _group_path, (_oid, _fields) in _group_by_path.items():
+    assert (root / _group_path).is_dir(), _group_path
+    for _child in _fields.get('children', []):
+        _child_fields = _objects[_child]
+        assert _child_fields.get('sourceTree') == '<group>', _child_fields
+        assert (root / _group_path / _child_fields['path']).exists(), \
+            (_group_path, _child_fields['path'])
+for _path, _oid in _file_refs.items():
+    if _path.endswith(('.app', '.xctest')):
+        continue
+    _expected_group = 'UITests' if _path == 'RouterUITests.swift' else 'ZTEControl'
+    assert _oid in _group_by_path[_expected_group][1].get('children', []), _path
 print('PASS: project references, property list, scheme, assets, endpoint fields, carrier presets, reference test vectors, credential/transport constraints.')
 print('NOT RUN: Swift compilation, iOS simulator, signed IPA, live router.')

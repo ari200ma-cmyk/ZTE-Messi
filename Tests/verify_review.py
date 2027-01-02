@@ -135,7 +135,205 @@ def _decoded(strings, token):
     match = re.fullmatch(r'__STR(\d+)__', token)
     return strings[int(match.group(1))] if match else token
 
+
+def _strip_dead_conditionals(code):
+    """Blank #if false branches (keeping #else), and #else of
+    #if true. Unknown conditions keep every branch. A producer
+    or check inside a dead conditional branch proves nothing."""
+    # Directives glued to code on the same line still count.
+    code = re.sub(r'([^\s])\s*(#(?:if|elseif|else|endif)\b)',
+                  r'\1\n\2', code)
+    code = re.sub(r'(#(?:endif|else))\s+(?=\S)', r'\1\n', code)
+    out, stack = [], []
+    for line in code.splitlines(keepends=True):
+        directive = re.match(r'\s*#(if|elseif|else|endif)\b(.*)', line)
+        if directive:
+            kind, rest = directive.group(1), directive.group(2).strip()
+            cond = rest.strip('()').strip()
+            known = cond in ('true', 'false')
+            parent = stack[-1]['active'] if stack else True
+            if kind == 'if':
+                if known:
+                    active = parent and cond == 'true'
+                    stack.append({'parent': parent, 'known': True,
+                                  'taken': cond == 'true', 'active': active})
+                    out.append('\n' if line.endswith('\n') else '')
+                else:
+                    stack.append({'parent': parent, 'known': False,
+                                  'taken': False, 'active': parent})
+                    out.append(line if parent else '\n')
+            elif kind in ('elseif', 'else') and stack:
+                frame = stack[-1]
+                if frame['known']:
+                    if frame['taken']:
+                        frame['active'] = False
+                    elif kind == 'else':
+                        frame['active'] = frame['parent']
+                        frame['taken'] = True
+                    elif known:
+                        frame['active'] = frame['parent'] and cond == 'true'
+                        frame['taken'] = cond == 'true'
+                    else:
+                        frame['active'] = frame['parent']
+                        frame['known'] = False
+                    out.append('\n' if line.endswith('\n') else '')
+                else:
+                    frame['active'] = frame['parent']
+                    out.append(line if frame['parent'] else '\n')
+            elif kind == 'endif' and stack:
+                frame = stack.pop()
+                out.append(line if not frame['known'] and frame['parent']
+                           else ('\n' if line.endswith('\n') else ''))
+            else:
+                out.append(line)
+            continue
+        active = stack[-1]['active'] if stack else True
+        out.append(line if active else ''.join(
+            c if c == '\n' else ' ' for c in line))
+    return ''.join(out)
+
+def _balanced_span(code, opening, open_char='(', close_char=')'):
+    """(start, end) of the balanced span whose opener is at
+    `opening`; end is just past the closer."""
+    depth = 0
+    for index in range(opening, len(code)):
+        if code[index] == open_char:
+            depth += 1
+        elif code[index] == close_char:
+            depth -= 1
+            if depth == 0:
+                return opening, index + 1
+    raise AssertionError('unbalanced delimiters in Swift source')
+
+def _call_spans(code, name):
+    """Argument text and span for every `name(...)` call."""
+    calls = []
+    for match in re.finditer(r'\b' + re.escape(name) + r'\s*\(', code):
+        start, end = _balanced_span(code, match.end() - 1)
+        calls.append((match.start(), end, code[start + 1:end - 1]))
+    return calls
+
+def _resolve_literal_expr(expr, strings):
+    """Possible literal values of an identifier expression made
+    of string literals, `+` concatenation, ternaries and `??`.
+    A non-literal leaf (variable, interpolation) yields None for
+    that branch, so `"band-" + key` is unknown, while
+    `(nr ? "home-auto-5G" : "home-auto-4G") + (x ? "-extras" : "")`
+    resolves to its four literal outcomes, empty branch included."""
+    tokens = re.findall(
+        r'"__STR\d+__"|[A-Za-z_]\w*|\d[\w.]*|\?\?|==|!=|<=|>=|&&|\|\||\?\.|.',
+        expr, re.S)
+    tokens = [tok for tok in tokens if tok.strip()]
+    pos = [0]
+    def peek():
+        return tokens[pos[0]] if pos[0] < len(tokens) else None
+    def take():
+        tok = peek(); pos[0] += 1; return tok
+    def skip_balanced(open_tok, close_tok):
+        depth = 0
+        while pos[0] < len(tokens):
+            tok = take()
+            if tok == open_tok:
+                depth += 1
+            elif tok == close_tok:
+                depth -= 1
+                if depth == 0:
+                    return
+    def primary():
+        tok = take()
+        if tok is None:
+            return {None}
+        match = re.fullmatch(r'"(__STR\d+__)"', tok)
+        if match:
+            value = _decoded(strings, match.group(1))
+            return {value} if '\x00' not in value else {None}
+        if tok == '(':
+            value = ternary()
+            if peek() == ')':
+                take()
+            return value
+        if tok == '[':
+            pos[0] -= 1; skip_balanced('[', ']'); return {None}
+        if tok == '.':
+            take(); return {None}
+        return {None}
+    def postfix():
+        value = primary()
+        while True:
+            tok = peek()
+            if tok in ('.', '?.'):
+                take(); take(); value = {None}
+            elif tok == '(':
+                skip_balanced('(', ')'); value = {None}
+            elif tok == '[':
+                skip_balanced('[', ']'); value = {None}
+            elif tok == '{':
+                skip_balanced('{', '}'); value = {None}
+            else:
+                return value
+    def unary():
+        if peek() in ('!', '-', '+'):
+            take(); unary(); return {None}
+        return postfix()
+    precedence = {'??': 1, '||': 2, '&&': 3, '==': 4, '!=': 4,
+                  '<': 4, '>': 4, '<=': 4, '>=': 4, '+': 5, '-': 5,
+                  '*': 6, '/': 6, '%': 6}
+    def binary(min_prec):
+        left = unary()
+        while peek() in precedence and precedence[peek()] >= min_prec:
+            op = take()
+            right = binary(precedence[op] + 1)
+            if op == '+':
+                left = {(a + b) if a is not None and b is not None else None
+                        for a in left for b in right}
+            elif op == '??':
+                # A nil left side takes the right value; a non-nil
+                # literal left side keeps it. Both stay possible,
+                # and an unknown left side may also be non-nil.
+                left = {(a if a is not None else b)
+                        for a in left for b in right} | \
+                       ({None} if None in left else set())
+            else:
+                left = {None}
+            if len(left) > 64:
+                left = {None}
+        return left
+    def ternary():
+        value = binary(0)
+        if peek() == '?':
+            take()
+            when_true = ternary()
+            if peek() == ':':
+                take()
+            when_false = ternary()
+            return when_true | when_false
+        return value
+    return ternary()
+
+def _strip_dead_if_blocks(code):
+    """Remove `if false { ... }` (keeping its else branch) and
+    the else branch of `if true`, so calls in dead branches do
+    not count as reachable."""
+    pattern = re.compile(r'\bif\s+(false|true)\s*\{')
+    while True:
+        match = pattern.search(code)
+        if not match:
+            return code
+        start, end = _balanced_span(code, match.end() - 1, '{', '}')
+        rest = code[end:]
+        else_match = re.match(r'\s*else\s*\{', rest)
+        if else_match:
+            e_start, e_end = _balanced_span(
+                code, end + else_match.end() - 1, '{', '}')
+            keep = (code[e_start + 1:e_end - 1] if match.group(1) == 'false'
+                    else code[start + 1:end - 1])
+            code = code[:match.start()] + keep + code[e_end:]
+        else:
+            keep = code[start + 1:end - 1] if match.group(1) == 'true' else ''
+            code = code[:match.start()] + keep + code[end:]
+
 _code, _code_strings = _sanitize_swift(source)
+_code = _strip_dead_conditionals(_code)
 _tests_code, _tests_strings = _sanitize_swift(tests)
 # Any receiver, not only `app`: a second launched app (signalApp)
 # queries the same producers and must not escape this gate. Every
@@ -201,23 +399,69 @@ _subscripted = {_decoded(_tests_strings, token) for token in re.findall(
 _unpinned = {q for q in _subscripted
              if re.fullmatch(r'[A-Za-z][A-Za-z0-9\-]+', q)} - queried
 assert not _unpinned, f'query forms escaping identifier gate: {_unpinned}'
-def _literal_producers(pattern):
-    return [value for value in
-            (_decoded(_code_strings, token)
-             for token in re.findall(pattern, _code))
-            if re.fullmatch(r'[A-Za-z][\w-]*', value)]
-_producers = _literal_producers(
-    r'accessibilityIdentifier\("(__STR\d+__)"\)')
-for _a, _b in re.findall(
-        r'accessibilityIdentifier\((?:\w+ \? )?"(__STR\d+__)" : '
-        r'"(__STR\d+__)"\)', _code):
-    _producers += [_decoded(_code_strings, _a),
-                   _decoded(_code_strings, _b)]
-# Locale(identifier:) is not an accessibility producer.
-_producers += _literal_producers(
-    r'(?<!Locale\()\b\w*[Ii]dentifier:\s*"(__STR\d+__)"')
-_producers += _literal_producers(
-    r'navButton\([^)]*,\s*"(__STR\d+__)"\)')
+# Producers are resolved literal outcomes (item: concatenation
+# and ternary branches included, empty outcomes included), from
+# accessibilityIdentifier arguments, identifier: arguments of
+# known components only, the known *Identifier: labels, and
+# navButton. Locale(identifier:) with any spacing or receiver
+# is not a producer, and an identifier: string argument on any
+# other component proves nothing and fails here.
+_locale_spans = []
+for _match in re.finditer(r'(?:\w+\.)*Locale\s*\(', _code):
+    _locale_spans.append(_balanced_span(_code, _match.end() - 1))
+def _in_spans(position, spans):
+    return any(start <= position < end for start, end in spans)
+_producers = []
+_identifier_args = []
+for _name in ('accessibilityIdentifier', 'messiAccessibilityIdentifier'):
+    for _start, _end, _arg in _call_spans(_code, _name):
+        # The helper definition itself is not a producer site.
+        if re.search(r'func\s+$', _code[max(0, _start - 8):_start]):
+            continue
+        _identifier_args.append(_arg)
+        _producers += [v for v in _resolve_literal_expr(_arg, _code_strings)
+                       if v is not None]
+_allowed_components = {'GamingLivePing', 'GamingStatsGrid',
+                       'GamingSamplesChart', 'measureButton', 'chip',
+                       'serviceRow', 'MessiGauge', 'aimStat', 'metricTile'}
+_allowed_spans = []
+def _argument_value(text, colon_end):
+    depth = 0
+    for index in range(colon_end, len(text)):
+        char = text[index]
+        if char in '([{':
+            depth += 1
+        elif char in ')]}':
+            if depth == 0:
+                return text[colon_end:index]
+            depth -= 1
+        elif char == ',' and depth == 0:
+            return text[colon_end:index]
+    return text[colon_end:]
+for _component in sorted(_allowed_components):
+    for _start, _end, _arg in _call_spans(_code, _component):
+        _allowed_spans.append((_start, _end))
+        for _match in re.finditer(r'(?<![\w])identifier\s*:', _arg):
+            _value = _argument_value(_arg, _match.end())
+            _producers += [v for v in
+                           _resolve_literal_expr(_value, _code_strings)
+                           if v is not None]
+for _match in re.finditer(r'(?<![\w])identifier\s*:\s*\(?\s*"', _code):
+    assert _in_spans(_match.start(), _allowed_spans) or \
+        _in_spans(_match.start(), _locale_spans), \
+        'identifier: string argument on unknown component'
+_known_labels = {'titleIdentifier', 'lockedIdentifier',
+                 'resetIdentifier', 'fastIdentifier'}
+for _match in re.finditer(r'\b(\w+Identifier)\s*:\s*\(?\s*"', _code):
+    assert _match.group(1) in _known_labels, \
+        f'unknown identifier label: {_match.group(1)}'
+    _value = _argument_value(_code, _match.end() - 1)
+    _producers += [v for v in _resolve_literal_expr(_value, _code_strings)
+                   if v is not None]
+for _start, _end, _arg in _call_spans(_code, 'navButton'):
+    _strings_in_call = re.findall(r'"(__STR\d+__)"', _arg)
+    if _strings_in_call:
+        _producers.append(_decoded(_code_strings, _strings_in_call[-1]))
 _dynamic = {
     'band-': r'B\d+', 'band-home-': r'(B\d+|n\d+)',
     'cell-row-': r'\d+-\d+', 'signal-': r'[45]G(-(RSRP|RSRQ|SINR|RSSI|band-unknown))?(-missing)?',
@@ -230,19 +474,27 @@ _dynamic = {
     'servers-measure-': r'[\w-]+', 'home-auto-': r'[45]G(-extras)?',
     'home-all-': r'5G(-extras)?', 'home-mode-': r'[\w-]+',
 }
-# String literals that are really concatenated, used as a ternary
-# branch, or interpolated: their decoded values/templates are the
-# only dynamic-prefix evidence, never a comment or label mention.
-_concatenated = {_decoded(_code_strings, token) for token in re.findall(
-    r'"(__STR\d+__)"\s*(?:\)\s*)?\+', _code)}
-_ternary_literals = {_decoded(_code_strings, token) for token in re.findall(
-    r'"(__STR\d+__)"\s*:', _code)}
-_interpolated = {value for value in _code_strings if '\x00' in value}
+# Dynamic-prefix evidence must sit inside an
+# accessibilityIdentifier argument itself. The one current
+# exception is a bare computed-property argument
+# (headerIdentifier), traced to that property's own body; a
+# prefix string anywhere else proves nothing.
+_evidence = []
+for _arg in _identifier_args:
+    _evidence += [_decoded(_code_strings, token) for token in
+                  re.findall(r'"(__STR\d+__)"', _arg)]
+    _bare = re.fullmatch(r'\s*(\w+)\s*', _arg)
+    if _bare:
+        for _def in re.finditer(
+                r'\b(?:var|let)\s+' + _bare.group(1) + r'\b[^={]*\{',
+                _code):
+            _d_start, _d_end = _balanced_span(_code, _def.end() - 1, '{', '}')
+            _evidence += [_decoded(_code_strings, token) for token in
+                          re.findall(r'"(__STR\d+__)"',
+                                     _code[_d_start:_d_end])]
 for _prefix in _dynamic:
-    assert (any(value.startswith(_prefix) for value in _concatenated) or
-            any(value.startswith(_prefix) for value in _ternary_literals) or
-            any(value.startswith(_prefix) for value in _interpolated) or
-            any(p.startswith(_prefix) for p in _producers)), \
+    assert any(value.startswith(_prefix) for value in _evidence) or \
+        any(p.startswith(_prefix) for p in _producers), \
         f'dynamic identifier prefix has no producer: {_prefix}'
 def _resolves(identifier):
     if identifier in _producers:
@@ -252,14 +504,28 @@ def _resolves(identifier):
                for p, pat in _dynamic.items())
 missing = [i for i in sorted(queried) if not _resolves(i)]
 assert not missing, f'UI test identifiers without producers: {missing}'
-assert len(queried) == 90, f'queried identifier count changed: {len(queried)}'
+assert len(queried) == 91, f'queried identifier count changed: {len(queried)}'
 print(f'PASS: {len(queried)} UI test identifiers have producers')
 
 # FixtureClock must stay DEBUG-simulator-only: an unconditional
 # freeze would stop production clocks and no other gate notices.
 _profiles=(root/'ZTEControl/Profiles.swift').read_text()
-_clock=_profiles.split('enum FixtureClock',1)[1].split('}',1)[0]
-assert '#if DEBUG && targetEnvironment(simulator)' in _clock and '"-offline-radio"' in _clock
+_clock_code, _clock_strings = _sanitize_swift(_profiles)
+_clock_match = re.search(r'\benum FixtureClock\s*\{', _clock_code)
+assert _clock_match, 'FixtureClock vanished'
+_c_start, _c_end = _balanced_span(_clock_code, _clock_match.end() - 1, '{', '}')
+_clock_body = _clock_code[_c_start + 1:_c_end - 1]
+_clock_literals = [_decoded(_clock_strings, token) for token in
+                   re.findall(r'"(__STR\d+__)"', _clock_body)]
+assert _clock_literals == ['-offline-radio'], _clock_literals
+_clock_normalized = re.sub(r'__STR\d+__', 'STR',
+                           re.sub(r'\s+', '', _clock_body))
+assert _clock_normalized == (
+    'staticvarenabled:Bool{#ifDEBUG&&targetEnvironment(simulator)'
+    'CommandLine.arguments.contains("STR")#elsefalse#endif}'
+    'staticfuncdisplay(_date:Date)->Date{'
+    'enabled?Date(timeIntervalSince1970:1_700_000_000):date}'), \
+    f'FixtureClock body changed: {_clock_normalized}'
 print('PASS: FixtureClock stays behind DEBUG simulator fixture')
 
 # Concurrency guards from the deep audit must not regress silently.
@@ -280,7 +546,8 @@ print('PASS: documented modes require forwarding wrapper')
 # mentioned in a comment/string, called only by itself, or called
 # only from another uncalled check silently proves nothing.
 # Comments and strings are sanitized away before this scan.
-_checks = {name: _sanitize_swift((root/'Tests'/name).read_text())[0]
+_checks = {name: _strip_dead_conditionals(
+           _sanitize_swift((root/'Tests'/name).read_text())[0])
            for name in ('ProtocolChecks.swift','TransportChecks.swift','AdvancedChecks.swift')}
 def _function_body(code, match_end):
     # match_end sits just after the parameter list's opening '('.
@@ -316,9 +583,33 @@ assert '@main' in _checks['ProtocolChecks.swift'], '@main entry point vanished'
 _main_match = re.search(r'\bstatic func main\s*\(',
                         _checks['ProtocolChecks.swift'])
 assert _main_match, 'check entry point main() vanished'
+_expected_verify = {
+    'verifyAdministrationAndRestart', 'verifyAdministrationRecovery',
+    'verifyAdvancedModels', 'verifyAdvancedTransport', 'verifyB11',
+    'verifyB11BindingAndSecondStep', 'verifyB11Entry',
+    'verifyBandDiscoveryRegression', 'verifyGamingModels',
+    'verifyIndependentRestore', 'verifyLoginResultCodes',
+    'verifyNRConfirmation', 'verifyNeighborHistoryQuality',
+    'verifyNeighborLockSchemaAndDisplayedReading',
+    'verifyNeighborReadings', 'verifyNonIdempotentDispatch',
+    'verifyPartialIdentity', 'verifyProfileSafety',
+    'verifyRecoveryBoundary', 'verifyResetSessionContinuity',
+    'verifyReview15', 'verifyStaleLTEConfirmation', 'verifyTransport',
+    'verifyWiFiContinuity', 'verifyWriteEvidence'}
+assert _defined == _expected_verify, \
+    f'verify* check set changed: {sorted(_defined ^ _expected_verify)}'
+_main_body = _function_body(_checks['ProtocolChecks.swift'],
+                            _main_match.end())
+assert not re.search(r'\breturn\b', _main_body), \
+    'early return in check main() skips verify* calls'
+assert not re.search(r'\b(?:if|guard|while)\s+false\b', _main_body), \
+    'dead condition around verify* calls in main()'
+assert not re.search(r'\bfalse\s*&&', _main_body), \
+    'dead condition around verify* calls in main()'
+_bodies = {name: _strip_dead_if_blocks(body)
+           for name, body in _bodies.items()}
 _reachable = set()
-_frontier = [_function_body(_checks['ProtocolChecks.swift'],
-                            _main_match.end())]
+_frontier = [_strip_dead_if_blocks(_main_body)]
 while _frontier:
     _body = _frontier.pop()
     for _called_name in re.findall(r'\b(verify\w+)\s*\(', _body):
@@ -328,14 +619,64 @@ while _frontier:
 _uncalled = sorted(_defined - _reachable)
 assert not _uncalled, \
     f'verify* checks not reachable from @main: {_uncalled}'
-assert len(_defined) == 25, f'verify* check count changed: {len(_defined)}'
 print(f'PASS: {len(_defined)} verify* checks defined and reachable from @main')
 
 # UI test and snapshot counts are pinned: dropping a test or a
 # snapshot must be a deliberate, reviewed change to these numbers.
 _ui_tests = re.findall(r'^\s*func (test\w+)\s*\(', _tests_code, re.M)
-assert len(_ui_tests) == 26, f'UI test count changed: {len(_ui_tests)} {_ui_tests}'
+_expected_ui_tests = {
+    'testAdvancedDiagnosticsReturnsToSettingsWhenDisconnected',
+    'testAdvancedTabDoesNotWriteWithoutRouter',
+    'testAimingAndDraftAreOfflineSafe',
+    'testArabicRTLAndAccessibilitySizeBandGrid',
+    'testBandGenerationSelectionWithoutRouter',
+    'testBandSpeedTileOpensSpeedSection',
+    'testCellsSeparatesNeighborReadingFromServingAndServingHistory',
+    'testCompactBandSnapshotsAtFixedScrollPositions',
+    'testConflictingNRQualityAndLTEOnlyHistory',
+    'testConnectedRouterManagementStillOpensControls',
+    'testDashboardWidePresentationAndAccessibilityAudit',
+    'testDualCardKeepsBothBandsInENDC',
+    'testDualCardShowsOnlyLTEInLTEPlus',
+    'testDualCardShowsOnlyNRInStandalone',
+    'testGamingSectionsKeepStateAndCardsAreTappable',
+    'testHomeBoardShowsBothBandGridsAndApplyIsGatedOffline',
+    'testLTEWithoutBandShowsMeasuredSignal',
+    'testLiveAntennaPresentationWithOfflineSamples',
+    'testNRPrefillWarnsAfterCellSwitch',
+    'testNeighborScanShowsSeparateReadingsAfterTapping',
+    'testOpenAndDismissRouterEditor',
+    'testPartialReadingsOnSimulator',
+    'testRouterManagementReturnsToDevicesFromSettings',
+    'testServicesAndSettingsScreensExist',
+    'testServicesSpeedAndGamingEntriesOpenTheirSections',
+    'testWideBandsShowTheAppliedMaskSeparatelyFromDraft'}
+assert set(_ui_tests) == _expected_ui_tests, \
+    f'UI test set changed: {sorted(set(_ui_tests) ^ _expected_ui_tests)}'
 assert len(set(_ui_tests)) == len(_ui_tests), 'duplicate UI test names'
+assert 'XCTSkip' not in _tests_code, 'XCTSkip in UI tests'
+assert not re.search(r'#if\s+false\b', _tests_code), '#if false in UI tests'
+for _test_match in re.finditer(r'^\s*func (test\w+)\s*\(', _tests_code, re.M):
+    _test_body = _function_body(_tests_code, _test_match.end())
+    # Nested helper functions may return; the test itself may not
+    # return early and skip its assertions.
+    while True:
+        _nested = re.search(r'\bfunc\s+\w+\s*\(', _test_body)
+        if not _nested:
+            break
+        _depth, _brace = 1, None
+        for _index in range(_nested.end(), len(_test_body)):
+            if _test_body[_index] == '(':
+                _depth += 1
+            elif _test_body[_index] == ')':
+                _depth -= 1
+            elif _test_body[_index] == '{' and _depth == 0:
+                _brace = _index; break
+        assert _brace is not None, _test_match.group(1)
+        _n_start, _n_end = _balanced_span(_test_body, _brace, '{', '}')
+        _test_body = _test_body[:_nested.start()] + _test_body[_n_end:]
+    assert not re.search(r'\breturn\b', _test_body), \
+        f'early return in {_test_match.group(1)}'
 _snapshots_py = (root/'Tests/ui_snapshots.py').read_text()
 # Snapshot names/geometry/thresholds come from the AST, not a
 # regex first match: a decoy string or comment mentioning other
@@ -412,21 +753,44 @@ print(f'PASS: {len(_ui_tests)} UI tests and {len(_snapshot_names)} snapshots pin
 # row that omits one, and a container identifier without
 # accessibilityElement(children:) distributes to its children,
 # making UI queries match the wrong element.
-assert not any(_decoded(_code_strings, token) == '' for token in
-               re.findall(r'accessibilityIdentifier\(\s*"(__STR\d+__)"\s*\)',
-                          _code)), 'empty accessibility identifier'
-assert not any(_decoded(_code_strings, token) == '' for token in
-               re.findall(r'identifier \?\? "(__STR\d+__)"', _code)), \
-    'empty fallback accessibility identifier'
-# Known container identifiers must stay contained, not distributed.
+assert '' not in _producers, \
+    'empty accessibility identifier (direct, ternary, concat, or identifier:)'
+# Known container identifiers must stay contained in the same
+# modifier chain, specifically children:.contain immediately
+# before the identifier; .combine/.ignore distribute or hide.
 for _cid in ('band-audit', 'gaming-method-single'):
     _matches = [match for match in re.finditer(
         r'accessibilityIdentifier\("(__STR\d+__)"\)', _code)
         if _decoded(_code_strings, match.group(1)) == _cid]
     assert _matches, _cid
     for _match in _matches:
-        assert 'accessibilityElement(children:' in \
-            _code[max(0, _match.start() - 200):_match.start()], _cid
+        assert re.search(
+            r'accessibilityElement\(children:\s*\.contain\)\s*\.\s*$',
+            _code[:_match.start()]), \
+            f'{_cid} not contained with children:.contain in its chain'
+# .ignore on an element carrying a queried identifier hides the
+# very element the UI tests look for. (.combine is used on
+# queried elements today, e.g. signal tiles, so it stays legal.)
+_code_lines = _code.splitlines()
+for _line_no, _line in enumerate(_code_lines):
+    if not re.search(r'accessibilityElement\(children:\s*\.ignore\)', _line):
+        continue
+    _first = _line_no
+    while _first > 0 and _code_lines[_first - 1].strip().startswith('.'):
+        _first -= 1
+    if _first > 0:
+        _first -= 1
+    _last = _line_no
+    while (_last + 1 < len(_code_lines)
+           and _code_lines[_last + 1].strip().startswith('.')):
+        _last += 1
+    _chain = '\n'.join(_code_lines[_first:_last + 1])
+    for _token in re.findall(
+            r'(?:messi)?[Aa]ccessibilityIdentifier\("(__STR\d+__)"\)',
+            _chain):
+        assert _decoded(_code_strings, _token) not in queried, \
+            f'children:.ignore hides queried identifier ' \
+            f'{_decoded(_code_strings, _token)}'
 _static_ids = _producers
 _dupes = sorted({i for i in _static_ids if _static_ids.count(i) > 1})
 # Intentional repeats: same control rebuilt per tab/section is
@@ -535,4 +899,49 @@ for _node in _ast.walk(_snap_tree):
 assert _thresholds == [{'mean': 0.025, 'worst': 0.060}], \
     f'snapshot thresholds changed: {_thresholds}'
 assert 0 < 0.025 < 0.060 < 0.25
+# The 255 denominator is part of the threshold meaning: mean and
+# worst are fractions of full scale only while divided by 255.
+def _single_assign(name):
+    _found = [node.value for node in _ast.walk(_snap_tree)
+              if isinstance(node, _ast.Assign) and len(node.targets) == 1
+              and isinstance(node.targets[0], _ast.Name)
+              and node.targets[0].id == name]
+    assert len(_found) == 1, f'{name} assigned {len(_found)} times'
+    return _found[0]
+def _denominator_255(node, other):
+    return (isinstance(node, _ast.BinOp)
+            and isinstance(node.op, _ast.Mult)
+            and ((isinstance(node.left, _ast.Constant)
+                  and node.left.value == 255 and other(node.right))
+                 or (isinstance(node.right, _ast.Constant)
+                     and node.right.value == 255 and other(node.left))))
+_mean_expr = _single_assign('mean')
+assert isinstance(_mean_expr, _ast.BinOp) \
+    and isinstance(_mean_expr.op, _ast.Div) \
+    and isinstance(_mean_expr.left, _ast.Call) \
+    and isinstance(_mean_expr.left.func, _ast.Name) \
+    and _mean_expr.left.func.id == 'sum' \
+    and _denominator_255(
+        _mean_expr.right,
+        lambda n: isinstance(n, _ast.Call)
+        and isinstance(n.func, _ast.Name) and n.func.id == 'len'
+        and len(n.args) == 1 and isinstance(n.args[0], _ast.Name)
+        and n.args[0].id == 'differences'), \
+    'mean denominator is not len(differences) * 255'
+_worst_expr = _single_assign('worst')
+assert isinstance(_worst_expr, _ast.Call) \
+    and isinstance(_worst_expr.func, _ast.Name) \
+    and _worst_expr.func.id == 'max' and len(_worst_expr.args) == 1 \
+    and isinstance(_worst_expr.args[0], _ast.GeneratorExp), \
+    'worst is not max(<band mean> for ...)'
+_worst_elt = _worst_expr.args[0].elt
+assert isinstance(_worst_elt, _ast.BinOp) \
+    and isinstance(_worst_elt.op, _ast.Div) \
+    and isinstance(_worst_elt.left, _ast.Call) \
+    and isinstance(_worst_elt.left.func, _ast.Name) \
+    and _worst_elt.left.func.id == 'sum' \
+    and _denominator_255(
+        _worst_elt.right,
+        lambda n: isinstance(n, _ast.Name) and n.id == 'stripe'), \
+    'worst denominator is not stripe * 255'
 print('PASS: snapshot geometry 48x72x4 and thresholds mean 0.025 / band 0.060 pinned')

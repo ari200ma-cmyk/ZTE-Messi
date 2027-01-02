@@ -11,21 +11,34 @@ private func byteString(_ value:UInt64?) -> String {
 private struct DetailRow: View {
     let label: String
     let value: String?
+    @Environment(\.dynamicTypeSize) private var typeSize
     var body: some View {
-        HStack(alignment:.top) {
-            Text(label).foregroundStyle(.secondary)
-            Spacer(minLength:8)
-            Text(Self.clean(value)).fontWeight(.medium)
-                .multilineTextAlignment(.trailing)
-                // Arabic values (operator, roaming) must not be
-                // forced LTR; technical values keep LTR ordering.
-                .environment(\.layoutDirection,
-                             Self.clean(value).unicodeScalars.contains {
-                                 (0x0600...0x06FF).contains($0.value)
-                             } ? .rightToLeft : .leftToRight)
-                .textSelection(.enabled)
+        Group {
+            if typeSize.isAccessibilitySize {
+                VStack(alignment:.leading,spacing:2) {
+                    Text(label).foregroundStyle(.secondary)
+                    valueText
+                }
+            } else {
+                HStack(alignment:.top) {
+                    Text(label).foregroundStyle(.secondary)
+                    Spacer(minLength:8)
+                    valueText.multilineTextAlignment(.trailing)
+                }
+            }
         }.font(.subheadline)
             .accessibilityElement(children:.combine)
+    }
+    private var valueText: some View {
+        Text(Self.clean(value)).fontWeight(.medium)
+            // Arabic values (operator, roaming) must not be
+            // forced LTR; technical values keep LTR ordering.
+            .environment(\.layoutDirection,
+                         Self.clean(value).unicodeScalars.contains {
+                             (0x0600...0x06FF).contains($0.value)
+                         } ? .rightToLeft : .leftToRight)
+            .textSelection(.enabled)
+            .fixedSize(horizontal:false,vertical:true)
     }
     // Router-reported text is untrusted display data: strip control
     // and bidi characters and cap length like administration rows.
@@ -83,12 +96,17 @@ struct TrafficCard: View {
         }.surface(tint:MessiDesign.accent)
     }
     private func rate(_ name:String,_ current:Double?,_ peak:Double?,_ color:Color,_ icon:String) -> some View {
-        VStack(alignment:.leading,spacing:6) {
+        let currentText = current.map { metricNumber($0) + " Mbps" } ?? "غير متاح"
+        let peakText = peak.map { metricNumber($0) + " Mbps" } ?? "غير متاح"
+        return VStack(alignment:.leading,spacing:6) {
             Label(name,systemImage:icon).font(.caption).foregroundStyle(color)
             Text(metricNumber(current)).font(.title2.bold().monospacedDigit()).foregroundStyle(color)
             Text("Mbps").font(.caption2).foregroundStyle(.secondary)
-            Text("الأعلى \u{2066}" + metricNumber(peak) + "\u{2069}").font(.caption.monospacedDigit())
+            Text("الأعلى \u{2066}" + peakText + "\u{2069}").font(.caption.monospacedDigit())
+                .fixedSize(horizontal:false,vertical:true)
         }.frame(maxWidth:.infinity,alignment:.leading).padding(10).background(MessiDesign.canvas,in:RoundedRectangle(cornerRadius:12))
+            .accessibilityElement(children:.combine)
+            .accessibilityLabel(name + ": " + currentText + "، الأعلى " + peakText)
     }
 }
 
@@ -129,7 +147,7 @@ private struct SignalHistoryCard: View {
             } else {
                 graph("RSRP · dBm",lte:\.lteRSRP,nr:\.nrRSRP)
                 graph("SINR · dB",lte:\.lteSINR,nr:\.nrSINR)
-                HStack { Label("4G",systemImage:"circle.fill").foregroundStyle(MessiDesign.accent); Spacer(); Label("5G",systemImage:"circle.fill").foregroundStyle(MessiDesign.nr) }.font(.caption)
+                HStack { Label("4G",systemImage:"circle.fill").foregroundStyle(MessiDesign.accent); Spacer(); Label("5G",systemImage:"diamond.fill").foregroundStyle(MessiDesign.nr) }.font(.caption)
             }
             Text("تُحفظ آخر 120 قراءة كحد أقصى. تساعدك المقارنة أثناء تحريك الراوتر. زر «مسح» يمسح تاريخ الإشارة وسجل الخلايا المتصلة؛ لا يمسح سجل الجوار.").font(.caption).foregroundStyle(.secondary)
         }.surface(tint:MessiDesign.accent)
@@ -150,7 +168,11 @@ private struct SignalHistoryCard: View {
         }
     }
     private func graph(_ name:String,lte:KeyPath<SignalSample,Double?>,nr:KeyPath<SignalSample,Double?>) -> some View {
-        VStack(alignment:.leading) {
+        let lastLTE = history.last?[keyPath:lte] ?? nil
+        let lastNR = history.last?[keyPath:nr] ?? nil
+        let summary = name + "، سجل قراءات 4G و5G، آخر قراءة: 4G "
+            + metricNumber(lastLTE) + "، 5G " + metricNumber(lastNR)
+        return VStack(alignment:.leading) {
             Text(name).font(.caption.weight(.semibold))
             Chart {
                 ForEach(ltePoints(name:name,key:lte)) { point in
@@ -159,12 +181,12 @@ private struct SignalHistoryCard: View {
                 }
                 ForEach(nrPoints(name:name,key:nr)) { point in
                     PointMark(x:.value("الوقت",point.time),y:.value(name,point.value))
-                        .foregroundStyle(MessiDesign.nr).symbolSize(12)
+                        .foregroundStyle(MessiDesign.nr).symbol(.diamond).symbolSize(12)
                 }
             }.chartXAxis {
                 AxisMarks(values:.automatic(desiredCount:3)) { AxisGridLine(); AxisTick(); AxisValueLabel(format:.dateTime.hour().minute().second()) }
             }.chartYAxis { AxisMarks(position:.leading) }.frame(height:115).environment(\.layoutDirection,.leftToRight)
-            .accessibilityLabel(name + "، سجل قراءات 4G و5G")
+            .accessibilityLabel(summary)
         }
     }
 }
@@ -219,6 +241,7 @@ private struct RouterAdministrationPanel: View {
             }
         }.surface(tint:MessiDesign.accent)
         .announceChanges(of:notice)
+        .announceChanges(of:store.administrationMessage)
         .task(id:store.connected?.id) {
             // Read the administration fields as soon as the panel opens
             // instead of waiting for the manual button. Wait briefly for
@@ -470,6 +493,11 @@ struct AdvancedView: View {
         VStack(alignment:.leading,spacing:10) {
             MessiSectionHeader(title:"اكتشاف الخلايا المجاورة",icon:"dot.radiowaves.left.and.right",tint:MessiDesign.nr)
             NeighborControls(store:store)
+            if !cap.lteCell {
+                Text("قفل الخلية المجاورة غير متاح: لم يتأكد أمر قفل خلية 4G في هذا الفيرموير.")
+                    .font(.caption).foregroundStyle(.orange)
+                    .fixedSize(horizontal:false,vertical:true)
+            }
             if !store.neighbors.isEmpty {
                 ForEach(store.neighbors) { cell in
                     HStack {
@@ -490,6 +518,7 @@ struct AdvancedView: View {
                         }.buttonStyle(.bordered).controlSize(.large)
                             .accessibilityLabel("قفل الخلية PCI \(cell.pci) قناة \(cell.channel)")
                             .accessibilityIdentifier("neighbor-lock-\(cell.id)")
+                            .accessibilityHint(neighborLockHint(cell.id))
                             .disabled(!store.canLockNeighbor(cell.id) || !cap.lteCell)
                     }
                     Divider()
@@ -512,10 +541,10 @@ struct AdvancedView: View {
                 Text("افحص ملفات الواجهة بالقراءة فقط قبل استخدام الأوامر المتقدمة.").font(.caption).foregroundStyle(.secondary)
             } else {
                 VStack(alignment:.leading,spacing:6) {
-                    Text("service.js · " + cap.serviceRead.label).accessibilityIdentifier("service-read")
+                    Text("ملف واجهة الراوتر · " + cap.serviceRead.label).accessibilityIdentifier("service-read")
                     Text("طلب ترددات 4G · " + (cap.lteBands ? "مؤكد" : "غير مؤكد"))
                     Text("طلب ترددات 5G · " + (cap.nrBands ? "مؤكد" : "غير مؤكد"))
-                    Text(cap.restartEvidence).accessibilityIdentifier("restart-evidence")
+                    Text(cap.restartEvidence.replacingOccurrences(of:"service.js",with:"ملف واجهة الراوتر")).accessibilityIdentifier("restart-evidence")
                     Text("اتصال/قطع بيانات الشبكة WAN · " + (cap.wan ? "مؤكد بصيغة المرجع" : "غير مؤكد"))
                         .accessibilityIdentifier("wan-evidence")
                     Text("وجود صيغة الطلب لا يضمن قبول الراوتر أو تغيّر الإعداد.")
@@ -545,12 +574,13 @@ struct AdvancedView: View {
                 }.buttonStyle(.bordered).controlSize(.large)
                     .disabled(!store.canApply || current)
                     .accessibilityIdentifier("advanced-mode-\(mode.rawValue)")
+                    .accessibilityHint(applyHintText)
                     .accessibilityAddTraits(current ? .isSelected : [])
             }
             if let old = store.previous?.mode, cap.modes.contains(old) {
                 Button("استعادة الوضع السابق · " + old.title) { stage(.mode(old)) }
                     .buttonStyle(.bordered).controlSize(.large).disabled(!store.canApply)
-                    .accessibilityIdentifier("advanced-mode-restore-previous")
+                    .accessibilityIdentifier("advanced-mode-restore-previous").accessibilityHint(applyHintText)
             }
             DetailRow(label:"الاتصال الفعلي",value:RouterFieldText.networkType(field["network_type"]))
             if cap.modes.isEmpty {
@@ -578,10 +608,10 @@ struct AdvancedView: View {
             }.font(.caption)
             Button("تطبيق DNS") {
                 if let dns = manualDNS { stage(.dns(dns)) }
-            }.buttonStyle(.bordered).controlSize(.large).disabled(!store.canApply || !cap.dns || manualDNS == nil).accessibilityIdentifier("dns-apply")
+            }.buttonStyle(.bordered).controlSize(.large).disabled(!store.canApply || !cap.dns || manualDNS == nil).accessibilityIdentifier("dns-apply").accessibilityHint(applyHintText)
             Button("DNS تلقائي") {
                 if let dns = DNSChoice(primary:"",secondary:"",automatic:true) { stage(.dns(dns)) }
-            }.buttonStyle(.bordered).controlSize(.large).disabled(!store.canApply || !cap.dns).accessibilityIdentifier("dns-automatic")
+            }.buttonStyle(.bordered).controlSize(.large).disabled(!store.canApply || !cap.dns).accessibilityIdentifier("dns-automatic").accessibilityHint(applyHintText)
             if manualDNS == nil {
                 Text("تحقق من العناوين: الأساسي مطلوب، وكل عنوان IPv4 صحيح.").font(.caption).foregroundStyle(.orange)
             }
@@ -613,9 +643,9 @@ struct AdvancedView: View {
                 Button("قفل 4G") {
                     if let p = Int(pci.trimmingCharacters(in:.whitespacesAndNewlines)),
                        let c = Int(channel.trimmingCharacters(in:.whitespacesAndNewlines)) { stage(.lteCell(p,c,false)) }
-                }.disabled(!store.canApply || !cap.lteCell || !validLTE).accessibilityIdentifier("lte-lock-apply")
+                }.disabled(!store.canApply || !cap.lteCell || !validLTE).accessibilityIdentifier("lte-lock-apply").accessibilityHint(applyHintText)
                 Spacer()
-                Button("إلغاء قفل 4G") { stage(.lteCell(0,0,true)) }.disabled(!store.canApply || !cap.lteCell).accessibilityIdentifier("lte-lock-unlock")
+                Button("إلغاء قفل 4G") { stage(.lteCell(0,0,true)) }.disabled(!store.canApply || !cap.lteCell).accessibilityIdentifier("lte-lock-unlock").accessibilityHint(applyHintText)
             }.buttonStyle(.bordered).controlSize(.large)
             if cap.nrCell {
                 Divider()
@@ -629,16 +659,16 @@ struct AdvancedView: View {
     private var secondaryControls: some View {
         VStack(alignment:.leading,spacing:8) {
             MessiSectionHeader(title:"الاتصال والاستعادة",icon:"arrow.clockwise",tint:MessiDesign.warning)
-            Button("استعادة ترددات 4G و5G التلقائية") { stage(.resetBands) }.buttonStyle(.bordered).controlSize(.large).disabled(!store.canApply || !resetBandsReady).accessibilityIdentifier("bands-reset-automatic")
+            Button("استعادة ترددات 4G و5G التلقائية") { stage(.resetBands) }.buttonStyle(.bordered).controlSize(.large).disabled(!store.canApply || !resetBandsReady).accessibilityIdentifier("bands-reset-automatic").accessibilityHint(applyHintText)
             if !resetBandsReady { Text("لم تتأكد صيغتا ترددات 4G و5G بعد؛ افحص التوافق أولًا.").font(.caption).foregroundStyle(.secondary) }
             if cap.wan {
-                Button("اتصال بيانات الشبكة") { stage(.wan(true)) }.buttonStyle(.bordered).controlSize(.large).disabled(!store.canApply).accessibilityIdentifier("wan-connect")
-                Button("قطع بيانات الشبكة") { stage(.wan(false)) }.buttonStyle(.bordered).controlSize(.large).disabled(!store.canApply).accessibilityIdentifier("wan-disconnect")
+                Button("اتصال بيانات الشبكة") { stage(.wan(true)) }.buttonStyle(.bordered).controlSize(.large).disabled(!store.canApply).accessibilityIdentifier("wan-connect").accessibilityHint(applyHintText)
+                Button("قطع بيانات الشبكة") { stage(.wan(false)) }.buttonStyle(.bordered).controlSize(.large).disabled(!store.canApply).accessibilityIdentifier("wan-disconnect").accessibilityHint(applyHintText)
             } else { Text("اتصال بيانات الشبكة (WAN) غير مؤكد لهذا الفيرموير.").font(.caption).foregroundStyle(.secondary) }
             if cap.bridge {
                 DetailRow(label:"وضع WAN",value:RouterFieldText.wanMode(field["opms_wan_mode"]))
-                Button("تفعيل وضع الجسر") { stage(.bridge(true)) }.buttonStyle(.bordered).controlSize(.large).disabled(!store.canApply).accessibilityIdentifier("bridge-enable")
-                Button("استعادة وضع الراوتر") { stage(.bridge(false)) }.buttonStyle(.bordered).controlSize(.large).disabled(!store.canApply).accessibilityIdentifier("bridge-restore-router")
+                Button("تفعيل وضع الجسر") { stage(.bridge(true)) }.buttonStyle(.bordered).controlSize(.large).disabled(!store.canApply).accessibilityIdentifier("bridge-enable").accessibilityHint(applyHintText)
+                Button("استعادة وضع الراوتر") { stage(.bridge(false)) }.buttonStyle(.bordered).controlSize(.large).disabled(!store.canApply).accessibilityIdentifier("bridge-restore-router").accessibilityHint(applyHintText)
             } else { Text("وضع الجسر غير مؤكد لهذا الفيرموير.").font(.caption).foregroundStyle(.secondary) }
             Text(store.restartHint).font(.caption).foregroundStyle(.secondary).accessibilityIdentifier("restart-reason")
             Button("إعادة تشغيل الراوتر",role:.destructive) { stage(.reboot) }
@@ -668,6 +698,13 @@ struct AdvancedView: View {
             Button("تعبئة الخلية الحالية") { nrDraft.fill(from:field) }
                 .buttonStyle(.bordered).controlSize(.large).disabled(target == nil || store.lastUpdate == nil)
                 .accessibilityIdentifier("nr-lock-prefill")
+            if target == nil || store.lastUpdate == nil {
+                Text(store.lastUpdate == nil
+                     ? "زر التعبئة مقفل حتى تصل قراءة حديثة من الراوتر."
+                     : "زر التعبئة مقفل: لا خلية 5G حالية مبلّغ عنها في آخر قراءة.")
+                    .font(.caption).foregroundStyle(.orange)
+                    .fixedSize(horizontal:false,vertical:true)
+            }
             if attached {
                 if changed {
                     Label("تغيّرت خلية 5G أو اختفت. أعد التعبئة قبل القفل.",systemImage:"exclamationmark.triangle")
@@ -676,6 +713,9 @@ struct AdvancedView: View {
                     Text("الخلية الحالية · أدخل SCS المبلّغ عنه لهذه الخلية.").font(.footnote)
                         .accessibilityIdentifier("nr-lock-current")
                 }
+                Text("حقول PCI والقناة والتردد مقفلة لأنها معبأة من الخلية الحالية؛ اختر الإدخال اليدوي لتعديلها.")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal:false,vertical:true)
                 Button("إدخال يدوي لخلية أخرى") { nrDraft = NRLockDraft() }
                     .buttonStyle(.bordered).controlSize(.large)
                     .frame(minHeight:44)
@@ -698,9 +738,9 @@ struct AdvancedView: View {
                     guard nrDraft.matches(store.fields), let command = nrDraft.command else { return }
                     stage(command,nrSource:nrDraft.source)
                 }.disabled(!store.canApply || changed || nrDraft.command == nil)
-                    .accessibilityIdentifier("nr-lock-apply")
+                    .accessibilityIdentifier("nr-lock-apply").accessibilityHint(applyHintText)
                 Spacer()
-                Button("إلغاء قفل 5G") { stage(.nrCell(0,0,0,0,true)) }.disabled(!store.canApply).accessibilityIdentifier("nr-lock-unlock")
+                Button("إلغاء قفل 5G") { stage(.nrCell(0,0,0,0,true)) }.disabled(!store.canApply).accessibilityIdentifier("nr-lock-unlock").accessibilityHint(applyHintText)
             }.buttonStyle(.bordered).controlSize(.large)
             #if DEBUG && targetEnvironment(simulator)
             if CommandLine.arguments.contains("-offline-radio") && CommandLine.arguments.contains("-nr-lock-fixture") {
@@ -714,14 +754,36 @@ struct AdvancedView: View {
         }
     }
     private func entry(_ hint:String,value:Binding<String>) -> some View {
-        TextField(hint,text:value).keyboardType(.numbersAndPunctuation).textInputAutocapitalization(.never).autocorrectionDisabled()
-            .textFieldStyle(.roundedBorder).environment(\.layoutDirection,.leftToRight)
-            .frame(minHeight:44).accessibilityLabel(hint)
-            // Reject over-long pastes whole; truncating could turn
-            // one PCI/address into a different valid-looking one.
-            .onChange(of:value.wrappedValue) { [old=value.wrappedValue] new in
-                if new.count > 45 { value.wrappedValue = old }
+        // Short spoken label without the example: the placeholder
+        // keeps the full hint, VoiceOver hears just the field name.
+        let shortLabel = hint.split(separator:"،").first.map(String.init)?
+            .split(separator:"(").first.map { $0.trimmingCharacters(in:.whitespaces) } ?? hint
+        return VStack(alignment:.leading,spacing:4) {
+            TextField(hint,text:value).keyboardType(.numbersAndPunctuation).textInputAutocapitalization(.never).autocorrectionDisabled()
+                .textFieldStyle(.roundedBorder).environment(\.layoutDirection,.leftToRight)
+                .frame(minHeight:44).accessibilityLabel(shortLabel)
+                // Reject over-long pastes whole; truncating could turn
+                // one PCI/address into a different valid-looking one.
+                .onChange(of:value.wrappedValue) { [old=value.wrappedValue] new in
+                    if new.count > 45 { value.wrappedValue = old }
+                }
+            if value.wrappedValue.count >= 45 {
+                Text("بلغت الحد الأقصى للإدخال (45 حرفًا).")
+                    .font(.caption2).foregroundStyle(.secondary)
+                    .fixedSize(horizontal:false,vertical:true)
             }
+        }
+    }
+    private var applyHintText: String {
+        store.canApply ? "" : (store.applyHint ?? "يلزم اتصال وقراءة حديثة قبل استخدام عناصر التحكم")
+    }
+    private func neighborLockHint(_ id:String) -> String {
+        if !cap.lteCell { return "لم يتأكد أمر قفل خلية 4G في هذا الفيرموير" }
+        if !store.canApply { return applyHintText }
+        if !store.canLockNeighbor(id) {
+            return "يلزم قراءة جوار حديثة وقابلة للقفل قبل قفل هذه الخلية"
+        }
+        return ""
     }
     private func stage(_ command:AdvancedCommand,nrSource:NRLockSource? = nil) {
         guard let id = store.connected?.id,store.canApply else { return }

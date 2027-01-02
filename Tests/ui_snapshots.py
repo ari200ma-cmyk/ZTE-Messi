@@ -6,7 +6,9 @@ import json
 import math
 from pathlib import Path
 import re
+import stat
 import struct
+import tempfile
 import zlib
 
 WIDTH, HEIGHT, REGIONS = 48, 72, 4
@@ -22,6 +24,202 @@ NAMES = (
     "rtl-settings-430pt",
     "rtl-admin-430pt-settings",
 )
+
+# Size caps are checked from lstat/fstat before any bytes are read,
+# so a hostile or corrupt gate input cannot exhaust memory. The
+# baseline cap is generous against the ~140 KB a full 10-entry
+# baseline needs; a screenshot PNG is a few MB at most.
+MAX_MANIFEST_BYTES = 4 * 1024 * 1024
+MAX_ENVIRONMENT_BYTES = 64 * 1024
+MAX_BASELINE_BYTES = 1024 * 1024
+MAX_PNG_BYTES = 32 * 1024 * 1024
+MAX_PIXELS = 8_000_000
+
+RUNNER_PATTERNS = (
+    re.compile(r"Xcode \d+\.\d+"),
+    re.compile(r"Build version [A-Za-z0-9][A-Za-z0-9._-]*"),
+    re.compile(r"-- iOS \d+\.\d+ --"),
+)
+
+
+def read_regular_bytes(path, max_bytes, label):
+    """Read a regular file only, capped, without following links.
+
+    lstat + S_ISREG rejects symlinks, directories, FIFOs and
+    devices before opening; O_NOFOLLOW closes the swap race
+    between the check and the open; the fstat size and the capped
+    read bound memory even if the file grows after the check.
+    """
+    info = os.lstat(path)
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError(f"{label} is not a regular file: {path}")
+    if info.st_size > max_bytes:
+        raise ValueError(
+            f"{label} is {info.st_size} bytes, over the "
+            f"{max_bytes}-byte cap: {path}")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(path, flags)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError(f"{label} is not a regular file: {path}")
+        if info.st_size > max_bytes:
+            raise ValueError(
+                f"{label} is {info.st_size} bytes, over the "
+                f"{max_bytes}-byte cap: {path}")
+        chunks = []
+        remaining = max_bytes + 1
+        while remaining > 0:
+            chunk = os.read(fd, min(remaining, 1024 * 1024))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+    finally:
+        os.close(fd)
+    data = b"".join(chunks)
+    if len(data) > max_bytes:
+        raise ValueError(
+            f"{label} grew over the {max_bytes}-byte cap: {path}")
+    return data
+
+
+def atomic_write_bytes(path, payload, before_replace=None):
+    """Write payload to path atomically via a fresh temp file.
+
+    mkstemp creates a uniquely named temp in the target directory,
+    so a pre-planted symlink at a predictable .tmp path is never
+    followed. The temp is fsynced before os.replace; on any
+    failure (including before_replace refusing) it is unlinked
+    and the target is left untouched.
+    """
+    path = Path(path)
+    fd, tmp_name = tempfile.mkstemp(
+        dir=str(path.parent), prefix=path.name + ".", suffix=".tmp")
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        try:
+            mode = stat.S_IMODE(os.stat(path).st_mode)
+        except OSError:
+            mode = 0o644
+        os.chmod(tmp, mode)
+        if before_replace is not None:
+            before_replace()
+        os.replace(tmp, path)
+        tmp = None
+    finally:
+        if tmp is not None:
+            try:
+                tmp.unlink()
+            except FileNotFoundError:
+                pass
+
+
+def validate_runner(runner):
+    if (not isinstance(runner, list) or len(runner) != 3
+            or not all(isinstance(line, str) for line in runner)
+            or not all(pattern.fullmatch(line)
+                       for pattern, line in zip(RUNNER_PATTERNS, runner))):
+        raise ValueError(
+            "runner must be exactly ['Xcode X.Y', "
+            "'Build version TOKEN', '-- iOS X.Y --'], "
+            f"got {runner!r}")
+    return runner
+
+
+def parse_runner(lines):
+    # Exactly one line of each kind, in Xcode/Build/iOS order,
+    # each in its strict format. A duplicate, a missing line, a
+    # reordering or a malformed variant (Xcode 16, Xcode 16.2.1,
+    # -- iOS 18 --) is a broken environment capture, not a runner
+    # identity to compare against the baseline.
+    candidates = [line.strip() for line in lines
+                  if line.startswith(("Xcode", "Build version", "-- iOS"))
+                  or re.match(r"--\s*iOS\b", line)]
+    if len(candidates) != 3:
+        raise ValueError(
+            "environment must contain exactly one Xcode, one "
+            f"Build version and one iOS line, found {candidates!r}")
+    return validate_runner(candidates)
+
+
+def validate_snapshot_entry(name, entry):
+    if not isinstance(entry, dict) or set(entry) != {"device", "size", "rgb"}:
+        raise ValueError(
+            f"baseline entry {name} must have exactly the keys "
+            f"device/size/rgb, got {entry!r}")
+    if not isinstance(entry["device"], str) or not entry["device"].strip():
+        raise ValueError(f"baseline entry {name} device must be a "
+                         f"non-empty string, got {entry['device']!r}")
+    size = entry["size"]
+    if (not isinstance(size, list) or len(size) != 2
+            or not all(type(value) is int for value in size)
+            or not all(0 < value <= 10000 for value in size)
+            or size[0] * size[1] > MAX_PIXELS):
+        raise ValueError(
+            f"baseline entry {name} size must be two integers "
+            f"(no bool/float) within the pixel cap, got {size!r}")
+    rgb = entry["rgb"]
+    if not isinstance(rgb, str):
+        raise ValueError(f"baseline entry {name} rgb must be a "
+                         f"base64 string, got {rgb!r}")
+    try:
+        decoded = base64.b64decode(rgb, validate=True)
+    except ValueError as error:
+        raise ValueError(
+            f"baseline entry {name} rgb is not valid base64: "
+            f"{error}") from error
+    if (len(decoded) != WIDTH * HEIGHT * 3
+            or base64.b64encode(decoded).decode("ascii") != rgb):
+        raise ValueError(
+            f"baseline entry {name} rgb is not canonical base64 "
+            f"of {WIDTH * HEIGHT * 3} bytes")
+    return entry
+
+
+def validate_baseline(reference):
+    """Strict baseline schema, checked before any comparison.
+
+    Returns True for a pending re-record baseline. A pending
+    baseline may hold a subset of NAMES (and omit runner); a
+    strict baseline must hold exactly NAMES and a valid runner.
+    Anything else is malformed gate input, never a comparison.
+    """
+    if not isinstance(reference, dict):
+        raise ValueError("baseline is not a JSON object")
+    unknown = set(reference) - {"runner", "snapshots", "pending_rerecord"}
+    if unknown:
+        raise ValueError(
+            "baseline has unknown top-level keys: "
+            + ", ".join(sorted(unknown)))
+    if "pending_rerecord" in reference and not isinstance(
+            reference["pending_rerecord"], bool):
+        raise ValueError("pending_rerecord must be a boolean")
+    pending = reference.get("pending_rerecord") is True
+    if "runner" in reference:
+        validate_runner(reference["runner"])
+    elif not pending:
+        raise ValueError("strict baseline is missing runner")
+    snapshots = reference.get("snapshots")
+    if not isinstance(snapshots, dict):
+        raise ValueError("baseline snapshots must be an object")
+    if pending:
+        extra = set(snapshots) - set(NAMES)
+        if extra:
+            raise ValueError(
+                "pending baseline has unknown snapshot entries: "
+                + ", ".join(sorted(extra)))
+    elif set(snapshots) != set(NAMES):
+        raise ValueError(
+            "strict baseline snapshots must be exactly the pinned "
+            f"names, got {sorted(snapshots)}")
+    for name, entry in snapshots.items():
+        validate_snapshot_entry(name, entry)
+    return pending
 
 
 def strict_json_loads(text):
@@ -50,9 +248,14 @@ def strict_json_loads(text):
             raise ValueError(f"non-finite JSON number {token}")
         return value
 
-    return json.loads(text, object_pairs_hook=no_duplicates,
-                      parse_constant=reject_constant,
-                      parse_float=finite_float)
+    try:
+        return json.loads(text, object_pairs_hook=no_duplicates,
+                          parse_constant=reject_constant,
+                          parse_float=finite_float)
+    except RecursionError:
+        # Pathologically nested input is malformed gate input,
+        # reported like any other parse failure, no traceback.
+        raise ValueError("JSON nesting is too deep") from None
 
 
 def paeth(left, above, corner):
@@ -66,19 +269,21 @@ def paeth(left, above, corner):
 
 
 def png_rows(png):
-    data = png.read_bytes()
+    data = read_regular_bytes(png, MAX_PNG_BYTES, "PNG screenshot")
     if data[:8] != b"\x89PNG\r\n\x1a\n":
         raise ValueError(f"Expected a PNG screenshot: {png}")
-    # Strict chunk walk: a corrupt or colour-managed container must
-    # fail here, not sign silently. iCCP/gAMA/sRGB/cHRM change how
-    # the same RGB bytes render, tRNS adds transparency the RGB
-    # signature cannot see, and eXIf carries metadata no simulator
-    # screenshot attachment should smuggle past the gate.
-    rejected = {b"iCCP", b"gAMA", b"tRNS", b"sRGB", b"cHRM", b"eXIf"}
-    before_idat = {b"PLTE", b"bKGD", b"hIST", b"pHYs", b"sBIT", b"sPLT"}
-    singletons = {b"IHDR", b"PLTE", b"bKGD", b"hIST", b"pHYs",
+    # Strict chunk walk against an allowlist: a corrupt or
+    # colour-managed container must fail here, not sign silently.
+    # iCCP/gAMA/sRGB/cHRM/cICP/mDCV change how the same RGB bytes
+    # render; sPLT/iTXt/zTXt/eXIf and any unknown chunk carry data
+    # no simulator screenshot attachment should smuggle past the
+    # gate. tRNS is allowed only as a validated chunk whose
+    # transparent colour no pixel actually uses (checked below),
+    # so the RGB signature never hides transparency.
+    allowed = {b"IHDR", b"PLTE", b"IDAT", b"IEND", b"tRNS", b"bKGD",
+               b"hIST", b"pHYs", b"sBIT", b"tIME", b"tEXt"}
+    singletons = {b"IHDR", b"PLTE", b"tRNS", b"bKGD", b"hIST", b"pHYs",
                   b"sBIT", b"tIME", b"IEND"}
-    known_critical = {b"IHDR", b"PLTE", b"IDAT", b"IEND"}
     # Fixed payload lengths for the known ancillary chunks whose
     # size depends on the IHDR colour type (PNG spec table):
     # sBIT holds one byte per channel, bKGD a palette index or a
@@ -90,6 +295,7 @@ def png_rows(png):
     ihdr = None
     color_type = None
     plte_length = None
+    transparent = None
     offset = 8
     while True:
         if offset + 12 > len(data):
@@ -106,18 +312,24 @@ def png_rows(png):
                 f"PNG chunk CRC mismatch ({kind.decode('ascii')}) in {png}")
         if not seen and kind != b"IHDR":
             raise ValueError(f"First PNG chunk is not IHDR in {png}")
-        if kind in rejected:
+        if kind not in allowed:
             raise ValueError(
                 f"Unexpected PNG chunk {kind.decode('ascii')} in screenshot {png}")
-        if kind[:1].isupper() and kind not in known_critical:
-            raise ValueError(
-                f"Unknown critical PNG chunk {kind.decode('ascii')} in {png}")
         if kind in singletons and kind in seen:
             raise ValueError(
                 f"Duplicate PNG chunk {kind.decode('ascii')} in {png}")
-        if kind in before_idat and b"IDAT" in seen:
+        # PNG chunk ordering: sBIT precedes PLTE and IDAT;
+        # bKGD/hIST/tRNS follow PLTE (hIST requires one, checked
+        # below) and precede IDAT; PLTE and pHYs precede IDAT.
+        if kind == b"sBIT" and (b"PLTE" in seen or b"IDAT" in seen):
+            raise ValueError(f"sBIT chunk after PLTE/IDAT in {png}")
+        if kind in {b"PLTE", b"bKGD", b"hIST", b"tRNS", b"pHYs"} \
+                and b"IDAT" in seen:
             raise ValueError(
                 f"PNG chunk {kind.decode('ascii')} after IDAT in {png}")
+        if kind == b"PLTE" and seen and \
+                {b"bKGD", b"hIST", b"tRNS"} & set(seen):
+            raise ValueError(f"PLTE chunk after bKGD/hIST/tRNS in {png}")
         if kind == b"IDAT" and b"IDAT" in seen and seen[-1] != b"IDAT":
             raise ValueError(f"Non-consecutive IDAT chunks in {png}")
         if kind == b"IHDR":
@@ -136,11 +348,49 @@ def png_rows(png):
                 raise ValueError(
                     f"Malformed sBIT chunk length {length} for colour "
                     f"type {color_type} in {png}")
+            if not all(1 <= value <= 8 for value in payload):
+                raise ValueError(
+                    f"sBIT values must be within 1..8 in {png}")
         elif kind == b"bKGD":
             if length != bkgd_lengths.get(color_type):
                 raise ValueError(
                     f"Malformed bKGD chunk length {length} for colour "
                     f"type {color_type} in {png}")
+            if color_type == 3:
+                if plte_length is not None \
+                        and payload[0] >= plte_length // 3:
+                    raise ValueError(
+                        f"bKGD palette index out of range in {png}")
+            else:
+                samples = struct.unpack(
+                    ">" + "H" * (length // 2), payload)
+                if not all(value <= 255 for value in samples):
+                    raise ValueError(
+                        f"bKGD values must be within 0..255 in {png}")
+        elif kind == b"tRNS":
+            if color_type in (4, 6):
+                raise ValueError(
+                    f"tRNS chunk not allowed with an alpha channel in {png}")
+            elif color_type == 3:
+                if plte_length is None or not 1 <= length <= plte_length // 3:
+                    raise ValueError(
+                        f"Malformed tRNS chunk length {length} in {png}")
+            elif color_type in (0, 2):
+                expected_length = 2 if color_type == 0 else 6
+                if length != expected_length:
+                    raise ValueError(
+                        f"Malformed tRNS chunk length {length} for "
+                        f"colour type {color_type} in {png}")
+                samples = struct.unpack(
+                    ">" + "H" * (length // 2), payload)
+                if not all(value <= 255 for value in samples):
+                    raise ValueError(
+                        f"tRNS values must be within 0..255 in {png}")
+                if color_type == 2:
+                    transparent = bytes(samples)
+            else:
+                raise ValueError(
+                    f"tRNS chunk for colour type {color_type} in {png}")
         elif kind == b"hIST":
             # Histogram entries count palette entries, so hIST is
             # meaningless (and invalid) without a preceding PLTE.
@@ -154,10 +404,31 @@ def png_rows(png):
             if length != 7:
                 raise ValueError(
                     f"Malformed tIME chunk length {length} in {png}")
+            year, month, day, hour, minute, second = \
+                struct.unpack(">HBBBBB", payload)
+            if not (year >= 1 and 1 <= month <= 12 and 1 <= day <= 31
+                    and hour <= 23 and minute <= 59 and second <= 60):
+                raise ValueError(f"tIME values out of range in {png}")
         elif kind == b"pHYs":
             if length != 9:
                 raise ValueError(
                     f"Malformed pHYs chunk length {length} in {png}")
+            if payload[8] not in (0, 1):
+                raise ValueError(
+                    f"pHYs unit must be 0 or 1 in {png}")
+        elif kind == b"tEXt":
+            # Keyword (1-79 printable Latin-1 bytes, no leading,
+            # trailing or doubled spaces), one NUL separator, then
+            # text with no further NUL.
+            separator = payload.find(b"\x00")
+            keyword = payload[:separator] if separator >= 0 else b""
+            if (separator < 0 or not 1 <= separator <= 79
+                    or b"\x00" in payload[separator + 1:]
+                    or keyword != keyword.strip(b" ")
+                    or b"  " in keyword
+                    or not all(32 <= byte <= 126 or byte >= 161
+                               for byte in keyword)):
+                raise ValueError(f"Malformed tEXt chunk in {png}")
         elif kind == b"IDAT":
             compressed.extend(payload)
         elif kind == b"IEND":
@@ -176,6 +447,10 @@ def png_rows(png):
         struct.unpack(">IIBBBBB", ihdr)
     if not (0 < size_x <= 10000 and 0 < size_y <= 10000):
         raise ValueError(f"Implausible PNG dimensions {size_x}x{size_y}: {png}")
+    if size_x * size_y > MAX_PIXELS:
+        raise ValueError(
+            f"PNG dimensions {size_x}x{size_y} exceed the "
+            f"{MAX_PIXELS}-pixel cap: {png}")
     if (depth, compression, filtering, interlace) != (8, 0, 0, 0) or color not in (2, 6):
         raise ValueError(f"Expected an 8-bit RGB or RGBA screenshot: {png}")
 
@@ -218,6 +493,11 @@ def png_rows(png):
             # would be invisible to it: screenshots must be opaque.
             if channels == 4 and row[3::4] != b"\xff" * size_x:
                 raise ValueError(f"Non-opaque alpha in PNG screenshot: {png}")
+            if transparent is not None and any(
+                    row[start:start + 3] == transparent
+                    for start in range(0, stride, channels)):
+                raise ValueError(
+                    f"tRNS transparent colour used by a pixel in {png}")
             yield row
             previous = row
 
@@ -225,16 +505,47 @@ def png_rows(png):
 
 
 def signature(png):
+    return _signature_and_digest(png)[0]
+
+
+def _signature_and_digest(png):
+    # The digest covers the full decoded RGB rows plus the
+    # dimensions, never the file bytes: the same pixels in a
+    # different PNG encoding (filter choice, ancillary chunks,
+    # RGB vs opaque RGBA) are the same screenshot, and the same
+    # colour at different dimensions is not. It is a duplicate
+    # guard only and is never stored in the baseline.
     size_x, size_y, channels, rows = png_rows(png)
     # Exclude simulator status indicators and the home indicator.
     top, bottom = size_y * 7 // 100, size_y * 97 // 100
     sampling = 4
     xs = [((2 * i + 1) * size_x // (2 * WIDTH * sampling)) * channels
           for i in range(WIDTH * sampling)]
-    ys = {top + (2 * i + 1) * (bottom - top) // (2 * HEIGHT * sampling): i // sampling
-          for i in range(HEIGHT * sampling)}
+    ys_list = [top + (2 * i + 1) * (bottom - top)
+               // (2 * HEIGHT * sampling)
+               for i in range(HEIGHT * sampling)]
+    # Every sample point must land on its own pixel: an image too
+    # small to distinguish all 192 x-points and 288 y-points
+    # would silently average some pixels twice and skip others.
+    if len(set(xs)) != WIDTH * sampling \
+            or len(set(ys_list)) != HEIGHT * sampling:
+        raise ValueError(
+            f"PNG {size_x}x{size_y} is too small to distinguish "
+            f"all {WIDTH * sampling} x-points and "
+            f"{HEIGHT * sampling} y-points: {png}")
+    ys = {y: i // sampling for i, y in enumerate(ys_list)}
     totals = [[0] * (WIDTH * 3) for _ in range(HEIGHT)]
+    digest = hashlib.sha256()
+    digest.update(struct.pack(">II", size_x, size_y))
     for y, row in enumerate(rows):
+        if channels == 3:
+            digest.update(bytes(row))
+        else:
+            rgb_row = bytearray(size_x * 3)
+            rgb_row[0::3] = row[0::4]
+            rgb_row[1::3] = row[1::4]
+            rgb_row[2::3] = row[2::4]
+            digest.update(bytes(rgb_row))
         if y >= bottom:
             # Keep unfiltering (and alpha-checking) the cropped
             # tail: transparency below the crop is still a bad
@@ -247,13 +558,18 @@ def signature(png):
                 for channel in range(3):
                     target[start + channel] += row[x + channel]
     rgb = bytes(value // (sampling * sampling) for row in totals for value in row)
-    return {"size": [size_x, size_y], "rgb": base64.b64encode(rgb).decode("ascii")}
+    entry = {"size": [size_x, size_y],
+             "rgb": base64.b64encode(rgb).decode("ascii")}
+    return entry, digest.hexdigest()
 
 
 def load_snapshots(results):
     attachments = results / "attachments"
-    manifest = strict_json_loads(
-        (attachments / "manifest.json").read_text(encoding="utf-8-sig"))
+    if not stat.S_ISDIR(os.lstat(attachments).st_mode):
+        raise ValueError(f"attachments is not a directory: {attachments}")
+    manifest = strict_json_loads(read_regular_bytes(
+        attachments / "manifest.json", MAX_MANIFEST_BYTES,
+        "attachments manifest").decode("utf-8-sig"))
     try:
         files = [item for test in manifest for item in test["attachments"]]
         for item in files:
@@ -278,11 +594,33 @@ def load_snapshots(results):
         raise ValueError(
             "Attachments manifest has non-snapshot attachments: "
             + ", ".join(sorted(unknown)))
-    lines = (results / "environment.txt").read_text(
-        encoding="utf-8-sig").splitlines()
-    runner = [line for line in lines if line.startswith(("Xcode ", "Build version ", "-- iOS "))]
-    if len(runner) != 3:
-        raise ValueError("Missing the Xcode build or iOS simulator runtime")
+    # The files actually exported (recursively) must be exactly
+    # manifest.json plus the manifest's exportedFileName set: an
+    # extra file is a foreign capture mixed into the export, a
+    # missing one is a broken export, and neither may pass by
+    # only looking at the entries the manifest chooses to list.
+    expected_files = {"manifest.json"} | {
+        item["exportedFileName"] for item in files}
+    actual_files = set()
+    stack = [(attachments, "")]
+    while stack:
+        directory, prefix = stack.pop()
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                relative = prefix + entry.name
+                if entry.is_dir(follow_symlinks=False):
+                    stack.append((Path(entry.path), relative + "/"))
+                else:
+                    actual_files.add(relative)
+    if actual_files != expected_files:
+        raise ValueError(
+            "Attachments files do not match the manifest: "
+            f"extra {sorted(actual_files - expected_files)}, "
+            f"missing {sorted(expected_files - actual_files)}")
+    lines = read_regular_bytes(
+        results / "environment.txt", MAX_ENVIRONMENT_BYTES,
+        "environment capture").decode("utf-8-sig").splitlines()
+    runner = parse_runner(lines)
 
     snapshots = {}
     exported_seen = {}
@@ -306,15 +644,15 @@ def load_snapshots(results):
             raise ValueError(
                 f"Duplicate exportedFileName {item['exportedFileName']} "
                 f"for {exported_seen.get(item['exportedFileName'], exported_seen.get(str(exported)))} and {name}")
-        digest = hashlib.sha256(exported.read_bytes()).hexdigest()
+        entry, digest = _signature_and_digest(exported)
         if digest in hash_seen:
             raise ValueError(
-                f"Identical screenshot content (sha256 {digest}) "
-                f"for {hash_seen[digest]} and {name}")
+                f"Identical decoded screenshot content "
+                f"(sha256 {digest}) for {hash_seen[digest]} and {name}")
         exported_seen[item["exportedFileName"]] = name
         exported_seen[str(exported)] = name
         hash_seen[digest] = name
-        snapshots[name] = {"device": item["deviceName"], **signature(exported)}
+        snapshots[name] = {"device": item["deviceName"], **entry}
     # The whole set must come from one simulator at one size; a mix
     # would make signatures incomparable with each other/baseline.
     devices = {entry["device"] for entry in snapshots.values()}
@@ -337,13 +675,17 @@ def compare(actual, reference, names=NAMES, fail=True):
             f"snapshot runtime changed {reference.get('runner')} "
             f"-> {actual.get('runner')}")
     stripe = WIDTH * HEIGHT * 3 // REGIONS
-    missing = [name for name in names if name not in reference.get("snapshots", {})]
+    if not isinstance(reference.get("snapshots"), dict):
+        raise ValueError("Snapshot baseline snapshots must be an object")
+    missing = [name for name in names if name not in reference["snapshots"]]
     if missing:
         raise ValueError("Snapshot baseline is missing entries (re-record and review first): "
                          + ", ".join(missing))
+    for name in names:
+        validate_snapshot_entry(name, reference["snapshots"][name])
     failures = []
     for name in names:
-        new = actual["snapshots"][name]
+        new = validate_snapshot_entry(name, actual["snapshots"][name])
         old = reference["snapshots"][name]
         if (new["device"], new["size"]) != (old["device"], old["size"]):
             environment.append(
@@ -415,19 +757,24 @@ def main():
         # A missing or corrupt baseline must not silently skip the
         # pending guard or create a stray file at a mistyped path.
         try:
+            baseline_bytes = read_regular_bytes(
+                args.baseline, MAX_BASELINE_BYTES, "baseline")
             existing = strict_json_loads(
-                args.baseline.read_text(encoding="utf-8-sig"))
+                baseline_bytes.decode("utf-8-sig"))
         except (OSError, UnicodeDecodeError, ValueError) as error:
             # ValueError covers JSONDecodeError and the strict
             # loader's duplicate-key / non-finite rejections; a
             # corrupt baseline is a refusal, never a traceback.
             parser.exit(2, f"record refused: baseline unreadable: {error}\n")
-        if not isinstance(existing, dict):
-            parser.exit(2, "record refused: baseline is not a JSON object\n")
-        if "pending_rerecord" in existing and not isinstance(
-                existing["pending_rerecord"], bool):
-            parser.exit(2, "record refused: pending_rerecord must be "
-                           "a boolean\n")
+        # Hash the exact baseline bytes the guard approved; the
+        # write re-checks them immediately before os.replace so a
+        # baseline changed mid-record is never overwritten blind.
+        baseline_digest = hashlib.sha256(baseline_bytes).hexdigest()
+        try:
+            existing_pending = validate_baseline(existing)
+        except ValueError as error:
+            parser.exit(2, "record refused: baseline schema "
+                           f"invalid: {error}\n")
         if args.expected_candidate_sha256 and not re.fullmatch(
                 r"[0-9a-fA-F]{64}", args.expected_candidate_sha256):
             parser.exit(2, "record refused: --expected-candidate-sha256 "
@@ -435,11 +782,19 @@ def main():
         # Replacing an approved baseline is as deliberate as
         # replacing a pending one: both need the explicit flag.
         if not args.replace_pending_baseline:
-            state = ("pending re-record"
-                     if existing.get("pending_rerecord") is True
+            state = ("pending re-record" if existing_pending
                      else "approved")
             parser.exit(2, f"baseline is {state}; pass "
                            "--replace-pending-baseline after visual review\n")
+        # Replacing a pending baseline is the moment the reviewed
+        # candidate becomes approved, so pinning its hash (printed
+        # by the pending verify run) is mandatory there; replacing
+        # an approved baseline keeps the pin optional.
+        if existing_pending and not args.expected_candidate_sha256:
+            parser.exit(2, "record refused: replacing a pending "
+                           "baseline requires "
+                           "--expected-candidate-sha256 from the "
+                           "pending verify run\n")
     try:
         actual = load_snapshots(args.results)
         if args.mode == "record":
@@ -467,25 +822,28 @@ def main():
                           + (", ".join(drift) if drift else "none"))
             else:
                 print("drift vs existing baseline: no existing entries")
-            # Atomic replace: an interrupted write must not corrupt
-            # the approved baseline.
-            tmp = args.baseline.with_suffix(".json.tmp")
-            tmp.write_text(payload)
-            os.replace(tmp, args.baseline)
+            def baseline_unchanged():
+                current = read_regular_bytes(
+                    args.baseline, MAX_BASELINE_BYTES, "baseline")
+                if hashlib.sha256(current).hexdigest() != baseline_digest:
+                    raise ValueError(
+                        "baseline changed since the record guard; "
+                        "refusing to overwrite it")
+
+            atomic_write_bytes(args.baseline, payload.encode("utf-8"),
+                               before_replace=baseline_unchanged)
+            first = next(iter(actual["snapshots"].values()))
             print(f"recorded {len(actual['snapshots'])} snapshots "
+                  f"device={first['device']} "
+                  f"size={first['size'][0]}x{first['size'][1]} "
                   f"runner={actual['runner']} candidate-sha256={digest}")
         else:
-            reference = strict_json_loads(
-                args.baseline.read_text(encoding="utf-8-sig"))
-            if not isinstance(reference, dict):
-                raise ValueError("baseline is not a JSON object")
-            # Only the literal JSON true means pending; a truthy
-            # string/number must not downgrade strict comparison
-            # to a warning.
-            if "pending_rerecord" in reference and not isinstance(
-                    reference["pending_rerecord"], bool):
-                raise ValueError("pending_rerecord must be a boolean")
-            if reference.get("pending_rerecord") is True:
+            reference = strict_json_loads(read_regular_bytes(
+                args.baseline, MAX_BASELINE_BYTES,
+                "baseline").decode("utf-8-sig"))
+            # Strict schema (including literal-boolean
+            # pending_rerecord) before any comparison.
+            if validate_baseline(reference):
                 # The approved redesign changed every screen, so the old
                 # baseline cannot pass and must not be re-recorded blind.
                 # Emit the candidate baseline beside the screenshots for
@@ -496,27 +854,33 @@ def main():
                 # not make regressions in 7 of 10 screens invisible
                 # until re-record.
                 existing = [name for name in NAMES
-                            if name in reference.get("snapshots", {})]
+                            if name in reference["snapshots"]]
+                missing = [name for name in NAMES
+                           if name not in reference["snapshots"]]
+                drift = []
                 if existing:
                     drift = compare(actual, reference, names=existing, fail=False)
-                    if drift:
-                        print("warning: pending-baseline entries drifted: "
-                              + ", ".join(drift))
                 candidate = args.results / "recorded-baseline.json"
                 payload = json.dumps(actual, indent=2, sort_keys=True) + "\n"
-                tmp = candidate.with_suffix(".json.tmp")
-                tmp.write_text(payload)
-                os.replace(tmp, candidate)
+                atomic_write_bytes(candidate, payload.encode("utf-8"))
                 digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()
-                print("::warning::snapshot baseline pending re-record; no visual comparison ran")
+                first = next(iter(actual["snapshots"].values()))
+                print("::warning::snapshot baseline pending re-record; "
+                      f"compared {len(existing)}/{len(NAMES)} entries, "
+                      f"missing {len(missing)} "
+                      f"({', '.join(missing) or 'none'}), "
+                      f"drifted {len(drift)} "
+                      f"({', '.join(drift) or 'none'})")
                 print("warning: snapshot baseline pending re-record after redesign; "
+                      f"device={first['device']} "
+                      f"size={first['size'][0]}x{first['size'][1]}; "
                       f"candidate written to {candidate} for visual review "
                       f"(candidate-sha256={digest}; pin it with "
                       "--expected-candidate-sha256 when recording)")
             else:
                 compare(actual, reference)
     except (ValueError, OSError, KeyError, TypeError, AttributeError, IndexError,
-            ZeroDivisionError, OverflowError,
+            ZeroDivisionError, OverflowError, RecursionError,
             json.JSONDecodeError, zlib.error, struct.error) as error:
         # A malformed manifest/baseline/PNG is a gate failure with
         # a readable reason, never a traceback in the build log.

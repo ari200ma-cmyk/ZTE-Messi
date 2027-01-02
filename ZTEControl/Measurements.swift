@@ -226,9 +226,10 @@ struct GameRecord: Identifiable, Codable {
             // never stored: keep only the pop (dxb/fuj) so records
             // stay comparable without persisting the address.
             let pop = Self.valvePop(fromID: target.id)
-            self.target = "وسيط Valve (\(pop)) — العنوان لا يُخزَّن"
+            let popTitle = target.city?.title ?? Self.valvePopTitle(pop)
+            self.target = "وسيط Valve (\(popTitle)) — العنوان لا يُخزَّن"
             serverID = "valve-\(pop)"
-            serverTitle = "وسيط Valve — \(pop == "fuj" ? "الفجيرة" : (target.city?.title ?? pop))"
+            serverTitle = "وسيط Valve — \(popTitle)"
         } else {
             self.target = target.endpointDescription(method: kind)
             serverID = target.id
@@ -248,15 +249,25 @@ struct GameRecord: Identifiable, Codable {
         let parts = id.split(separator:"-")
         return parts.count >= 2 ? String(parts[1]) : "relay"
     }
+    /// Display name for a relay pop; the raw code stays only in
+    /// serverID, never in text the user reads.
+    static func valvePopTitle(_ pop:String) -> String {
+        switch pop {
+        case "dxb": return "دبي"
+        case "fuj": return "الفجيرة"
+        default: return "نقطة ترحيل"
+        }
+    }
     /// Records written before the no-store rule may carry a relay
     /// address in target/serverID/serverTitle; scrubbing removes it
     /// while keeping the pop identity for comparison.
     var scrubbed: GameRecord {
         guard targetKind == .valveRelay else { return self }
         let pop = serverID.map(Self.valvePop(fromID:)) ?? "relay"
-        let cleanTarget = "وسيط Valve (\(pop)) — العنوان لا يُخزَّن"
+        let popTitle = cityTitle ?? Self.valvePopTitle(pop)
+        let cleanTarget = "وسيط Valve (\(popTitle)) — العنوان لا يُخزَّن"
         let cleanID = "valve-\(pop)"
-        let cleanTitle = "وسيط Valve — \(cityTitle ?? pop)"
+        let cleanTitle = "وسيط Valve — \(popTitle)"
         guard target != cleanTarget || serverID != cleanID
                 || serverTitle != cleanTitle else { return self }
         return GameRecord(id:id,date:date,target:cleanTarget,kind:kind,

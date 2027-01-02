@@ -116,22 +116,46 @@ struct DashboardView: View {
         return configured.subtracting(nr ? RouterProtocol.nrBands : RouterProtocol.lteBands).sorted()
     }
     private func confirmNote(_ item:BandRequest) -> String {
-        let base = item.both ? "يُطبّق 4G ثم 5G بأمرين منفصلين، والدمج يقرره البرج."
-            : "سيتغير اختيار " + item.draft.generation + " فقط."
+        let base = item.both
+            ? "يُطبّق " + messiBidiIsolate("4G") + " ثم " + messiBidiIsolate("5G") + " بأمرين منفصلين، والدمج يقرره البرج."
+            : "سيتغير اختيار " + messiBidiIsolate(item.draft.generation) + " فقط."
         let n40 = (item.both || item.draft.isNR) && item.draft.nr.values.contains(40)
-            ? " تنبيه: دعم الفيرموير لقفل n40 غير مؤكد." : ""
+            ? " تنبيه: دعم الفيرموير لقفل " + messiBidiIsolate("n40") + " غير مؤكد." : ""
         var outside = ""
         for nr in [false,true] where item.both || item.draft.isNR == nr {
             let bands = unsupportedConfigured(nr:nr)
             if !bands.isEmpty {
                 outside += " القناع المضبوط الحالي فيه " +
-                    bands.map { (nr ? "n" : "B") + String($0) }.joined(separator:" + ") +
-                    " خارج قائمة التطبيق؛ تطبيق اختيارك سيستبدل قناع " + (nr ? "5G" : "4G") + " كله."
+                    messiBidiIsolate(bands.map { (nr ? "n" : "B") + String($0) }.joined(separator:" + ")) +
+                    " خارج قائمة التطبيق؛ تطبيق اختيارك سيستبدل قناع " +
+                    messiBidiIsolate(nr ? "5G" : "4G") + " كله."
             }
         }
         let auto = (item.both ? (item.draft.lte.automatic || item.draft.nr.automatic) : item.draft.current.automatic)
             ? " «تلقائي» هنا قائمة ترددات التطبيق المرجعية، لا قائمة قدرات مؤكدة للفيرموير." : ""
         return base + " قد ينقطع الإنترنت مؤقتًا، ويتحقق التطبيق من القناع بعد التطبيق." + n40 + outside + auto
+    }
+
+    /// The actual reason a write is blocked, branch by branch over
+    /// every component of `store.ready` (busy, Wi-Fi, connection,
+    /// session recovery, model, fresh reading); when all of those
+    /// pass but `ready` is still false, the app is inactive, which
+    /// is the one component with no public flag.
+    private var applyBlockReason: String? {
+        if store.ready { return nil }
+        if store.busy { return "عملية جارية الآن؛ انتظر انتهاءها." }
+        if !store.wifiAvailable { return "لا توجد شبكة Wi-Fi محلية؛ اتصل بواي فاي الراوتر." }
+        if store.connected == nil { return "اتصل بالراوتر أولًا." }
+        if let reason = store.readOnlyReason { return reason }
+        if !store.targetVerified { return "لم يتأكد طراز MC801A بعد." }
+        if !store.readingFresh { return "بانتظار قراءة حديثة من الراوتر." }
+        return "التطبيق غير نشط في المقدمة؛ أعد فتحه ثم حاول."
+    }
+    /// `canApply` adds an in-flight refresh on top of `ready`.
+    private var canApplyBlockReason: String? {
+        if store.canApply { return nil }
+        if store.refreshing { return "جارٍ تحديث القراءة؛ انتظر انتهاءه." }
+        return applyBlockReason ?? "غير متاح الآن."
     }
 
     // MARK: Status
@@ -155,6 +179,8 @@ struct DashboardView: View {
                     Text(provider ?? (store.connected == nil ? "المشغل يظهر بعد الاتصال" : "المشغل غير مبلّغ"))
                         .font(.title.bold())
                         .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityLabel("المشغل: " + (provider ??
+                            (store.connected == nil ? "يظهر بعد الاتصال" : "غير مبلّغ")))
                         .accessibilityIdentifier("home-provider")
                     Label(state,systemImage:fresh ? "checkmark.circle.fill" : "info.circle")
                         .font(.subheadline.weight(.semibold))
@@ -165,10 +191,16 @@ struct DashboardView: View {
                     } else if let date = store.lastUpdate {
                         HStack(spacing:6) {
                             Text("آخر قراءة").foregroundStyle(.secondary)
-                            Text(FixtureClock.display(date),style:.time).monospacedDigit().environment(\.layoutDirection,.leftToRight)
+                            Text(FixtureClock.display(date),style:.time).monospacedDigit()
                         }.font(.caption)
+                            .accessibilityElement(children:.combine)
+                            .accessibilityLabel("آخر قراءة، " +
+                                FixtureClock.display(date).formatted(date:.omitted,time:.shortened))
+                            .accessibilityIdentifier("home-last-reading")
                     } else if !store.message.isEmpty {
                         Text(store.message).font(.caption).foregroundStyle(.secondary)
+                            .fixedSize(horizontal:false,vertical:true)
+                            .accessibilityIdentifier("home-status-message")
                     }
                 }
                 Spacer(minLength:0)
@@ -202,6 +234,7 @@ struct DashboardView: View {
                             .font(.caption.bold().monospacedDigit()).foregroundStyle(.secondary)
                             .environment(\.layoutDirection,.leftToRight)
                             .accessibilityLabel("الحوامل النشطة " + data.primary.map { $0.band ?? "غير معروف" }.joined(separator:" و"))
+                            .accessibilityIdentifier("home-active-carrier-bands")
                     }
                 }
             }
@@ -209,53 +242,63 @@ struct DashboardView: View {
                 Text(refreshNotice).font(.caption).foregroundStyle(.orange)
                     .accessibilityIdentifier("home-refresh-notice")
             }
-            if let reason = store.readOnlyReason, fresh && !mock {
+            if fresh && !mock,
+               let reason = store.readOnlyReason ??
+                   (store.targetVerified ? nil : "وضع قراءة فقط · الطراز غير مؤكد") {
                 Label(reason,systemImage:"lock").font(.caption)
-            } else if fresh && !mock && !store.targetVerified {
-                Label("وضع قراءة فقط · الطراز غير مؤكد",systemImage:"lock").font(.caption)
+                    .fixedSize(horizontal:false,vertical:true)
+                    .accessibilityIdentifier("home-read-only-reason")
             }
             Divider().overlay(MessiDesign.cardBorder)
-            if typeSize >= .xxxLarge {
+            if typeSize.isAccessibilitySize {
                 VStack(spacing:10) {
                     HStack(spacing:8) {
-                        stat("التنزيل","arrow.down",fresh ? meter.down : nil,"Mbps")
-                        stat("الرفع","arrow.up",fresh ? meter.up : nil,"Mbps")
+                        stat("التنزيل","arrow.down",fresh ? meter.down : nil,"Mbps",id:"home-stat-download",spokenUnit:"ميغابت في الثانية")
+                        stat("الرفع","arrow.up",fresh ? meter.up : nil,"Mbps",id:"home-stat-upload",spokenUnit:"ميغابت في الثانية")
                     }
                     HStack(spacing:8) {
-                        stat("مدة الاتصال","clock",nil,nil,text:fresh ? sessionText : nil)
-                        stat("حرارة الجهاز","thermometer.medium",nil,nil,text:fresh ? temperatureText : nil)
+                        stat("مدة الاتصال","clock",nil,nil,text:fresh ? sessionText : nil,id:"home-stat-session")
+                        stat("حرارة الجهاز","thermometer.medium",nil,nil,text:fresh ? temperatureText : nil,id:"home-stat-temperature",spokenUnit:"درجة مئوية")
                     }
                 }
             } else {
                 // One row of four stats split by vertical dividers,
                 // as in the approved status card.
                 HStack(alignment:.top,spacing:8) {
-                    stat("التنزيل","arrow.down",fresh ? meter.down : nil,"Mbps")
+                    stat("التنزيل","arrow.down",fresh ? meter.down : nil,"Mbps",id:"home-stat-download",spokenUnit:"ميغابت في الثانية")
                     Divider().frame(height:44).overlay(MessiDesign.cardBorder)
-                    stat("الرفع","arrow.up",fresh ? meter.up : nil,"Mbps")
+                    stat("الرفع","arrow.up",fresh ? meter.up : nil,"Mbps",id:"home-stat-upload",spokenUnit:"ميغابت في الثانية")
                     Divider().frame(height:44).overlay(MessiDesign.cardBorder)
-                    stat("مدة الاتصال","clock",nil,nil,text:fresh ? sessionText : nil)
+                    stat("مدة الاتصال","clock",nil,nil,text:fresh ? sessionText : nil,id:"home-stat-session")
                     Divider().frame(height:44).overlay(MessiDesign.cardBorder)
-                    stat("حرارة الجهاز","thermometer.medium",nil,nil,text:fresh ? temperatureText : nil)
+                    stat("حرارة الجهاز","thermometer.medium",nil,nil,text:fresh ? temperatureText : nil,id:"home-stat-temperature",spokenUnit:"درجة مئوية")
                 }
             }
             if let probe = data.probe {
-                Text(probeLine(probe))
+                Text("التأخير: " + probeLine(probe))
                     .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal:false,vertical:true)
+                    .accessibilityLabel("تأخير الاتصال: " + probeSpoken(probe))
                     .accessibilityIdentifier("home-probe")
             } else {
-                Text("لا قياس تأخير حديث لهذه الوصلة بعد — شغّله من خدمات ← بنق الألعاب").font(.caption).foregroundStyle(.secondary)
+                Text("التأخير: لا قياس حديث لهذه الوصلة بعد — شغّله من خدمات ← بنق الألعاب").font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal:false,vertical:true)
+                    .accessibilityLabel("تأخير الاتصال: لا قياس حديث لهذه الوصلة بعد")
                     .accessibilityIdentifier("home-delay-unavailable")
             }
             if !connected && !store.busy {
                 if let profile = store.profiles.first, store.profiles.count == 1 {
-                    Button("اتصال بـ " + profile.name) { Task { await store.connect(profile) } }
+                    Button { Task { await store.connect(profile) } } label: {
+                        Text("اتصال بـ " + profile.name)
+                            .frame(minHeight:44).contentShape(Rectangle())
+                    }
                         .buttonStyle(.borderedProminent).controlSize(.large).tint(MessiDesign.accent).foregroundStyle(.black)
-                        .frame(minHeight:44)
                         .accessibilityIdentifier("home-connect-\(profile.id.uuidString)")
                 }
-                Button("الأجهزة والإعدادات") { store.tab = MessiTab.settings.rawValue }
-                    .buttonStyle(.bordered).frame(minHeight:44)
+                Button { store.tab = MessiTab.settings.rawValue } label: {
+                    Text("الأجهزة والإعدادات").frame(minHeight:44).contentShape(Rectangle())
+                }
+                    .buttonStyle(.bordered)
                     .accessibilityIdentifier("home-devices-settings")
             }
         }.glowCard(tint:fresh ? MessiDesign.accent : MessiDesign.warning)
@@ -264,13 +307,23 @@ struct DashboardView: View {
     // Typed pieces, not one chained expression: build #52 failed
     // type-checking the inline concatenation in reasonable time.
     private func probeLine(_ probe:GameRecord) -> String {
-        let server: String = probe.serverTitle.map { $0 + " · " } ?? ""
+        let server: String = probe.serverTitle.map { messiBidiIsolate($0) + " · " } ?? ""
         let median: String = probe.summary.median.map(technicalNumber) ?? "—"
         let jitter: String = probe.summary.jitter.map(technicalNumber) ?? "—"
         let time: String = FixtureClock.display(probe.date)
             .formatted(date:.omitted,time:.shortened)
-        return server + "الوسيط " + median + " ms · تذبذب " + jitter
-            + " ms · " + time
+        return server + "الوسيط " + messiBidiIsolate(median + " ms")
+            + " · تذبذب " + messiBidiIsolate(jitter + " ms")
+            + " · " + messiBidiIsolate(time)
+    }
+    private func probeSpoken(_ probe:GameRecord) -> String {
+        let server: String = probe.serverTitle.map { $0 + "، " } ?? ""
+        let median: String = probe.summary.median.map(technicalNumber) ?? "غير متاح"
+        let jitter: String = probe.summary.jitter.map(technicalNumber) ?? "غير متاح"
+        let time: String = FixtureClock.display(probe.date)
+            .formatted(date:.omitted,time:.shortened)
+        return server + "الوسيط " + messiBidiIsolate(median) + " ميلي ثانية، تذبذب "
+            + messiBidiIsolate(jitter) + " ميلي ثانية، وقت القياس " + time
     }
 
     private func statusGeneration(fresh:Bool) -> String {
@@ -291,12 +344,22 @@ struct DashboardView: View {
         }
         return nil
     }
-    private func stat(_ title:String,_ icon:String,_ value:Double?,_ unit:String?,text:String? = nil) -> some View {
-        VStack(alignment:.center,spacing:3) {
+    private func stat(_ title:String,_ icon:String,_ value:Double?,_ unit:String?,
+                      text:String? = nil,id:String,spokenUnit:String? = nil) -> some View {
+        let spokenValue: String
+        if let text {
+            spokenValue = spokenUnit.map { text.replacingOccurrences(of:"°",with:"") + " " + $0 } ?? text
+        } else if let value {
+            spokenValue = messiBidiIsolate(technicalNumber(value)) + " " + (spokenUnit ?? unit ?? "")
+        } else {
+            spokenValue = "غير متاح"
+        }
+        return VStack(alignment:.center,spacing:3) {
             Label(title,systemImage:icon).font(.caption2).foregroundStyle(.secondary)
+                .fixedSize(horizontal:false,vertical:true)
             if let text {
                 Text(text).font(.subheadline.bold().monospacedDigit())
-                    .environment(\.layoutDirection,.leftToRight)
+                    .fixedSize(horizontal:false,vertical:true)
             } else if let value {
                 HStack(alignment:.firstTextBaseline,spacing:3) {
                     Text(technicalNumber(value)).font(.subheadline.bold().monospacedDigit())
@@ -307,6 +370,9 @@ struct DashboardView: View {
             }
         }.frame(maxWidth:.infinity,alignment:.center)
             .accessibilityElement(children:.combine)
+            .accessibilityLabel(title)
+            .accessibilityValue(spokenValue)
+            .accessibilityIdentifier(id)
     }
 
     // MARK: Network mode
@@ -319,10 +385,13 @@ struct DashboardView: View {
         let autoSelected: Bool = confirmed.map { autoModes.contains($0) } ?? false
         let nsaMode: NetworkMode? = modes.contains(.nsa) ? .nsa : nil
         let lteMode: NetworkMode? = modes.first { $0 == .lte }
+        let missingModes: [String] = [(autoMode,"تلقائي"),(nsaMode,"5G NSA"),(lteMode,"4G فقط")]
+            .filter { $0.0 == nil }.map(\.1)
         return VStack(alignment:.leading,spacing:12) {
             HStack {
                 MessiSectionHeader(title:"وضع الشبكة",icon:"globe",tint:MessiDesign.nr)
                 Text("تبديل 4G و5G").font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal:false,vertical:true)
             }
             // One segmented bar holding all three modes, as in the
             // mockup, instead of three separate buttons.
@@ -343,13 +412,19 @@ struct DashboardView: View {
             if confirmed == .sa {
                 Text("الوضع الحالي 5G SA فقط، وهو مختلف عن 5G NSA.")
                     .font(.caption).foregroundStyle(.orange)
+                    .fixedSize(horizontal:false,vertical:true)
+                    .accessibilityIdentifier("home-mode-sa-note")
             }
-            if modes.isEmpty {
-                Text(store.connected == nil ? "اتصل بالراوتر لتبديل وضع الشبكة."
-                     : store.capabilities.inspected
-                        ? "أوضاع الشبكة غير مؤكدة في هذا الفيرموير بعد اكتمال فحص التوافق."
-                        : "لم تتأكد أوضاع الشبكة في واجهة الفيرموير بعد؛ يكتمل الفحص تلقائيًا عند الاتصال.")
+            if !missingModes.isEmpty {
+                Text("أوضاع غير متاحة: " + missingModes.joined(separator:"، ") + ". " +
+                     (store.connected == nil
+                        ? "اتصل بالراوتر لتبديل وضع الشبكة وفحص توافقه."
+                        : store.capabilities.inspected
+                            ? "لم تتأكد هذه الأوضاع في هذا الفيرموير بعد اكتمال فحص التوافق."
+                            : "لم تتأكد هذه الأوضاع في واجهة الفيرموير بعد؛ يكتمل الفحص تلقائيًا عند الاتصال."))
                     .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal:false,vertical:true)
+                    .accessibilityIdentifier("home-mode-unavailable")
             }
         }.surface(tint:MessiDesign.nr)
     }
@@ -361,7 +436,8 @@ struct DashboardView: View {
         } label: {
             HStack(spacing:4) {
                 if selected { Image(systemName:"checkmark").font(.caption.bold()).accessibilityHidden(true) }
-                Text(title).font(.subheadline.weight(.semibold)).lineLimit(2).multilineTextAlignment(.center).minimumScaleFactor(0.7)
+                Text(title).font(.subheadline.weight(.semibold)).multilineTextAlignment(.center)
+                    .fixedSize(horizontal:false,vertical:true)
             }.foregroundStyle(selected ? Color.black : Color.white)
                 .frame(maxWidth:.infinity,minHeight:46)
                 .background {
@@ -377,7 +453,19 @@ struct DashboardView: View {
             .opacity(!selected && (mode == nil || !store.canApply) ? 0.45 : 1)
             .accessibilityIdentifier("home-mode-" + id)
             .accessibilityLabel("وضع الشبكة: " + title)
+            .accessibilityHint(modeHint(title,mode,selected:selected))
             .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private func modeHint(_ title:String,_ mode:NetworkMode?,selected:Bool) -> String {
+        if selected { return "هذا هو وضع الشبكة الحالي." }
+        if mode == nil {
+            return store.capabilities.inspected
+                ? "غير متاح: لم يتأكد وضع " + title + " في هذا الفيرموير."
+                : "غير متاح: لم تتأكد إتاحة وضع " + title + " بعد؛ يكتمل فحص التوافق عند الاتصال."
+        }
+        if !store.canApply { return "غير متاح الآن: " + (canApplyBlockReason ?? "غير متاح الآن.") }
+        return "يطلب تأكيدًا قبل تبديل وضع الشبكة إلى " + title + "."
     }
 
     // MARK: Band lock
@@ -407,10 +495,12 @@ struct DashboardView: View {
             }
             bandGrid(nr:false)
             bandGrid(nr:true)
-            DisclosureGroup("باقي الترددات") {
+            DisclosureGroup {
                 bandGrid(nr:false,extras:true).padding(.top,10)
                 bandGrid(nr:true,extras:true).padding(.top,10)
-            }.frame(minHeight:44).font(.subheadline.weight(.medium)).tint(MessiDesign.accent)
+            } label: {
+                Text("باقي الترددات").frame(minHeight:44).contentShape(Rectangle())
+            }.font(.subheadline.weight(.medium)).tint(MessiDesign.accent)
                 .accessibilityIdentifier("home-extra-bands")
             if draft.nr.values.contains(40) {
                 Label("اخترت n40 ودعم الفيرموير لقفلها غير مؤكد.",systemImage:"exclamationmark.triangle")
@@ -420,32 +510,47 @@ struct DashboardView: View {
             if let warning = maskWarning(nr:false) {
                 Label(warning,systemImage:"exclamationmark.triangle")
                     .font(.caption).foregroundStyle(MessiDesign.warning)
+                    .fixedSize(horizontal:false,vertical:true)
+                    .accessibilityIdentifier("home-mask-warning-4G")
             }
             if let warning = maskWarning(nr:true) {
                 Label(warning,systemImage:"exclamationmark.triangle")
                     .font(.caption).foregroundStyle(MessiDesign.warning)
+                    .fixedSize(horizontal:false,vertical:true)
+                    .accessibilityIdentifier("home-mask-warning-5G")
             }
             Text("الشريط أسفل الشريحة يعني القناع المضبوط، والنقطة تعني حاملًا نشطًا، والتعبئة تعني اختيارك، و«؟» تعني دعم فيرموير غير مؤكد.")
                 .font(.caption2).foregroundStyle(.secondary)
+                .fixedSize(horizontal:false,vertical:true)
+                .accessibilityIdentifier("home-band-legend")
             if !resultText.isEmpty {
                 Text(resultText).font(.footnote).foregroundStyle(MessiDesign.accent)
+                    .fixedSize(horizontal:false,vertical:true)
+                    .accessibilityIdentifier("home-band-result")
             }
             if let readiness = bandReadiness {
                 Text(readiness).font(.caption).foregroundStyle(Color.orange)
+                    .fixedSize(horizontal:false,vertical:true)
+                    .accessibilityIdentifier("home-band-readiness")
             }
             if !(draft.lte.valid || draft.nr.valid) {
                 Text("اختر ترددًا أو أكثر، أو اضغط تلقائي").font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal:false,vertical:true)
+                    .accessibilityIdentifier("home-band-choice-needed")
             }
             Button { stageApply() } label: {
-                Label("تطبيق",systemImage:store.ready ? "checkmark" : "lock.fill")
+                Label("تطبيق",systemImage:applyDisabled ? "lock.fill" : "checkmark")
                     .font(.headline).frame(maxWidth:.infinity,minHeight:52)
+                    .contentShape(Rectangle())
             }.buttonStyle(ApplyBandStyle(tint:MessiDesign.accent))
-                .disabled(!store.ready || !(draft.lte.valid || draft.nr.valid))
+                .disabled(applyDisabled)
                 .accessibilityLabel("تطبيق قفل الترددات المختارة")
+                .accessibilityHint(applyHint)
                 .accessibilityIdentifier("home-apply-draft")
             NavigationLink { BandView(store:store) } label: {
                 Label("إدارة الترددات الكاملة: مجموعات ومفضلة ودمج",systemImage:"slider.horizontal.3")
                     .font(.caption.weight(.semibold)).frame(minHeight:44)
+                    .contentShape(Rectangle())
             }.foregroundStyle(MessiDesign.nr)
                 .accessibilityIdentifier("home-bands-full")
         }.surface(tint:MessiDesign.accent)
@@ -458,13 +563,24 @@ struct DashboardView: View {
         let prefix: String = nr ? "n" : "B"
         let list: String = outside.map { prefix + String($0) }.joined(separator:" + ")
         let generation: String = nr ? "5G" : "4G"
-        return "القناع المضبوط " + generation + " فيه " + list +
+        return "القناع المضبوط " + messiBidiIsolate(generation) + " فيه " +
+            messiBidiIsolate(list) +
             " خارج قائمة التطبيق؛ لا يظهر في الشبكة ولا يُحرّر هنا."
     }
     private var bandReadiness: String? {
-        guard !store.ready && (draft.lte.valid || draft.nr.valid) else { return nil }
-        if let reason = store.readOnlyReason { return reason }
-        return store.connected == nil ? "اتصل بالراوتر أولًا" : "بانتظار قراءة حديثة من الراوتر"
+        guard draft.lte.valid || draft.nr.valid else { return nil }
+        return applyBlockReason
+    }
+    private var applyDisabled: Bool {
+        !store.ready || !(draft.lte.valid || draft.nr.valid)
+    }
+    private var applyHint: String {
+        if !(draft.lte.valid || draft.nr.valid) {
+            let base = "غير متاح: اختر ترددًا أو أكثر، أو اضغط تلقائي أولًا."
+            return applyBlockReason.map { base + " " + $0 } ?? base
+        }
+        if let reason = applyBlockReason { return "غير متاح الآن: " + reason }
+        return "يفتح تأكيدًا يعرض الترددات المختارة قبل إرسالها."
     }
     private var resultText: String {
         [notice,store.combinedResult.isEmpty ? store.bandResult : store.combinedResult]
@@ -485,6 +601,7 @@ struct DashboardView: View {
                     .accessibilityHidden(true)
                 Text("ترددات " + (nr ? "5G" : "4G") + (extras ? " الإضافية" : ""))
                     .font(.subheadline.weight(.semibold))
+                    .fixedSize(horizontal:false,vertical:true)
                 Spacer()
                 Button {
                     setChoice(nr:nr,choice.automatic ? BandChoice() : .auto)
@@ -494,7 +611,7 @@ struct DashboardView: View {
                         .frame(minWidth:44,minHeight:44).contentShape(Rectangle())
                 }.accessibilityAddTraits(choice.automatic ? .isSelected : [])
                     .accessibilityIdentifier((nr ? "home-auto-5G" : "home-auto-4G") + (extras ? "-extras" : ""))
-                    .accessibilityLabel("تلقائي ترددات " + (nr ? "5G" : "4G") + (extras ? " الإضافية" : ""))
+                    .accessibilityLabel("تلقائي ترددات " + (nr ? "5G" : "4G"))
                 Button {
                     setChoice(nr:nr,BandChoice(values:Set(probe.common + probe.extras)))
                 } label: {
@@ -503,7 +620,7 @@ struct DashboardView: View {
                 }.accessibilityAddTraits(
                     choice.values == Set(probe.common + probe.extras) ? .isSelected : [])
                     .accessibilityIdentifier((nr ? "home-all-5G" : "home-select-all") + (extras ? "-extras" : ""))
-                    .accessibilityLabel("اختيار كل ترددات " + (nr ? "5G" : "4G") + (extras ? " الإضافية" : ""))
+                    .accessibilityLabel("اختيار كل ترددات " + (nr ? "5G" : "4G"))
             }
             LazyVGrid(columns:bandColumns,spacing:6) {
                 ForEach(bands,id:\.self) { band in
@@ -589,6 +706,9 @@ struct DashboardView: View {
             }
             if data.primary.isEmpty {
                 Text("لا توجد قراءة مؤكدة").foregroundStyle(.secondary)
+                    .fixedSize(horizontal:false,vertical:true)
+                    .accessibilityLabel("الترددات الأساسية النشطة: لا توجد قراءة مؤكدة")
+                    .accessibilityIdentifier("home-active-empty")
             }
             // Plain rows split by dividers, no tile per carrier; the
             // PCI value sits in its own small box as in the mockup.
@@ -620,8 +740,25 @@ struct DashboardView: View {
                             .stroke(MessiDesign.cardBorder,lineWidth:1.2))
                         .environment(\.layoutDirection,.leftToRight)
                 }.accessibilityElement(children:.combine)
+                    .accessibilityLabel(activeCarrierLabel(cell))
+                    .accessibilityIdentifier("home-active-" + (cell.nr ? "5G" : "4G") + "-" +
+                        (cell.band ?? "unknown") + "-" +
+                        (cell.channel.map(String.init) ?? "unknown") + "-" +
+                        (cell.pci.map(String.init) ?? "unknown"))
             }
         }.surface(tint:MessiDesign.accent)
+    }
+    private func activeCarrierLabel(_ cell:MeasuredCell) -> String {
+        var parts: [String] = ["حامل نشط " + (cell.nr ? "5G" : "4G"),
+                               "التردد " + (cell.band ?? "غير معروف")]
+        if let width = cell.bandwidth {
+            parts.append("العرض " + messiBidiIsolate(technicalNumber(width)) + " ميغاهرتز")
+        }
+        if let channel = cell.channel {
+            parts.append("القناة " + (cell.nr ? "ARFCN " : "EARFCN ") + String(channel))
+        }
+        parts.append("PCI " + (cell.pci.map(String.init) ?? "غير معروف"))
+        return parts.joined(separator:"، ")
     }
 
     private func qualityCard(_ data:DashboardEvidence) -> some View {
@@ -632,6 +769,9 @@ struct DashboardView: View {
             }
             if data.primary.isEmpty {
                 Text("لا توجد قراءة مؤكدة").foregroundStyle(.secondary)
+                    .fixedSize(horizontal:false,vertical:true)
+                    .accessibilityLabel("جودة الإشارة: لا توجد قراءة مؤكدة")
+                    .accessibilityIdentifier("home-quality-empty")
             }
             if professional {
                 ForEach(data.primary) { cell in
@@ -648,19 +788,20 @@ struct DashboardView: View {
                     .font(.subheadline.bold()).foregroundStyle(cell.nr ? MessiDesign.nr : MessiDesign.lte)
                     .environment(\.layoutDirection,.leftToRight)
                     .accessibilityLabel("الحامل الأساسي " + (cell.nr ? "5G" : "4G") + "، تردد " + (cell.band ?? "غير معروف"))
+                    .accessibilityIdentifier("home-quality-primary")
                 // Four fixed gauges, eager: lazy hid signal-*
                 // tiles until scrolled near (build #55).
                 ViewThatFits(in:.horizontal) {
                     HStack(spacing:6) {
                         ForEach(SignalMetric.allCases,id:\.self) { metric in
-                            MessiGauge(metric:metric,value:cell.metrics[metric],size:72)
+                            simplifiedGauge(cell,metric)
                         }
                     }
                     VStack(spacing:10) {
                         ForEach(Array(stride(from:0,to:SignalMetric.allCases.count,by:2)),id:\.self) { start in
                             HStack(spacing:6) {
                                 ForEach(SignalMetric.allCases[start..<min(start+2,SignalMetric.allCases.count)],id:\.self) { metric in
-                                    MessiGauge(metric:metric,value:cell.metrics[metric],size:72)
+                                    simplifiedGauge(cell,metric)
                                 }
                             }
                         }
@@ -676,10 +817,18 @@ struct DashboardView: View {
         }.surface(tint:MessiDesign.nr)
     }
 
+    private func simplifiedGauge(_ cell:MeasuredCell,_ metric:SignalMetric) -> some View {
+        MessiGauge(metric:metric,value:cell.metrics[metric],size:72,
+                   context:"الحامل الأساسي " + (cell.nr ? "5G" : "4G") +
+                       "، تردد " + (cell.band ?? "غير معروف"),
+                   identifier:"home-gauge-" + metric.rawValue)
+    }
     private func recommendation(_ text:String) -> some View {
         VStack(alignment:.leading,spacing:8) {
             MessiSectionHeader(title:"ملاحظة من القراءة الحالية",icon:"lightbulb",tint:MessiDesign.warning)
             Text(text).font(.footnote)
+                .fixedSize(horizontal:false,vertical:true)
+                .accessibilityIdentifier("home-recommendation-note")
             NavigationLink { AimingView(store:store) } label: {
                 Text("قارن من شاشة التوجيه").frame(maxWidth:.infinity,minHeight:44,alignment:.leading)
                     .contentShape(Rectangle())
@@ -722,7 +871,11 @@ struct DashboardView: View {
         // repeating it beside the button keeps the refusal visible
         // where the tap happened.
         if !refreshNotice.isEmpty {
+            // Already announced and readable in the status card;
+            // this copy is visual-only beside the tapped tile.
             Text(refreshNotice).font(.caption).foregroundStyle(.orange)
+                .fixedSize(horizontal:false,vertical:true)
+                .accessibilityHidden(true)
         }
         }
     }
@@ -733,6 +886,7 @@ struct DashboardView: View {
             Text(title).font(.subheadline.weight(.semibold))
                 .fixedSize(horizontal:false,vertical:true).multilineTextAlignment(.center)
         }.frame(maxWidth:.infinity,minHeight:72).padding(8)
+            .contentShape(RoundedRectangle(cornerRadius:18))
             .background(MessiDesign.panel,in:RoundedRectangle(cornerRadius:18))
             .overlay(RoundedRectangle(cornerRadius:18).stroke(tint.opacity(0.65),lineWidth:1.2))
     }

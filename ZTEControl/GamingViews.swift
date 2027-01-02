@@ -276,6 +276,7 @@ private struct GamingStatsGrid: View {
             .overlay(RoundedRectangle(cornerRadius: 12)
                 .stroke(MessiDesign.cardBorder, lineWidth: 1))
             .accessibilityElement(children: .combine)
+            .accessibilityLabel("\(title): \(gamingNumber(value)) \(unit)")
     }
     private func countStat(_ value: String, _ title: String) -> some View {
         VStack(spacing: 2) {
@@ -289,6 +290,7 @@ private struct GamingStatsGrid: View {
             .overlay(RoundedRectangle(cornerRadius: 12)
                 .stroke(MessiDesign.cardBorder, lineWidth: 1))
             .accessibilityElement(children: .combine)
+            .accessibilityLabel("\(title): \(value)")
     }
 }
 
@@ -638,6 +640,11 @@ struct GamingPingView: View {
                 .onChange(of: label) { [old = label] new in
                     if new.count > 40 { label = old }
                 }
+            if label.count >= 40 {
+                Text("بلغت الحد الأقصى لوصف التجربة (40 حرفًا).")
+                    .font(.caption2).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if gaming.activity == .ping, gaming.resultOrigin == .ping {
                 ProgressView(value: Double(gaming.samples.count),
                              total: Double(GamingCatalog.sampleCount))
@@ -714,7 +721,7 @@ struct GamingPingView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("gaming-relay-message")
             }
-        }
+        }.announceChanges(of: gaming.relayMessage)
     }
     private var relayLockText: String {
         if gaming.busy { return gaming.activity.label + "؛ انتظر انتهاءه." }
@@ -776,6 +783,7 @@ struct GamingPingView: View {
                     .environment(\.layoutDirection, .leftToRight)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .textSelection(.enabled)
+                    .accessibilityLabel("رابط المصدر: " + url)
             }
         }
     }
@@ -826,6 +834,7 @@ struct GamingPingView: View {
                                 .font(.caption.monospacedDigit())
                                 .fixedSize(horizontal: false, vertical: true)
                         }.frame(minHeight: 44)
+                            .accessibilityElement(children: .combine)
                     }
                 } else {
                     Text("لا قياسات متماثلة كافية للمقارنة بعد؛ المقارنة لا تخلط ألعابًا أو وجهات أو طرقًا مختلفة.")
@@ -1037,6 +1046,8 @@ struct GamingServersView: View {
             measureButton(target: GamingCatalog.cloudflareNearest,
                           title: "قياس أقرب نقطة إليّ الآن",
                           identifier: "servers-measure-nearest-city")
+            GamingLockReason(store: store, gaming: gaming,
+                             suffix: "servers-city")
         }.gamingTile(tint: MessiDesign.blue, selected: true)
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("servers-city-detail")
@@ -1219,7 +1230,7 @@ struct GamingSpeedtestView: View {
                         .position(by: .value("الاتجاه", "رفع"))
                 }
             }
-        }.frame(height: 130).chartYAxisLabel("Mbps")
+        }.frame(height: 130).chartXAxisLabel("الاختبار").chartYAxisLabel("Mbps")
             .chartForegroundStyleScale(scale)
             .environment(\.layoutDirection, .leftToRight)
             .accessibilityLabel("رسم سجل قياسات السرعة، تحميل ورفع")
@@ -1232,9 +1243,11 @@ struct GamingSpeedtestView: View {
                 speedRowContent(record, horizontal: false)
             }
                 .frame(minHeight: 44)
+                .accessibilityElement(children: .combine)
         } else {
             HStack(spacing: 8) { speedRowContent(record, horizontal: true) }
                 .frame(minHeight: 44)
+                .accessibilityElement(children: .combine)
         }
     }
 
@@ -1316,5 +1329,6 @@ struct GamingSpeedtestView: View {
             .overlay(RoundedRectangle(cornerRadius: 12)
                 .stroke(MessiDesign.cardBorder, lineWidth: 1))
             .accessibilityElement(children: .combine)
+            .accessibilityLabel("\(title): \(gamingNumber(value)) \(unit)")
     }
 }
