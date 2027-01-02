@@ -50,6 +50,7 @@ enum Credentials {
         // accessibility unless the update sets it again.
         let result = SecItemUpdate(base as CFDictionary,
                                    [kSecValueData as String: data,
+                                    kSecAttrSynchronizable as String: false,
                                     kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly] as CFDictionary)
         if result == errSecSuccess { return true }
         guard result == errSecItemNotFound else { return false }
@@ -149,16 +150,47 @@ enum FixtureClock {
     @Published private(set) var gameRecords = [GameRecord]()
     private var measuringContext: GameContext?
     private var historyKey: String? { connected.map { "gaming.v1." + $0.id.uuidString } }
-    func clearGames() {
+    @discardableResult
+    func clearGames() -> Bool {
+        guard !gamingBusy, !probing else { return false }
         gameRecords = []
         if let historyKey { UserDefaults.standard.removeObject(forKey:historyKey) }
+        return true
     }
-    private func saveGame(_ record:GameRecord) {
-        guard let historyKey else { return }
-        gameRecords = Array(([record] + gameRecords).prefix(50))
-        if let data = try? JSONEncoder().encode(gameRecords) { UserDefaults.standard.set(data,forKey:historyKey) }
+    /// Returns false instead of silently dropping the record when
+    /// there is no router profile to save under or encoding fails,
+    /// so callers never announce a save that did not happen.
+    @discardableResult
+    func saveGame(_ record:GameRecord) -> Bool {
+        guard let historyKey else { return false }
+        let updated = Array(([record.scrubbed] + gameRecords.map(\.scrubbed)).prefix(50))
+        guard let data = try? JSONEncoder().encode(updated) else { return false }
+        gameRecords = updated
+        UserDefaults.standard.set(data,forKey:historyKey)
+        return true
     }
     private var scanStartedAt: Date?
+    /// Set by GamingStore while a gaming/speed measurement runs, so the
+    /// legacy probe and the new engine can never saturate Wi-Fi together
+    /// and backgrounding/context changes stop both.
+    var gamingBusy = false
+    /// Router writes (and the read-only capability scan, which also
+    /// pauses polling) stop a running gaming measurement through
+    /// `pauseAdvanced`. That must never happen as a side effect of
+    /// confirming an unrelated write: entry points refuse while a
+    /// measurement runs and say so, so stopping the measurement is
+    /// the user's explicit choice first.
+    var gamingWriteBlockMessage: String? {
+        gamingBusy
+            ? "لم يُرسل الطلب: قياس ألعاب أو سرعة جارٍ الآن وسيتوقف لو نُفّذ. أوقف القياس أولًا من شاشته ثم أعد التأكيد."
+            : nil
+    }
+    /// Called on every fresh telemetry publish while gamingBusy; the
+    /// gaming engine stops itself only if its captured radio context
+    /// no longer matches, mirroring the legacy probe guard above.
+    var gamingContextCheck: (@MainActor () -> Void)?
+    var gamingStop: (@MainActor () -> Void)?
+    var currentGameContext: GameContext? { GameContext(fields) }
     private var probeTask: Task<Void,Never>?
     private var probeGeneration = 0
     private var scanTask: Task<Void,Never>?
@@ -234,11 +266,11 @@ enum FixtureClock {
     // Recovery proof is an identity-verified info read plus a status
     // read whose loginfo is "ok" (or absent with identity proof in the
     // same refresh). A contrary loginfo reading publishes nothing and
-    // interrupts trust; the transport ends the session only on the
-    // third consecutive contrary polling reading, mirroring the web
+    // interrupts trust; the transport tolerates three contrary
+    // polling readings and ends the session on the fourth, mirroring the web
     // UI's counter, and every write re-verifies identity and session.
-    private func publishStatus(_ values:[String:String],at time:Date,started:Date? = nil,sessionProven:Bool = false) {
-        if sessionDenied(values) { interruptReading(); return }
+    private func publishStatus(_ values:[String:String],at time:Date,started:Date? = nil,sessionProven:Bool = false) -> Bool {
+        if sessionDenied(values) { interruptReading(); return false }
         switch trust {
         case .recovering:
             if sessionConfirmed(values) || sessionProven {
@@ -248,7 +280,7 @@ enum FixtureClock {
         case .checkContinuity:
             // The first regular poll after recovery must agree with its proof.
             if sessionConfirmed(values) { trust = .steady }
-            else { interruptReading(); return }
+            else { interruptReading(); return false }
         case .steady: break
         }
         fields = values; lastUpdate = time; lastReliableRead = time
@@ -267,6 +299,7 @@ enum FixtureClock {
         note(.status,.fresh)
         recordTelemetry(values,at:time,readStartedAt:started)
         message = readOnlyReason ?? (targetVerified ? "تم الاتصال" : "متصل · لم يتأكد طراز MC801A بعد")
+        return true
     }
     func observeWiFi(_ observation:WiFiObservation) {
         #if DEBUG && targetEnvironment(simulator)
@@ -410,9 +443,12 @@ enum FixtureClock {
         // the offline fixture returns, or fixture tests would
         // keep a previous run's favorites.
         if CommandLine.arguments.contains("-reset-saved-routers") {
-            for key in [storeKey,"favoriteLTE","favoriteNR","jointFavoriteLTE","jointFavoriteNR"] {
+            for key in [storeKey,"favoriteLTE","favoriteNR","jointFavoriteLTE","jointFavoriteNR","gaming.lastGame"] {
                 UserDefaults.standard.removeObject(forKey:key)
             }
+        }
+        if CommandLine.arguments.contains("-reset-gaming-last-game") {
+            UserDefaults.standard.removeObject(forKey:"gaming.lastGame")
         }
         // Reset before the first frame too: the dashboard's onAppear
         // reset let one professional-mode frame render first.
@@ -500,7 +536,12 @@ enum FixtureClock {
         if !password.isEmpty {
             guard Credentials.write(password, for: id) else { throw NSError(domain:"Keychain", code:1, userInfo:[NSLocalizedDescriptionKey:"تعذر حفظ كلمة المرور بأمان"]) }
         } else if Credentials.read(id) == nil { throw NSError(domain:"Keychain", code:2, userInfo:[NSLocalizedDescriptionKey:"أدخل كلمة مرور الإدارة"]) }
-        if existing?.address != normalized { UserDefaults.standard.removeObject(forKey:"gaming.v1." + id.uuidString) }
+        if existing?.address != normalized {
+            // A different address is a different router: its game
+            // history and speed records must not carry over.
+            UserDefaults.standard.removeObject(forKey:"gaming.v1." + id.uuidString)
+            UserDefaults.standard.removeObject(forKey:"speedtest.v1." + id.uuidString)
+        }
         if let i = profiles.firstIndex(where: { $0.id == id }) { profiles[i] = profile } else { profiles.append(profile) }
         persist()
         return profile
@@ -510,6 +551,9 @@ enum FixtureClock {
     }
     func remove(_ p: RouterProfile) async {
         guard !busy else { message = "عملية جارية الآن. انتظر انتهاءها ثم احذف الراوتر."; return }
+        if connected?.id == p.id, let block = gamingWriteBlockMessage {
+            message = block; return
+        }
         if connected?.id == p.id { await disconnect() }
         // The delete dialog promises the password goes too; if
         // Keychain refuses, keep the profile and say so instead of
@@ -519,9 +563,11 @@ enum FixtureClock {
             return
         }
         UserDefaults.standard.removeObject(forKey:"gaming.v1." + p.id.uuidString)
+        UserDefaults.standard.removeObject(forKey:"speedtest.v1." + p.id.uuidString)
         profiles.removeAll { $0.id == p.id }; persist()
     }
     func connect(_ p: RouterProfile) async {
+        if let block = gamingWriteBlockMessage { message = block; return }
         guard foreground, profiles.contains(p) else { return }
         guard !busy, !advancedInFlight else {
             message = "عملية جارية الآن. انتظر انتهاءها ثم اتصل."
@@ -567,18 +613,25 @@ enum FixtureClock {
             note(.connection,.connected)
             if let historyKey, let data = UserDefaults.standard.data(forKey:historyKey),
                let saved = try? JSONDecoder().decode([GameRecord].self,from:data) {
-                gameRecords = Array(saved.prefix(50))
+                // Scrub any relay address stored by older builds and
+                // rewrite the history without it.
+                gameRecords = Array(saved.prefix(50)).map(\.scrubbed)
+                if saved.contains(where:\.needsScrub),
+                   let cleaned = try? JSONEncoder().encode(gameRecords) {
+                    UserDefaults.standard.set(cleaned,forKey:historyKey)
+                }
             }
             message = "جارٍ قراءة الراوتر…"
             startPolling(immediate: true)
         } catch {
             guard epoch == original else { return }
-            message = error.localizedDescription
+            message = arabicErrorText(error)
             let state = DiagnosticState.from(error)
             note(.connection,state == .session ? .session : .disconnected)
         }
     }
     func disconnect() async {
+        if let block = gamingWriteBlockMessage { message = block; return }
         guard !busy else { message = "عملية جارية الآن. انتظر انتهاءها ثم افصل الاتصال."; return }
         busy = true; defer { busy = false }
         let original = epoch + 1
@@ -680,7 +733,7 @@ enum FixtureClock {
                 }
             }
             lastRequestMetrics = metrics
-            publishStatus(snapshot,at:receivedAt,started:readStartedAt,sessionProven:sessionProven)
+            _ = publishStatus(snapshot,at:receivedAt,started:readStartedAt,sessionProven:sessionProven)
             startPolling()
         } catch {
             let metrics = await current.metricsSnapshot()
@@ -729,6 +782,7 @@ enum FixtureClock {
             if request.both { combinedResult = text } else { bandResult = text }
         }
         let stale = "لم يُرسل الطلب: تغيّرت القراءة أو انتهت صلاحيتها. راجع الاختيار ثم أعد التأكيد."
+        if let block = gamingWriteBlockMessage { fail(block); return }
         guard let current = api, connected?.id == request.router, epoch == request.epoch else { fail(stale); return }
         guard ready else { fail("لم يُرسل الطلب: انتظر اكتمال قراءة حديثة من الراوتر، ثم أعد التأكيد."); return }
         let original = epoch
@@ -779,6 +833,7 @@ enum FixtureClock {
         }
     }
     func changeBands(nr: Bool, bands: Set<Int>, auto: Bool) async {
+        if let block = gamingWriteBlockMessage { bandResult = block; return }
         guard let current = api, canApply, !advancedInFlight else { bandResult = "انتظر اكتمال قراءة الجهاز، ثم أعد التأكيد."; return }
         guard !nr || !NRMaskReading(RadioSnapshot(fields:fields)).conflictDetected else {
             bandResult = "تعارضت قراءات وضع 5G أو قناعه. لم يُرسل الطلب."
@@ -811,7 +866,7 @@ enum FixtureClock {
                 // interrupted), never leave "checking support" on screen
                 // for a request that was not sent.
                 if original == epoch { await expireIfNeeded(error,on:current) }
-                bandResult = "لم يُرسل الطلب: " + error.localizedDescription
+                bandResult = "لم يُرسل الطلب: " + arabicErrorText(error)
                 note(.capability,DiagnosticState.from(error))
                 note(.bands,.blocked)
             }
@@ -833,7 +888,7 @@ enum FixtureClock {
             note(.bands,.accepted)
         } catch {
             await expireIfNeeded(error,on:current)
-            bandResult = "لم يتأكد تغيير الترددات: \(error.localizedDescription)"
+            bandResult = "لم يتأكد تغيير الترددات: \(arabicErrorText(error))"
             note(.bands,DiagnosticState.from(error))
         }
         fields = [:]; lastUpdate = nil
@@ -877,12 +932,13 @@ enum FixtureClock {
     /// Apply two independently-supported commands, not a fictional atomic EN-DC switch.
     /// Acknowledgments are shown separately and are not proof of radio attachment.
     func changeCombined(lte: Set<Int>, lteAuto: Bool, nr: Set<Int>, nrAuto: Bool) async {
+        if let block = gamingWriteBlockMessage { combinedResult = block; return }
         guard let current = api, canApply, !advancedInFlight else { combinedResult = "انتظر اكتمال قراءة الجهاز، ثم أعد التأكيد."; return }
         // Validate both selections before sending even the first request.
         do {
             _ = try RouterProtocol.lteMask(lte, auto: lteAuto)
             _ = try RouterProtocol.nrMask(nr, auto: nrAuto)
-        } catch { combinedResult = error.localizedDescription; return }
+        } catch { combinedResult = arabicErrorText(error); return }
         let radio = RadioSnapshot(fields:fields)
         guard !NRMaskReading(radio).conflictDetected else {
             combinedResult = "لم يُرسل الطلب. تعارضت قراءات وضع الشبكة أو قناع 5G."
@@ -923,7 +979,7 @@ enum FixtureClock {
             await expireIfNeeded(error,on:current)
             if current === api && epoch == startEpoch { fields = [:]; lastUpdate = nil }
             if current === api {
-                combinedResult = "لم يتأكد تغيير 4G؛ لم يُرسل أمر 5G. " + error.localizedDescription
+                combinedResult = "لم يتأكد تغيير 4G؛ لم يُرسل أمر 5G. " + arabicErrorText(error)
             }
             return
         }
@@ -944,7 +1000,7 @@ enum FixtureClock {
         } catch {
             await expireIfNeeded(error,on:current)
             if current === api {
-                combinedResult = "تم قبول أمر 4G؛ لم يتأكد أمر 5G. راجع الحالة قبل إعادة المحاولة. " + error.localizedDescription
+                combinedResult = "تم قبول أمر 4G؛ لم يتأكد أمر 5G. راجع الحالة قبل إعادة المحاولة. " + arabicErrorText(error)
             }
         }
         guard mayContinueAdvanced(current,epoch:startEpoch), !Task.isCancelled else { return }
@@ -953,12 +1009,14 @@ enum FixtureClock {
     }
     private func recordTelemetry(_ snapshot:[String:String], at date:Date, readStartedAt:Date? = nil) {
         updateBandVerification(snapshot)
-        if probing && measuringContext != GameContext(snapshot) {
+        if probing, let measuringContext,
+           GameContext(snapshot).map({ !measuringContext.materiallyMatches($0) }) ?? false {
             stopProbe()
             probeMessage = "تغيّر الوضع أو الحامل أثناء القياس. لم تُحفظ النتيجة."
         }
+        if gamingBusy { gamingContextCheck?() }
         cellLog.record(snapshot,at:date)
-        traffic.record(snapshot,at:date)
+        traffic.record(snapshot,at:date,updatePeaks:!gamingBusy)
         signalHistory.append(SignalSample(fields:snapshot,date:date))
         if signalHistory.count > 120 { signalHistory.removeFirst(signalHistory.count-120) }
         let reading = NeighborReading(fields:snapshot,at:date)
@@ -973,7 +1031,7 @@ enum FixtureClock {
         }
     }
     private func pauseAdvanced() {
-        traffic.pause(); stopProbe()
+        traffic.pause(); stopProbe(); gamingStop?()
         if scanUntil != nil {
             scanTask?.cancel(); scanTask = nil; scanStartedAt = nil; scanUntil = nil
             scanFinished = false
@@ -1090,21 +1148,29 @@ enum FixtureClock {
             administrationMessage = "تعذّرت قراءة إعدادات الإدارة. القيم السابقة تظل مؤرخة إن وجدت."
             await expireIfNeeded(error,on:current)
             guard current === api, foreground, epoch == original else { return }
-            if case RouterError.noSession = error { administrationMessage = error.localizedDescription }
+            if case RouterError.noSession = error { administrationMessage = arabicErrorText(error) }
         }
     }
     var canRestart:Bool { canApply && capabilities.reboot }
+    /// Why the advanced controls are disabled, or nil when they are
+    /// usable. One shared reason instead of silent grey buttons.
+    var applyHint:String? { blockedHint(before:"استخدام عناصر التحكم",restart:false) }
     var restartHint:String {
-        if connected == nil { return "اتصل بالراوتر أولًا قبل إعادة التشغيل" }
-        if capabilities.serviceRead == .expired { return ServiceRead.expired.label }
-        if needsRecoveryProof { return "يلزم تأكيد جلسة الإدارة قبل إعادة التشغيل" }
+        blockedHint(before:"إعادة التشغيل",restart:true)
+            ?? capabilities.restartEvidence + " · يلزم تأكيدك قبل الإرسال"
+    }
+    private func blockedHint(before:String,restart:Bool) -> String? {
+        if connected == nil { return "اتصل بالراوتر أولًا قبل " + before }
+        if restart && capabilities.serviceRead == .expired { return ServiceRead.expired.label }
+        if needsRecoveryProof { return "يلزم تأكيد جلسة الإدارة قبل " + before }
         if !targetVerified { return "يلزم تأكيد طراز MC801A" }
-        if !capabilities.reboot { return capabilities.restartEvidence }
+        if restart && !capabilities.reboot { return capabilities.restartEvidence }
         if busy || refreshing { return "انتظر انتهاء العملية الجارية" }
         if !canApply { return "يلزم اتصال وقراءة حديثة قبل التأكيد" }
-        return capabilities.restartEvidence + " · يلزم تأكيدك قبل الإرسال"
+        return nil
     }
     func discoverAdvanced() async {
+        if let block = gamingWriteBlockMessage { advancedResult = block; return }
         guard let current = api, canApply, !Task.isCancelled else { return }
         let original = epoch; busy = true; stopPolling()
         // Polling stops for the scan, so scan/probe timers must not
@@ -1124,7 +1190,7 @@ enum FixtureClock {
             capabilities = detected
             advancedResult = detected.inspected
                 ? "اكتمل الفحص بالقراءة فقط. يلزم تأكيد كل أمر على حدة."
-                : RouterError.capabilityReadFailed.localizedDescription
+                : arabicErrorText(RouterError.capabilityReadFailed)
             note(.capability,detected.inspected ? .fresh : .incompleteEvidence)
         } catch {
             guard foreground, current === api, original == epoch else { return }
@@ -1135,12 +1201,12 @@ enum FixtureClock {
             if case RouterError.noSession = error { capabilities.serviceRead = .expired }
             await expireIfNeeded(error,on:current)
             guard foreground, current === api, original == epoch else { return }
-            advancedResult = error.localizedDescription
+            advancedResult = arabicErrorText(error)
             note(.capability,DiagnosticState.from(error))
         }
     }
     func runProbe(_ kind:ProbeKind = .icmp,label:String = "") {
-        guard ready, !probing else { return }
+        guard ready, !probing, !gamingBusy else { return }
         measuringContext = GameContext(fields)
         probeSamples = []; probing = true; probeKind = kind; probeMessage = ""
         probeGeneration += 1
@@ -1175,7 +1241,11 @@ enum FixtureClock {
                     case .reply(let ms): value = ms
                     case .timeout: value = nil
                     case .unavailable:
+                        // Partial samples are not a result.
+                        self.probeSamples = []
                         self.probeMessage = kind == .tcp ? "اتصال TCP غير متاح، لم يُحسب كفقد." : "لم يتمكن الجهاز من إرسال أو استقبال ICMP. استخدم TCP للمقارنة."
+                        self.finishProbe(generation); return
+                    case .cancelled:
                         self.finishProbe(generation); return
                     }
                 }
@@ -1188,12 +1258,15 @@ enum FixtureClock {
                 #endif
             }
             guard !Task.isCancelled, self.epoch == original && self.probeGeneration == generation else { self.finishProbe(generation); return }
-            guard self.ready, self.measuringContext == GameContext(self.fields) else {
+            guard self.ready,
+                  GameContext(self.fields).map({ self.measuringContext?.materiallyMatches($0) ?? true }) ?? (self.measuringContext == nil) else {
                 self.stopProbe()
                 self.probeMessage = "تعذّر تأكيد الحالة النهائية."
                 return
             }
-            self.saveGame(GameRecord(kind:kind,context:self.measuringContext,label:label,samples:self.probeSamples))
+            if !self.saveGame(GameRecord(kind:kind,context:self.measuringContext,label:label,samples:self.probeSamples)) {
+                self.probeMessage = "اكتمل القياس لكن تعذّر حفظه في سجل هذا الراوتر."
+            }
             if kind == .icmp && self.probeSamples.compactMap({$0}).isEmpty {
                 self.probeMessage = "لم تصل ردود ICMP؛ قد يحجبها المشغل أو الوجهة."
             }
@@ -1250,7 +1323,7 @@ enum FixtureClock {
                 } catch {
                     guard current === api else { return }
                     await endSession(current,expired:true)
-                    message = error.localizedDescription
+                    message = arabicErrorText(error)
                     return
                 }
             }
@@ -1300,12 +1373,12 @@ enum FixtureClock {
                 await expireIfNeeded(cause,on:current)
             }
             guard failure?.dispatched == true else {
-                restartResult = "لم يُرسل طلب إعادة التشغيل: " + cause.localizedDescription
+                restartResult = "لم يُرسل طلب إعادة التشغيل: " + arabicErrorText(cause)
                 note(.restart,state == .session || state == .unannounced ? state : .blocked)
                 return
             }
             if state == .session || state == .refused || cause is CancellationError {
-                restartResult = cause.localizedDescription
+                restartResult = arabicErrorText(cause)
                 note(.restart,state)
                 return
             }
@@ -1355,7 +1428,9 @@ enum FixtureClock {
                 details = observed
                 // Identity matched the pre-restart router above and the
                 // status read carried no explicit session denial.
-                publishStatus(values,at:time,sessionProven:true)
+                // A contrary loginfo makes publishStatus refuse and
+                // interrupt; announcing a return then would be false.
+                guard publishStatus(values,at:time,sessionProven:true) else { continue }
                 restartResult = "عادت قراءة الراوتر بعد انقطاع الاتصال."
                 note(.restart,.returned)
                 return
@@ -1389,6 +1464,10 @@ enum FixtureClock {
     }
 
     func applyAdvanced(_ command:AdvancedCommand, router:UUID, confirmedEpoch:Int, observedLTE:String? = nil, observedNeighbor:String? = nil, nrSource:NRLockSource? = nil) async {
+        if let block = gamingWriteBlockMessage {
+            advancedResult = block
+            return
+        }
         // Reserve the operation from entry: discovery/re-read below
         // must not let another write start and finish in between.
         guard !advancedInFlight else {
@@ -1432,10 +1511,10 @@ enum FixtureClock {
         }
         var observedNR:NRLockTarget?
         if case .nrCell(let pci,let channel,let band,_,false) = command {
-            guard let nrSource else { advancedResult = RouterError.changedNRCell.localizedDescription; return }
+            guard let nrSource else { advancedResult = arabicErrorText(RouterError.changedNRCell); return }
             if case .current(let target) = nrSource {
                 guard NRLockTarget(fields) == target, target.matches(pci:pci,channel:channel,band:band) else {
-                    advancedResult = RouterError.changedNRCell.localizedDescription
+                    advancedResult = arabicErrorText(RouterError.changedNRCell)
                     return
                 }
                 observedNR = target
@@ -1474,7 +1553,7 @@ enum FixtureClock {
             // defer restarts polling, so a poll refresh can already
             // be running; wait for it instead of failing the guard.
             for _ in 0..<2 {
-                while refreshing, current === api, connected?.id == router {
+                while refreshing || busy, current === api, connected?.id == router {
                     do { try await Task.sleep(for:.milliseconds(80)) } catch { break }
                 }
                 if canApply || current !== api || connected?.id != router { break }
@@ -1495,7 +1574,7 @@ enum FixtureClock {
         if case .nrCell(let pci,let channel,let band,_,false) = command,
            case .current(let target) = nrSource,
            NRLockTarget(fields) != target || !target.matches(pci:pci,channel:channel,band:band) {
-            advancedResult = RouterError.changedNRCell.localizedDescription
+            advancedResult = arabicErrorText(RouterError.changedNRCell)
             return
         }
         let snapshot = PreviousSettings(router:device,epoch:epoch,fields:fields)
@@ -1603,7 +1682,7 @@ enum FixtureClock {
         } catch {
             await expireIfNeeded(error,on:current)
             if current === api {
-                advancedResult = "لم يتأكد الطلب: " + error.localizedDescription
+                advancedResult = "لم يتأكد الطلب: " + arabicErrorText(error)
             }
         }
         if lastAdvancedCommand != nil { fields = [:]; lastUpdate = nil }

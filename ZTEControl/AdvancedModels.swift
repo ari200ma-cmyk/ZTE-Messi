@@ -24,10 +24,23 @@ enum RadioNumber {
 /// Honest display text for raw router fields: an empty operator is
 /// absent, and a non-numeric temperature field is not a temperature.
 enum RouterFieldText {
+    /// Router-reported text is untrusted display data wherever it
+    /// lands (home provider title, settings rows): strip control
+    /// and bidi characters so it cannot reorder the UI around it,
+    /// and cap its length like administration DetailRow values.
+    static func displayText(_ raw:String?) -> String? {
+        guard let raw else { return nil }
+        let bidi:Set<UInt32> = [0x061C,0x200E,0x200F,0x202A,0x202B,0x202C,0x202D,0x202E,0x2066,0x2067,0x2068,0x2069]
+        let scalars = raw.unicodeScalars.filter {
+            !CharacterSet.controlCharacters.contains($0) && !bidi.contains($0.value)
+        }
+        let result = String(String.UnicodeScalarView(scalars))
+            .trimmingCharacters(in:.whitespacesAndNewlines)
+        return result.isEmpty ? nil : String(result.prefix(100))
+    }
     static func provider(_ fields:[String:String]) -> String? {
         [fields["network_provider_fullname"],fields["network_provider"]]
-            .compactMap { $0?.trimmingCharacters(in:.whitespacesAndNewlines) }
-            .first { !$0.isEmpty }
+            .compactMap { displayText($0) }.first
     }
     static func temperature(_ raw:String?) -> String? {
         RadioNumber.double(raw,range:-20...120).map { technicalNumber($0) + " °C" }
@@ -45,6 +58,99 @@ enum RouterFieldText {
         default: return nil
         }
     }
+    // Raw router enum fields, translated like roaming/modemState:
+    // a known value becomes Arabic, anything else is absent ("—")
+    // rather than leaking firmware vocabulary into the UI.
+    private static func normalized(_ raw:String?) -> String? {
+        guard let value = raw?.trimmingCharacters(in:.whitespacesAndNewlines).lowercased(),
+              !value.isEmpty else { return nil }
+        return value
+    }
+    static func pppStatus(_ raw:String?) -> String? {
+        switch normalized(raw) {
+        case "ppp_connected","connected": return "متصل"
+        case "ppp_disconnected","disconnected": return "غير متصل"
+        case "ppp_connecting","connecting": return "جارٍ الاتصال"
+        case "ppp_disconnecting","disconnecting": return "جارٍ قطع الاتصال"
+        default: return nil
+        }
+    }
+    static func dnsMode(_ raw:String?) -> String? {
+        switch normalized(raw) {
+        case "auto": return "تلقائي"
+        case "manual": return "يدوي"
+        default: return nil
+        }
+    }
+    static func networkType(_ raw:String?) -> String? {
+        switch normalized(raw)?.uppercased() {
+        case "LTE","4G","ONLY_LTE","4G LTE": return "الجيل الرابع (4G)"
+        case "LTE+","4G+","LTE-A","LTE_CA": return "الجيل الرابع المتقدم (4G+)"
+        case "SA","NR5G-SA","NR5G_SA","5G-SA","5G SA","5G_SA","SA-5G","NR-SA","5GSA":
+            return "الجيل الخامس المستقل (5G SA)"
+        case "ENDC","EN-DC","LTE-NSA","5G NSA","5G_NSA","5G-NSA","NR5G-NSA","NR5G_NSA","NSA",
+             "LTE+NR","LTE+5G","LTE+NR5G","4G+5G","5G+4G","NSA-5G","5GNSA","NR-NSA","LTE/NR","5G/LTE":
+            return "الجيل الخامس غير المستقل (5G NSA)"
+        case "5G","NR5G","NR": return "الجيل الخامس (5G)"
+        case "5G+": return "الجيل الخامس (5G+)"
+        case "WCDMA","3G","UMTS","HSPA","HSPA+","ONLY_WCDMA": return "الجيل الثالث (3G)"
+        case "GSM","EDGE","2G","ONLY_GSM": return "الجيل الثاني (2G)"
+        case "NO_SERVICE","NO SERVICE": return "لا خدمة"
+        case "DISCONNECTED","OFFLINE": return "غير متصل"
+        case "SEARCHING": return "جارٍ البحث عن شبكة"
+        default: return nil
+        }
+    }
+    static func connectionMode(_ raw:String?) -> String? {
+        switch normalized(raw) {
+        case "auto_dial","auto": return "اتصال تلقائي"
+        case "manual_dial","manual": return "اتصال يدوي"
+        default: return nil
+        }
+    }
+    static func apnMode(_ raw:String?) -> String? {
+        switch normalized(raw) {
+        case "auto": return "تلقائي"
+        case "manual": return "يدوي"
+        default: return nil
+        }
+    }
+    static func wifiCoverage(_ raw:String?) -> String? {
+        switch normalized(raw) {
+        case "short","short_mode": return "تغطية قصيرة"
+        case "normal","normal_mode": return "تغطية عادية"
+        case "long","long_mode": return "تغطية طويلة"
+        default: return nil
+        }
+    }
+    static func nrCellLock(_ raw:String?) -> String? {
+        guard let raw else { return nil }
+        let parts = raw.split(separator:",",omittingEmptySubsequences:false)
+            .map { Int($0.trimmingCharacters(in:.whitespacesAndNewlines)) }
+        guard parts.count == 4, let pci = parts[0], let channel = parts[1],
+              let band = parts[2], let scs = parts[3] else { return nil }
+        if pci == 0 && channel == 0 && band == 0 && scs == 0 { return "لا قفل" }
+        guard (0...1007).contains(pci), (1...3279165).contains(channel),
+              (1...1024).contains(band), [15,30,60,120,240].contains(scs) else { return nil }
+        return "مقفل · PCI \(pci) · ARFCN \(channel) · n\(band) · SCS \(scs)"
+    }
+    /// PDP type is a firmware enum (IP / IPv6 / IPv4v6), never shown
+    /// raw: a known value becomes Arabic, anything else is absent.
+    static func pdpType(_ raw:String?) -> String? {
+        switch normalized(raw)?.replacingOccurrences(of:" ",with:"") {
+        case "ip","ipv4": return "IPv4 فقط"
+        case "ipv6": return "IPv6 فقط"
+        case "ipv4v6","ipv4/ipv6","ipv4+ipv6": return "IPv4 وIPv6 معًا"
+        default: return nil
+        }
+    }
+    static func wanMode(_ raw:String?) -> String? {
+        switch normalized(raw)?.uppercased() {
+        case "LTE_BRIDGE": return "وضع الجسر"
+        case "PPP": return "وضع الراوتر (PPP)"
+        default: return nil
+        }
+    }
 }
 
 struct TrafficMeter {
@@ -58,7 +164,7 @@ struct TrafficMeter {
     private(set) var monthlyRX: UInt64?
     private(set) var monthlyTX: UInt64?
     private(set) var sessionSeconds: UInt64?
-    mutating func record(_ f: [String:String], at date: Date) {
+    mutating func record(_ f: [String:String], at date: Date, updatePeaks: Bool = true) {
         let rx = RadioNumber.uint(f["realtime_rx_bytes"])
         let tx = RadioNumber.uint(f["realtime_tx_bytes"])
         sessionRX = rx; sessionTX = tx
@@ -76,8 +182,11 @@ struct TrafficMeter {
             }
         }
         previous = (date,rx,tx)
-        if let down { peakDown = max(peakDown ?? down,down) }
-        if let up { peakUp = max(peakUp ?? up,up) }
+        // Peaks describe ordinary use; a gaming/speed measurement
+        // saturates the link on purpose and must not become the
+        // stored peak (the caller passes updatePeaks: false then).
+        if updatePeaks, let down { peakDown = max(peakDown ?? down,down) }
+        if updatePeaks, let up { peakUp = max(peakUp ?? up,up) }
     }
     private static func rate(before: UInt64?, after: UInt64?, elapsed: Double) -> Double? {
         guard let before, let after, after >= before else { return nil }
@@ -198,7 +307,11 @@ struct NeighborCell: Identifiable, Equatable {
             let id = "\(channel)-\(pci)"
             // Duplicate rows for one identity merge conservatively:
             // either flag on any row stays set (OR).
-            guard let cell = Self(pci:pci,channel:channel,rsrp:rsrp,rsrq:rsrq,
+            // A later unverified duplicate must not erase a
+            // documented measurement for the same identity.
+            let keepRSRP = unverified ? (cells[id]?.rsrp ?? rsrp) : rsrp
+            let keepRSRQ = unverified ? (cells[id]?.rsrq ?? rsrq) : rsrq
+            guard let cell = Self(pci:pci,channel:channel,rsrp:keepRSRP,rsrq:keepRSRQ,
                                   hasUnverifiedFormat:unverified || cells[id]?.hasUnverifiedFormat == true,
                                   pciRadixAmbiguous:ambiguous || cells[id]?.pciRadixAmbiguous == true) else { continue }
             cells[id] = cell
@@ -903,6 +1016,10 @@ struct RouterCapabilities {
     func merged(with newer:RouterCapabilities) -> RouterCapabilities {
         if newer.inspected { return newer }
         var result = self
+        // Capabilities proven earlier survive, but this scan did
+        // not complete: claiming inspected would announce a
+        // complete scan that never finished.
+        result.inspected = false
         result.lteBands = lteBands || newer.lteBands
         result.nrBands = nrBands || newer.nrBands
         result.modeCommand = modeCommand || newer.modeCommand
@@ -1189,7 +1306,7 @@ struct DNSSetting {
         // to accept. The reported IPv6 mode must still be known so
         // the confirmation can state what will change.
         let mode6 = f["ipv6_dns_mode"]?.trimmingCharacters(in:.whitespacesAndNewlines).lowercased()
-        guard mode6 == nil || ["auto","manual"].contains(mode6!) else { return nil }
+        guard let mode6, ["auto","manual"].contains(mode6) else { return nil }
         var body = ["goformId":"ROUTER_DNS_SETTING","dns_mode":mode,"ipv6_dns_mode":mode]
         if !dns.automatic {
             // Manual IPv4 always carries its pair, as in the
@@ -1223,7 +1340,7 @@ struct ProbeSummary {
     // Records decoded from storage are not trusted: impossible
     // samples (negative, non-finite, huge) become gaps so they
     // cannot produce inf or negative averages.
-    private var cleaned: [Double?] {
+    var cleaned: [Double?] {
         samples.prefix(50).map { value in
             guard let value, value.isFinite, (0...10_000).contains(value) else { return nil }
             return value
@@ -1246,6 +1363,28 @@ struct ProbeSummary {
     var failurePercent: Double? {
         cleaned.isEmpty ? nil : 100*Double(cleaned.filter{$0 == nil}.count)/Double(cleaned.count)
     }
+    /// Packet loss is the timeout share; `unavailable` probes abort the
+    /// run and never enter the sample list, so they cannot inflate it.
+    var packetLossPercent: Double? { failurePercent }
+    var received: Int { cleaned.compactMap { $0 }.count }
+    var sent: Int { cleaned.count }
+    private var sorted: [Double] { cleaned.compactMap { $0 }.sorted() }
+    var minimum: Double? { sorted.first }
+    var maximum: Double? { sorted.last }
+    var median: Double? {
+        let values = sorted
+        guard !values.isEmpty else { return nil }
+        let middle = values.count / 2
+        return values.count % 2 == 1 ? values[middle]
+            : (values[middle - 1] + values[middle]) / 2
+    }
+    /// Nearest-rank P95: the value at ceil(0.95 * n), 1-based.
+    var p95: Double? {
+        let values = sorted
+        guard !values.isEmpty else { return nil }
+        let rank = Int((0.95 * Double(values.count)).rounded(.up))
+        return values[min(values.count, max(1, rank)) - 1]
+    }
 }
 
 struct AuditSelection: Equatable {
@@ -1262,7 +1401,18 @@ struct AuditSelection: Equatable {
 enum AdvancedCommand: Equatable, Identifiable {
     case mode(NetworkMode), dns(DNSChoice), lteCell(Int,Int,Bool), nrCell(Int,Int,Int,Int,Bool)
     case bridge(Bool), wan(Bool), reboot, resetBands
-    var id: String { title }
+    var id: String {
+        switch self {
+        case .mode(let mode): return "mode-" + mode.rawValue
+        case .dns(let dns): return "dns-" + (dns.automatic ? "auto" : dns.primary + "/" + dns.secondary)
+        case .lteCell(let pci,let channel,let clear): return "lteCell-\(pci)-\(channel)-\(clear)"
+        case .nrCell(let a,let b,let c,let d,let clear): return "nrCell-\(a)-\(b)-\(c)-\(d)-\(clear)"
+        case .bridge(let on): return "bridge-\(on)"
+        case .wan(let on): return "wan-\(on)"
+        case .reboot: return "reboot"
+        case .resetBands: return "resetBands"
+        }
+    }
     var title: String {
         switch self {
         case .mode(let mode): return "تغيير الوضع إلى " + mode.title
@@ -1280,11 +1430,11 @@ enum AdvancedCommand: Equatable, Identifiable {
         case .lteCell(let pci,let channel,let clear):
             return (clear ? "" : "PCI \(pci) · EARFCN \(channel)\n") + "قد ينقطع الاتصال وقد يحتاج الفيرموير إعادة التشغيل أو إعادة ضبط الراوتر لإلغاء القفل. لن تتم إعادة التشغيل تلقائيًا."
         case .nrCell(let pci,let channel,let band,let scs,let clear):
-            return (clear ? "" : "PCI \(pci) · ARFCN \(channel) · n\(band) · SCS \(scs)\n") + "قد يؤدي قفل الخلية إلى انقطاع الاتصال. تأكد من القيم ودعم إصدار الفيرموير."
+            return (clear ? "" : "PCI \(pci) · ARFCN \(channel) · n\(band) · SCS \(scs)\n") + "قد يؤدي قفل الخلية إلى انقطاع الاتصال. تأكد من القيم ودعم إصدار الفيرموير. أمر قفل 5G مذكور في ملفات الواجهة، غير مؤكد على الجهاز بعد."
         case .dns(let dns):
-            return (dns.automatic ? "DNS التلقائي" : dns.primary + (dns.secondary.isEmpty ? "" : " / " + dns.secondary)) + "\nيُرسل بأمر DNS المباشر المثبت في واجهة الراوتر. وضع IPv6 يتبع اختيارك كما في واجهة الراوتر: اليدوي يُبقي زوج IPv6 المبلّغ كما هو، والتلقائي يجعل IPv6 تلقائيًا أيضًا. قد ينقطع الإنترنت مؤقتًا."
+            return (dns.automatic ? "DNS التلقائي" : dns.primary + (dns.secondary.isEmpty ? "" : " / " + dns.secondary)) + "\nيُرسل بأمر DNS المباشر المذكور في ملفات واجهة الراوتر، غير مؤكد على الجهاز بعد. وضع IPv6 يتبع اختيارك كما في واجهة الراوتر: اليدوي يُبقي زوج IPv6 المبلّغ كما هو، والتلقائي يجعل IPv6 تلقائيًا أيضًا. قد ينقطع الإنترنت مؤقتًا."
         case .bridge:
-            return "قد تفقد الوصول إلى الراوتر وتحتاج اتصال Ethernet لتعيد وضع الراوتر. لا تستخدمه دون معرفة طريقة الاستعادة."
+            return "قد تفقد الوصول إلى الراوتر وتحتاج اتصال Ethernet لتعيد وضع الراوتر. لا تستخدمه دون معرفة طريقة الاستعادة. وضع الجسر مذكور في ملفات الواجهة، غير مؤكد على الجهاز بعد."
         case .resetBands:
             return "يُطبّق قناع التلقائي المعروف لهذا التطبيق على 4G ثم 5G بأمرين مستقلين؛ ليست قائمة قدرات مؤكدة للفيرموير. قد ينقطع الإنترنت."
         case .reboot: return "سينقطع اتصال جميع الأجهزة مؤقتًا. يتابع التطبيق عودة القراءة بعد طلب واحد، وقد تحتاج إلى إعادة الاتصال يدويًا."

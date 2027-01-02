@@ -23,3 +23,21 @@ xcuserdata/
 # Editor / tooling
 *.swp
 *~
+
+# Signing secrets — never commit
+*.p8
+*.p12
+*.mobileprovision
+AuthKey_*
+.env
+.env.*
+!.env.example
+*.cer
+*.key
+*.pem
+*.provisionprofile
+
+# Local workflow outputs
+build-ui/
+ui-results/
+*.xcresult

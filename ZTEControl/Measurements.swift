@@ -119,6 +119,32 @@ struct GameContext: Codable, Equatable {
     let carriers: [String]
     let evidenceVersion: Int?
     var verified: Bool { evidenceVersion == 1 }
+    init(mode: String, carriers: [String], evidenceVersion: Int?) {
+        self.mode = mode; self.carriers = carriers
+        self.evidenceVersion = evidenceVersion
+    }
+    /// Material equality for guarding a running measurement: the
+    /// primary carrier(s) and the network mode must stay, but a
+    /// secondary CA carrier appearing or dropping (and the LTE/LTE+
+    /// label flipping with it) is routine aggregation churn, not a
+    /// different measurement context. Full equality kept cancelling
+    /// long measurements for that churn alone. Saved-record
+    /// comparability still uses full equality.
+    func materiallyMatches(_ other: GameContext) -> Bool {
+        func normalizedMode(_ mode: String) -> String {
+            var text = mode
+            for (ca, plain) in [("LTE+", "LTE"), ("4G+", "4G"), ("5G+", "5G"),
+                                ("LTE_CA", "LTE"), ("LTE-A", "LTE"), ("LTE CA", "LTE")] {
+                text = text.replacingOccurrences(of: ca, with: plain)
+            }
+            return text
+        }
+        let mine = carriers.filter { $0.hasPrefix("P/") }
+        let theirs = other.carriers.filter { $0.hasPrefix("P/") }
+        guard !mine.isEmpty, !theirs.isEmpty else { return self == other }
+        return normalizedMode(mode) == normalizedMode(other.mode)
+            && mine.sorted() == theirs.sorted()
+    }
     init?(_ fields:[String:String]) {
         let radio = RadioSnapshot(fields:fields)
         let active = MeasuredCell.current(fields).filter(\.active)
@@ -164,25 +190,113 @@ struct GameRecord: Identifiable, Codable {
     let context: GameContext?
     let label: String
     let samples: [Double?]
+    // Gaming metadata, optional so gaming.v1 records written before
+    // the catalog existed still decode (synthesized Codable uses
+    // decodeIfPresent for optionals).
+    let serverID: String?
+    let serverTitle: String?
+    let gameTitle: String?
+    let cityTitle: String?
+    let targetKind: GamingTargetKind?
     init(kind:ProbeKind,context:GameContext?,label:String,samples:[Double?]) {
         id = UUID()
         date = Date()
-        target = kind == .icmp ? "1.1.1.1" : "1.1.1.1:443"
+        // Endpoint as probed: ICMP has no port, UDP DNS is 53.
+        target = kind == .icmp ? "1.1.1.1"
+            : kind == .udpDNS ? "1.1.1.1:53" : "1.1.1.1:443"
         self.kind = kind
         self.context = context
         self.label = String(label.trimmingCharacters(in:.whitespacesAndNewlines).prefix(40))
         self.samples = samples
+        serverID = nil; serverTitle = nil; gameTitle = nil
+        cityTitle = nil; targetKind = nil
+    }
+    init(target:GamingTarget,kind:ProbeKind,context:GameContext?,label:String,samples:[Double?]) {
+        id = UUID()
+        date = Date()
+        self.kind = kind
+        self.context = context
+        self.label = String(label.trimmingCharacters(in:.whitespacesAndNewlines).prefix(40))
+        self.samples = samples
+        gameTitle = target.game?.title
+        cityTitle = target.city?.title ?? (target.kind == .valveRelay && Self.valvePop(fromID: target.id) == "fuj" ? "الفجيرة" : nil)
+        targetKind = target.kind
+        if target.kind == .valveRelay {
+            // Valve relay addresses are fetched live and promised
+            // never stored: keep only the pop (dxb/fuj) so records
+            // stay comparable without persisting the address.
+            let pop = Self.valvePop(fromID: target.id)
+            let popTitle = target.city?.title ?? Self.valvePopTitle(pop)
+            self.target = "وسيط Valve (\(popTitle)) — العنوان لا يُخزَّن"
+            serverID = "valve-\(pop)"
+            serverTitle = "وسيط Valve — \(popTitle)"
+        } else {
+            self.target = target.endpointDescription(method: kind)
+            serverID = target.id
+            serverTitle = target.title
+        }
+    }
+    private init(id:UUID,date:Date,target:String,kind:ProbeKind,context:GameContext?,
+                 label:String,samples:[Double?],serverID:String?,serverTitle:String?,
+                 gameTitle:String?,cityTitle:String?,targetKind:GamingTargetKind?) {
+        self.id = id; self.date = date; self.target = target; self.kind = kind
+        self.context = context; self.label = label; self.samples = samples
+        self.serverID = serverID; self.serverTitle = serverTitle
+        self.gameTitle = gameTitle; self.cityTitle = cityTitle
+        self.targetKind = targetKind
+    }
+    static func valvePop(fromID id:String) -> String {
+        let parts = id.split(separator:"-")
+        return parts.count >= 2 ? String(parts[1]) : "relay"
+    }
+    /// Display name for a relay pop; the raw code stays only in
+    /// serverID, never in text the user reads.
+    static func valvePopTitle(_ pop:String) -> String {
+        switch pop {
+        case "dxb": return "دبي"
+        case "fuj": return "الفجيرة"
+        default: return "نقطة ترحيل"
+        }
+    }
+    /// Records written before the no-store rule may carry a relay
+    /// address in target/serverID/serverTitle; scrubbing removes it
+    /// while keeping the pop identity for comparison.
+    var scrubbed: GameRecord {
+        guard targetKind == .valveRelay else { return self }
+        let pop = serverID.map(Self.valvePop(fromID:)) ?? "relay"
+        let popTitle = cityTitle ?? Self.valvePopTitle(pop)
+        let cleanTarget = "وسيط Valve (\(popTitle)) — العنوان لا يُخزَّن"
+        let cleanID = "valve-\(pop)"
+        let cleanTitle = "وسيط Valve — \(popTitle)"
+        guard target != cleanTarget || serverID != cleanID
+                || serverTitle != cleanTitle else { return self }
+        return GameRecord(id:id,date:date,target:cleanTarget,kind:kind,
+                          context:context,label:label,samples:samples,
+                          serverID:cleanID,serverTitle:cleanTitle,
+                          gameTitle:gameTitle,cityTitle:cityTitle,
+                          targetKind:targetKind)
+    }
+    var needsScrub: Bool {
+        scrubbed.target != target || scrubbed.serverID != serverID
+            || scrubbed.serverTitle != serverTitle
     }
     var summary: ProbeSummary { ProbeSummary(samples:samples) }
     func comparable(_ other:Self) -> Bool {
-        kind == other.kind && target == other.target && context?.verified == true && context == other.context &&
+        // Same game, same documented destination, same kind of
+        // target, same method, same sample count, same verified
+        // radio context. A region estimate to 1.1.1.1 must never
+        // rank against a game destination that shares the address.
+        kind == other.kind && target == other.target &&
+        serverID == other.serverID && gameTitle == other.gameTitle &&
+        targetKind == other.targetKind &&
+        context?.verified == true && context == other.context &&
         !samples.isEmpty && samples.count == other.samples.count
     }
     func ranked(_ records:[Self]) -> [Self] {
-        records.filter { comparable($0) && $0.summary.average != nil }.sorted {
+        records.filter { comparable($0) && $0.summary.median != nil }.sorted {
             let a = $0.summary, b = $1.summary
             if a.failurePercent != b.failurePercent { return (a.failurePercent ?? 100) < (b.failurePercent ?? 100) }
-            if a.average != b.average { return (a.average ?? .infinity) < (b.average ?? .infinity) }
+            if a.median != b.median { return (a.median ?? .infinity) < (b.median ?? .infinity) }
             return (a.jitter ?? .infinity) < (b.jitter ?? .infinity)
         }
     }

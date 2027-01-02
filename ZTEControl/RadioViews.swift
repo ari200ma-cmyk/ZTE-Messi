@@ -5,6 +5,41 @@ private func reading(_ value:Double?) -> String {
     value.map(technicalNumber) ?? "—"
 }
 
+/// Spoken carrier context shared by headers, tiles, and plots so a
+/// lone metric never floats without the carrier it belongs to.
+private func carrierContext(_ cell:MeasuredCell) -> String {
+    let generation: String = cell.nr ? "5G" : "4G"
+    let role: String = cell.secondary ? "ثانوي" : "رئيسي"
+    let activity: String = cell.active ? "نشط" : "لم يتأكد نشاطه"
+    let band: String = cell.band ?? "غير معروف"
+    var parts: [String] = ["حامل \(generation) \(role) \(activity)",
+        "التردد \(band)"]
+    if let pci = cell.pci { parts.append("PCI \(pci)") }
+    if let channel = cell.channel {
+        let kind: String = cell.nr ? "ARFCN" : "EARFCN"
+        parts.append("القناة \(kind) \(channel)")
+    }
+    return parts.joined(separator:"، ")
+}
+private func carrierKey(_ cell:MeasuredCell) -> String {
+    let generation: String = cell.nr ? "5G" : "4G"
+    let band: String = cell.band ?? "unknown"
+    let channel: String = cell.channel.map(String.init) ?? "unknown"
+    let pci: String = cell.pci.map(String.init) ?? "unknown"
+    let suffix: String = cell.secondary ? "-secondary" : ""
+    return "\(generation)-\(band)-\(channel)-\(pci)\(suffix)"
+}
+/// Arabic cell-count grammar: خلية واحدة / خليتان / خلايا / خلية.
+private func cellCountText(_ count:Int) -> String {
+    switch count {
+    case 0: return "لا خلايا"
+    case 1: return "خلية واحدة"
+    case 2: return "خليتان"
+    case 3...10: return "\(count) خلايا"
+    default: return "\(count) خلية"
+    }
+}
+
 struct DiagnosticReportView: View {
     @ObservedObject var store: RouterStore
     private var connectionLabel: String {
@@ -14,6 +49,55 @@ struct DiagnosticReportView: View {
         return store.readingFresh ? "متصل" : "قراءة سابقة"
     }
 
+    private func lastReliableRow(_ date:Date) -> some View {
+        let spoken: String = "آخر قراءة موثوقة، " +
+            FixtureClock.display(date).formatted(date:.omitted,time:.shortened)
+        return LabeledContent("آخر قراءة موثوقة") {
+            Text(FixtureClock.display(date),style:.time).monospacedDigit()
+        }.font(.footnote)
+            .accessibilityElement(children:.combine)
+            .accessibilityLabel(spoken)
+            .accessibilityIdentifier("diagnostic-last-reliable")
+    }
+    private func latestEventText(_ event:DiagnosticReport.Event) -> some View {
+        let title: String = event.operation.rawValue + " · " + event.state.rawValue
+        let spoken: String = "أحدث حدث تشخيصي: " + event.operation.rawValue +
+            "، " + event.state.rawValue
+        return Text(title)
+            .font(.footnote).foregroundStyle(.secondary)
+            .fixedSize(horizontal:false,vertical:true)
+            .accessibilityLabel(spoken)
+            .accessibilityIdentifier("diagnostic-latest-event")
+    }
+    private func eventRow(_ item:DiagnosticReport.Event) -> some View {
+        let spoken: String = item.operation.rawValue + "، " + item.state.rawValue +
+            "، " + FixtureClock.display(item.time).formatted(date:.omitted,time:.shortened)
+        return LabeledContent(item.operation.rawValue) {
+            VStack(alignment:.trailing,spacing:2) {
+                Text(item.state.rawValue)
+                Text(FixtureClock.display(item.time),style:.time).monospacedDigit().foregroundStyle(.secondary)
+            }
+        }.font(.footnote).padding(.vertical,5)
+            .accessibilityElement(children:.combine)
+            .accessibilityLabel(spoken)
+            .accessibilityIdentifier("diagnostic-event-" + item.id.uuidString)
+    }
+    private var historyDisclosure: some View {
+        DisclosureGroup {
+            ForEach(store.diagnosticReport.events) { item in
+                eventRow(item)
+            }
+            ShareLink(item:store.diagnosticReport.summary) {
+                Label("مشاركة تقرير منقّح",systemImage:"square.and.arrow.up")
+                    .frame(minHeight:44).contentShape(Rectangle())
+            }.accessibilityIdentifier("share-diagnostic-report")
+            Text("يتضمن التقرير نوع العملية والوقت والنتيجة فقط.").font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal:false,vertical:true)
+                .accessibilityIdentifier("diagnostic-share-note")
+        } label: {
+            Text("السجل المختصر").frame(minHeight:44).contentShape(Rectangle())
+        }.font(.subheadline).accessibilityIdentifier("diagnostic-history-disclosure")
+    }
     var body: some View {
         VStack(alignment:.leading,spacing:8) {
             MessiSectionHeader(title:"حالة الاتصال والقراءة",icon:"stethoscope",tint:MessiDesign.accent)
@@ -21,27 +105,11 @@ struct DiagnosticReportView: View {
                 .font(.subheadline)
                 .accessibilityIdentifier("diagnostic-connection")
             if let date = store.lastReliableRead {
-                LabeledContent("آخر قراءة موثوقة") {
-                    Text(date,style:.time).monospacedDigit().environment(\.layoutDirection,.leftToRight)
-                }.font(.footnote)
+                lastReliableRow(date)
             }
             if let event = store.diagnosticReport.events.first {
-                Text(event.operation.rawValue + " · " + event.state.rawValue)
-                    .font(.footnote).foregroundStyle(.secondary)
-                DisclosureGroup("السجل المختصر") {
-                    ForEach(store.diagnosticReport.events) { item in
-                        LabeledContent(item.operation.rawValue) {
-                            VStack(alignment:.trailing,spacing:2) {
-                                Text(item.state.rawValue)
-                                Text(item.time,style:.time).monospacedDigit().foregroundStyle(.secondary)
-                            }
-                        }.font(.footnote).padding(.vertical,5)
-                    }
-                    ShareLink(item:store.diagnosticReport.summary) {
-                        Label("مشاركة تقرير منقّح",systemImage:"square.and.arrow.up").frame(minHeight:44)
-                    }.accessibilityIdentifier("share-diagnostic-report")
-                    Text("يتضمن التقرير نوع العملية والوقت والنتيجة فقط.").font(.caption).foregroundStyle(.secondary)
-                }.font(.subheadline)
+                latestEventText(event)
+                historyDisclosure
             }
         }.surface(tint:MessiDesign.accent)
     }
@@ -52,15 +120,23 @@ struct HomeActions: View {
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        let columns = Array(repeating:GridItem(.flexible(),spacing:6),count:typeSize.isAccessibilitySize ? 1 : 3)
-        return LazyVGrid(columns:columns,spacing:6) {
+        // Three fixed tiles: eager stack, never lazy, so
+        // band-speed exists before any scrolling (build #56).
+        return Group {
+          if typeSize.isAccessibilitySize {
+            VStack(spacing:6) { tiles }
+          } else {
+            HStack(spacing:6) { tiles }
+          }
+        }.buttonStyle(.plain)
+    }
+    @ViewBuilder private var tiles: some View {
             Button { store.tab = MessiTab.settings.rawValue } label: { tile("الجهاز","info.circle") }
                 .accessibilityLabel("معلومات الجهاز").accessibilityIdentifier("band-device")
-            NavigationLink { SpeedView(store:store) } label: { tile("السرعة","speedometer") }
+            NavigationLink { GamingCenterView(store:store,initialSection:.speed) } label: { tile("السرعة","speedometer") }
                 .accessibilityLabel("السرعة والألعاب").accessibilityIdentifier("band-speed")
             NavigationLink { AimingView(store:store) } label: { tile("التوجيه",MessiDesign.Symbol.antenna) }
                 .accessibilityLabel("توجيه الأنتينا").accessibilityIdentifier("band-aim")
-        }.buttonStyle(.plain)
     }
 
     private func tile(_ text:String,_ icon:String) -> some View {
@@ -69,35 +145,62 @@ struct HomeActions: View {
             Text(text).fixedSize(horizontal:false,vertical:true)
         }.font(.subheadline.weight(.medium)).foregroundStyle(MessiDesign.accent)
             .frame(maxWidth:.infinity,minHeight:44).padding(.horizontal,4)
+            .contentShape(RoundedRectangle(cornerRadius:10))
             .background(MessiDesign.panel,in:RoundedRectangle(cornerRadius:10))
     }
 }
 
-private struct SpeedView: View {
+/// The one gaming center: live traffic plus the shared hub.
+struct GamingCenterView: View {
     @ObservedObject var store:RouterStore
+    var initialSection:GamingHubView.Section = .ping
     var body: some View {
         ScrollView {
             VStack(spacing:14) {
-                TrafficCard(meter:store.traffic,fresh:store.readingFresh,reset:store.resetPeaks)
-                GamingView(store:store)
-            }.padding()
-        }.navigationTitle("السرعة والألعاب").background(MessiDesign.canvas)
+                TrafficCard(meter:store.traffic,fresh:store.readingFresh,measuring:store.gamingBusy || store.probing,titleIdentifier:"gaming-traffic-title",lockedIdentifier:"gaming-traffic-fast-locked",resetIdentifier:"gaming-traffic-reset",fastIdentifier:"gaming-traffic-fast",reset:store.resetPeaks)
+                GamingHubView(store:store,initialSection:initialSection)
+            }.padding(.horizontal,16).padding(.top,8).padding(.bottom,32)
+        }.accessibilityIdentifier("main-scroll-gaming")
+        .navigationTitle("السرعة والألعاب").background(MessiDesign.canvas)
     }
 }
 
 private struct CarrierHeader: View {
     let cell: MeasuredCell
     private var color: Color { cell.nr ? MessiDesign.nr : MessiDesign.lte }
+    private var headerIdentifier: String {
+        let generation: String = cell.nr ? "5G" : "4G"
+        let suffix: String = cell.secondary ? "-" + cell.id : ""
+        return "aim-header-" + generation + suffix
+    }
+    private var headerSubtitle: String {
+        let role: String = cell.secondary ? "ثانوي" : "رئيسي"
+        let activity: String = cell.active ? " · نشط" : " · لم يتأكد النشاط"
+        let width: String = cell.bandwidth.map { reading($0) + " MHz" }
+            ?? "العرض غير متاح"
+        return role + activity + " · " + width
+    }
+    private var spokenHeader: String {
+        var label: String = carrierContext(cell) + "، " + headerSubtitle
+            .replacingOccurrences(of:"MHz",with:"ميغاهرتز")
+        if !cell.secondary, !cell.nr, let tower = TowerIdentity(hex:cell.cellID) {
+            label += "، المحطة \(tower.eNodeB)، القطاع \(tower.sector)"
+        }
+        return label
+    }
     var body: some View {
         VStack(alignment:.leading,spacing:6) {
             Text(cell.title).font(.subheadline.bold().monospacedDigit()).foregroundStyle(color)
                 .environment(\.layoutDirection,.leftToRight)
-                .accessibilityIdentifier("aim-header-" + (cell.nr ? "5G" : "4G") + (cell.secondary ? "-" + cell.id : ""))
-            Text((cell.secondary ? "ثانوي" : "رئيسي") + (cell.active ? " · نشط" : " · لم يتأكد النشاط") +
-                 " · " + (cell.bandwidth.map { reading($0) + " MHz" } ?? "العرض غير متاح"))
+                .accessibilityLabel(spokenHeader)
+                .accessibilityIdentifier(headerIdentifier)
+            Text(headerSubtitle)
                 .font(.caption)
+                .fixedSize(horizontal:false,vertical:true)
+                .accessibilityHidden(true)
             if !cell.secondary, !cell.nr, let tower = TowerIdentity(hex:cell.cellID) {
                 Text("المحطة \(tower.eNodeB) · القطاع \(tower.sector)").font(.caption).foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
             }
         }
     }
@@ -105,34 +208,40 @@ private struct CarrierHeader: View {
 
 struct CarrierList: View {
     @ObservedObject var store:RouterStore
+    @Environment(\.dynamicTypeSize) private var typeSize
     private var cells: [MeasuredCell] { MeasuredCell.current(store.fields) }
     var body: some View {
         ScrollView {
             VStack(alignment:.leading,spacing:12) {
                 if !cells.isEmpty && !store.readingFresh {
                     Text("قراءة سابقة · القيم أدناه ليست لحظية").font(.caption).foregroundStyle(.orange)
+                        .fixedSize(horizontal:false,vertical:true)
+                        .accessibilityIdentifier("carrier-list-stale")
                 }
-                if cells.isEmpty { Text("لا توجد قراءة حالية للحوامل").surface() }
+                if cells.isEmpty {
+                    Text("لا توجد قراءة حالية للحوامل")
+                        .accessibilityLabel("قراءات الحوامل: لا توجد قراءة حالية")
+                        .accessibilityIdentifier("carrier-list-empty")
+                        .surface()
+                }
                 ForEach(cells) { cell in
                     VStack(alignment:.leading,spacing:12) {
                         CarrierHeader(cell:cell)
-                        LazyVGrid(columns:[GridItem(.adaptive(minimum:70))],spacing:12) {
-                            ForEach(SignalMetric.allCases,id:\.self) { metric in
-                                let value = cell.metrics[metric]
-                                VStack(spacing:4) {
-                                    if let value {
-                                        Gauge(value:value,in:metric.range) {
-                                            Text(metric.rawValue)
-                                        } currentValueLabel: { Text(reading(value)).minimumScaleFactor(0.6) }
-                                        .gaugeStyle(.accessoryCircular)
-                                        .tint(cell.nr ? MessiDesign.nr : MessiDesign.lte)
-                                        Text(metric.unit).font(.caption2)
-                                    } else {
-                                        Text("—").font(.title2)
-                                        Text("غير متاح").font(.caption2)
+                        if typeSize.isAccessibilitySize {
+                            VStack(spacing:12) {
+                                ForEach(Array(stride(from:0,to:SignalMetric.allCases.count,by:2)),id:\.self) { start in
+                                    HStack(spacing:12) {
+                                        ForEach(SignalMetric.allCases[start..<min(start+2,SignalMetric.allCases.count)],id:\.self) { metric in
+                                            carrierTile(cell,metric)
+                                        }
                                     }
-                                    Text(metric.rawValue).font(.caption.bold())
-                                }.accessibilityElement(children:.combine)
+                                }
+                            }
+                        } else {
+                            HStack(spacing:12) {
+                                ForEach(SignalMetric.allCases,id:\.self) { metric in
+                                    carrierTile(cell,metric)
+                                }
                             }
                         }
                     }.surface(tint:cell.nr ? MessiDesign.nr : MessiDesign.lte)
@@ -142,8 +251,39 @@ struct CarrierList: View {
     }
 }
 
+extension CarrierList {
+    fileprivate func carrierTile(_ cell:MeasuredCell,_ metric:SignalMetric) -> some View {
+        let value = cell.metrics[metric]
+        let spoken: String = carrierContext(cell) + "، " + metric.spokenName
+        let spokenValue: String = value.map {
+            messiBidiIsolate(technicalNumber($0)) + " " + metric.spokenUnit
+        } ?? "غير متاح"
+        return VStack(spacing:4) {
+            if let value {
+                Gauge(value:value,in:metric.range) {
+                    Text(metric.rawValue)
+                } currentValueLabel: { Text(reading(value)).minimumScaleFactor(0.6) }
+                .gaugeStyle(.accessoryCircular)
+                .tint(cell.nr ? MessiDesign.nr : MessiDesign.lte)
+                Text(metric.unit).font(.caption2)
+            } else {
+                Text("—").font(.title2)
+                Text("غير متاح").font(.caption2)
+            }
+            Text(metric.rawValue).font(.caption.bold())
+        }.frame(maxWidth:.infinity)
+            .accessibilityElement(children:.combine)
+            .accessibilityLabel(spoken)
+            .accessibilityValue(spokenValue)
+            .accessibilityIdentifier("carrier-\(carrierKey(cell))-\(metric.rawValue)")
+    }
+}
+
 struct AimingView: View {
     @ObservedObject var store:RouterStore
+    // The hero gauge grows with Dynamic Type like MessiGauge
+    // instead of crushing its inner texts into a fixed 128pt ring.
+    @ScaledMetric(relativeTo:.title3) private var gaugeSize: CGFloat = 128
     @State private var seconds = 10
     @State private var secondaries = true
     @State private var aiming = false
@@ -167,8 +307,62 @@ struct AimingView: View {
     private var aimPrimary: MeasuredCell? {
         aimCells.first { !$0.secondary && $0.active } ?? aimCells.first { $0.active }
     }
+    @ViewBuilder private func aimControls(cells:[MeasuredCell]) -> some View {
+                Text("نافذة القياس").font(.subheadline.weight(.semibold))
+                    .accessibilityHidden(true)
+                Picker("نافذة القياس",selection:$seconds) {
+                    ForEach([10,30,60],id:\.self) { Text("\($0) ث").tag($0) }
+                }.pickerStyle(.segmented).controlSize(.large).frame(minHeight:44)
+                    .contentShape(Rectangle())
+                    .accessibilityLabel("نافذة القياس")
+                    .accessibilityIdentifier("aim-window-picker")
+                Toggle(isOn:$secondaries) {
+                    Text("إظهار الحوامل الثانوية")
+                        .frame(minHeight:44).contentShape(Rectangle())
+                }
+                    .accessibilityIdentifier("aim-secondaries-toggle")
+                if DashboardFixture.enabled {
+                    Text("معاينة محلية · بيانات تجريبية").font(.caption).foregroundStyle(.secondary)
+                        .accessibilityIdentifier("aim-fixture-note")
+                }
+                if cells.isEmpty {
+                    Text("بانتظار قراءة من الراوتر").accessibilityIdentifier("aim-empty").surface()
+                } else if !DashboardFixture.enabled && !store.readingFresh {
+                    Text("قراءة سابقة · القيم أدناه ليست لحظية").font(.caption).foregroundStyle(.orange)
+                        .fixedSize(horizontal:false,vertical:true)
+                        .accessibilityIdentifier("aim-stale-reading")
+                }
+    }
+    private func aimCellCard(_ cell:MeasuredCell,history:CellLog) -> some View {
+        let tint: Color = cell.nr ? MessiDesign.nr : MessiDesign.lte
+        return VStack(alignment:.leading,spacing:12) {
+                        CarrierHeader(cell:cell)
+                        if !cell.identified {
+                            Text("حقول مطلوبة لربط القراءات · " + missingIdentityFields(cell)).font(.caption)
+                                .fixedSize(horizontal:false,vertical:true)
+                                .accessibilityLabel(carrierContext(cell) +
+                                    "، حقول مطلوبة لربط القراءات: " + missingIdentityFields(cell))
+                                .accessibilityIdentifier("aim-missing-identity-" + carrierKey(cell))
+                        }
+                        // Four fixed plots, eager 2x2: lazy rows
+                        // hid aim-plot-* until scrolled (build #55).
+                        VStack(spacing:10) {
+                            ForEach(Array(stride(from:0,to:SignalMetric.allCases.count,by:2)),id:\.self) { start in
+                                HStack(spacing:10) {
+                                    ForEach(SignalMetric.allCases[start..<min(start+2,SignalMetric.allCases.count)],id:\.self) { metric in
+                                        SignalPlot(metric:metric,value:cell.metrics[metric],
+                                                   series:history.series(cell,metric,window:Double(seconds)),
+                                                   color:cell.nr ? MessiDesign.nr : MessiDesign.lte,nr:cell.nr,
+                                                   suffix:cell.secondary ? "-" + cell.id : "",
+                                                   context:carrierContext(cell))
+                                    }
+                                }
+                            }
+                        }
+                    }.surface(tint:tint)
+    }
     var body: some View {
-        let history = DashboardFixture.enabled ? DashboardFixture.log : store.cellLog
+        let history: CellLog = DashboardFixture.enabled ? DashboardFixture.log : store.cellLog
         let cells: [MeasuredCell] = aimCells
         let primary: MeasuredCell? = aimPrimary
         return ScrollView {
@@ -176,39 +370,14 @@ struct AimingView: View {
                 MessiScreenHeader(title:"توجيه الأنتينا")
                 hero(primary)
                 guidance
-                Text("نافذة القياس").font(.subheadline.weight(.semibold))
-                    .accessibilityAddTraits(.isHeader)
-                Picker("نافذة القياس",selection:$seconds) {
-                    ForEach([10,30,60],id:\.self) { Text("\($0) ث").tag($0) }
-                }.pickerStyle(.segmented).frame(minHeight:44)
-                    .accessibilityLabel("نافذة القياس")
-                Toggle("إظهار الحوامل الثانوية",isOn:$secondaries)
-                if DashboardFixture.enabled {
-                    Text("معاينة محلية · بيانات تجريبية").font(.caption).foregroundStyle(.secondary)
-                }
-                if cells.isEmpty {
-                    Text("بانتظار قراءة من الراوتر").accessibilityIdentifier("aim-empty").surface()
-                } else if !DashboardFixture.enabled && !store.readingFresh {
-                    Text("قراءة سابقة · القيم أدناه ليست لحظية").font(.caption).foregroundStyle(.orange)
-                }
+                aimControls(cells:cells)
                 ForEach(cells) { cell in
-                    VStack(alignment:.leading,spacing:12) {
-                        CarrierHeader(cell:cell)
-                        if !cell.identified {
-                            Text("حقول مطلوبة لربط القراءات · " + missingIdentityFields(cell)).font(.caption)
-                        }
-                        LazyVGrid(columns:[GridItem(.adaptive(minimum:126))],spacing:10) {
-                            ForEach(SignalMetric.allCases,id:\.self) { metric in
-                                SignalPlot(metric:metric,value:cell.metrics[metric],
-                                           series:history.series(cell,metric,window:Double(seconds)),
-                                           color:cell.nr ? MessiDesign.nr : MessiDesign.lte,nr:cell.nr,
-                                           suffix:cell.secondary ? "-" + cell.id : "")
-                            }
-                        }
-                    }.surface(tint:cell.nr ? MessiDesign.nr : MessiDesign.lte)
+                    aimCellCard(cell,history:history)
                 }
                 Text("حرّك الراوتر ببطء وقارن القراءات. السهم يوضح الفرق عن القراءة السابقة، ولا يحدد اتجاه البرج. ينقطع الرسم إذا غابت القراءة أو تغيّرت الخلية.")
                     .font(.footnote).foregroundStyle(.secondary)
+                    .fixedSize(horizontal:false,vertical:true)
+                    .accessibilityIdentifier("aim-guidance-note")
             }.padding(.horizontal,16).padding(.top,8).padding(.bottom,32)
         }.background(MessiDesign.canvas).navigationTitle("").navigationBarTitleDisplayMode(.inline)
         .onChange(of:store.connected?.id) { _ in
@@ -224,17 +393,25 @@ struct AimingView: View {
         }
     }
 
-    private func hero(_ cell:MeasuredCell?) -> some View {
-        let rsrp = cell?.metrics[.rsrp]
-        let sinr = cell?.metrics[.sinr]
-        let tint: Color = (cell?.nr ?? false) ? MessiDesign.nr : MessiDesign.lte
-        let quality: String? = heroQuality(rsrp)
-        let fresh: Bool = store.readingFresh || DashboardFixture.enabled
-        let startDisabled: Bool = (cell == nil || !fresh) && !aiming
-        let hint: String = heroHint(fresh:fresh)
-        let summary = VStack(alignment:.leading,spacing:6) {
+    private func heroRSRPSpoken(_ cell:MeasuredCell?,_ rsrp:Double?) -> String {
+        let value: String = rsrp.map {
+            messiBidiIsolate(technicalNumber($0)) + " " + SignalMetric.rsrp.spokenUnit
+        } ?? "غير متاحة"
+        let band: String = cell?.band.map { "، التردد " + $0 } ?? ""
+        return "قوة الإشارة RSRP " + value + band
+    }
+    private func heroRSRPCaption(_ cell:MeasuredCell?) -> String {
+        let band: String = cell.map { " · " + ($0.band ?? "") } ?? ""
+        return "dBm · RSRP" + band
+    }
+    private func heroSummary(tint:Color,quality:String?,fresh:Bool,rsrp:Double?,
+                             rsrpSpoken:String,rsrpCaption:String) -> some View {
+        let title: String = fresh ? "قوة الإشارة الآن" : "قوة الإشارة في آخر قراءة"
+        let valueText: String = rsrp.map(technicalNumber) ?? "—"
+        return VStack(alignment:.leading,spacing:6) {
                     HStack(spacing:8) {
-                        Text(fresh ? "قوة الإشارة الآن" : "قوة الإشارة في آخر قراءة").font(.subheadline.weight(.semibold))
+                        Text(title).font(.subheadline.weight(.semibold))
+                            .fixedSize(horizontal:false,vertical:true)
                         if fresh {
                             MessiStatusPill(text:"مباشر",tint:tint,spoken:"قوة إشارة مباشرة")
                         }
@@ -242,39 +419,90 @@ struct AimingView: View {
                             MessiStatusPill(text:quality,tint:tint,spoken:"جودة الإشارة " + quality)
                         }
                     }
-                    Text(rsrp.map(technicalNumber) ?? "—")
+                    Text(valueText)
                         .font(.system(.largeTitle,design:.rounded).bold())
                         .foregroundStyle(tint).environment(\.layoutDirection,.leftToRight)
-                        .accessibilityLabel("قوة الإشارة RSRP " + (rsrp.map { technicalNumber($0) + " dBm" } ?? "غير متاحة")
-                            + (cell?.band.map { "، التردد " + $0 } ?? ""))
+                        .accessibilityLabel(rsrpSpoken)
                         .accessibilityIdentifier("aim-hero-rsrp")
-                    Text("dBm · RSRP" + (cell.map { " · " + ($0.band ?? "") } ?? ""))
+                    Text(rsrpCaption)
                         .font(.caption).foregroundStyle(.secondary)
                         .environment(\.layoutDirection,.leftToRight)
                         .accessibilityHidden(true)
                     if let bestRSRP {
-                        Text("أفضل قراءة منذ بدء التتبّع: " + technicalNumber(bestRSRP) + " dBm")
-                            .font(.caption.weight(.semibold)).foregroundStyle(MessiDesign.accent)
+                        heroBestRow(bestRSRP)
                     }
         }
-        let gauge = ZStack {
+    }
+    private func heroBestRow(_ best:Double) -> some View {
+        let visible: String = messiBidiIsolate(technicalNumber(best) + " dBm")
+        let spoken: String = messiBidiIsolate(technicalNumber(best))
+        return Text("أفضل قراءة منذ بدء التتبّع: \(visible)")
+            .font(.caption.weight(.semibold)).foregroundStyle(MessiDesign.accent)
+            .fixedSize(horizontal:false,vertical:true)
+            .accessibilityLabel("أفضل قراءة إشارة RSRP منذ بدء التتبع: \(spoken) ديسيبل ميلي واط")
+            .accessibilityIdentifier("aim-best-rsrp")
+    }
+    private func heroGauge(rsrp:Double?,tint:Color) -> some View {
+        let trim: CGFloat = CGFloat(0.75 * gaugeFraction(rsrp))
+        let valueText: String = rsrp.map(technicalNumber) ?? "—"
+        let gradient: LinearGradient = LinearGradient(
+            colors:[MessiDesign.lte,MessiDesign.nr],
+            startPoint:.leading,endPoint:.trailing)
+        let style: StrokeStyle = StrokeStyle(lineWidth:10,lineCap:.round)
+        return ZStack {
                     Circle().trim(from:0,to:0.75)
                         .stroke(Color.white.opacity(0.14),
-                                style:StrokeStyle(lineWidth:10,lineCap:.round))
+                                style:style)
                         .rotationEffect(.degrees(135))
-                    Circle().trim(from:0,to:0.75 * gaugeFraction(rsrp))
-                        .stroke(LinearGradient(colors:[MessiDesign.lte,MessiDesign.nr],
-                                               startPoint:.leading,endPoint:.trailing),
-                                style:StrokeStyle(lineWidth:10,lineCap:.round))
+                    Circle().trim(from:0,to:trim)
+                        .stroke(gradient,style:style)
                         .rotationEffect(.degrees(135))
                     VStack(spacing:2) {
                         Image(systemName:"cellularbars").foregroundStyle(tint)
                         Text("RSRP").font(.caption2.bold()).foregroundStyle(.secondary)
-                        Text(rsrp.map(technicalNumber) ?? "—")
+                        Text(valueText)
                             .font(.title3.bold().monospacedDigit()).lineLimit(1).minimumScaleFactor(0.6)
                         Text("dBm").font(.caption2).foregroundStyle(.secondary)
                     }.environment(\.layoutDirection,.leftToRight)
-        }.frame(width:128,height:128).accessibilityHidden(true)
+        }.frame(width:min(gaugeSize,260),height:min(gaugeSize,260)).accessibilityHidden(true)
+    }
+    @ViewBuilder private func heroFooter(_ cell:MeasuredCell?,rsrp:Double?,sinr:Double?,
+                                         startDisabled:Bool,hint:String) -> some View {
+            HStack(spacing:10) {
+                aimStat("RSRP",rsrp,"dBm",MessiDesign.lte).accessibilityHidden(true)
+                aimStat("SINR",sinr,"dB",MessiDesign.nr,
+                        context:cell.map(carrierContext) ?? "الحامل الأساسي",
+                        identifier:"aim-hero-sinr")
+            }
+            Button {
+                aiming.toggle()
+                if aiming { bestRSRP = rsrp }
+            } label: {
+                Label(aiming ? "إيقاف التتبّع" : "تتبّع أفضل قراءة",
+                      systemImage:aiming ? "stop.fill" : "play.fill")
+                    .font(.headline).frame(maxWidth:.infinity,minHeight:54)
+            }.buttonStyle(ApplyBandStyle(tint:MessiDesign.accent))
+                .disabled(startDisabled)
+                .accessibilityHint(hint)
+                .accessibilityIdentifier("aim-start-stop")
+            Text(hint)
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal:false,vertical:true)
+                .accessibilityIdentifier("aim-hero-hint")
+    }
+    private func hero(_ cell:MeasuredCell?) -> some View {
+        let rsrp = cell?.metrics[.rsrp]
+        let sinr = cell?.metrics[.sinr]
+        let tint: Color = (cell?.nr ?? false) ? MessiDesign.nr : MessiDesign.lte
+        let quality: String? = heroQuality(rsrp)
+        let fresh: Bool = store.readingFresh || DashboardFixture.enabled
+        let startDisabled: Bool = (cell == nil || !fresh) && !aiming
+        let hint: String = heroHint(cell,fresh:fresh)
+        let rsrpSpoken: String = heroRSRPSpoken(cell,rsrp)
+        let rsrpCaption: String = heroRSRPCaption(cell)
+        let summary = heroSummary(tint:tint,quality:quality,fresh:fresh,rsrp:rsrp,
+                                  rsrpSpoken:rsrpSpoken,rsrpCaption:rsrpCaption)
+        let gauge = heroGauge(rsrp:rsrp,tint:tint)
         return VStack(alignment:.leading,spacing:14) {
             // Side by side at the approved width; stacked on narrow
             // screens instead of crushing the summary column.
@@ -289,22 +517,7 @@ struct AimingView: View {
                     gauge.frame(maxWidth:.infinity)
                 }
             }
-            HStack(spacing:10) {
-                aimStat("RSRP",rsrp,"dBm",MessiDesign.lte).accessibilityHidden(true)
-                aimStat("SINR",sinr,"dB",MessiDesign.nr)
-            }
-            Button {
-                aiming.toggle()
-                if aiming { bestRSRP = rsrp }
-            } label: {
-                Label(aiming ? "إيقاف التتبّع" : "تتبّع أفضل قراءة",
-                      systemImage:aiming ? "stop.fill" : "play.fill")
-                    .font(.headline).frame(maxWidth:.infinity,minHeight:54)
-            }.buttonStyle(ApplyBandStyle(tint:MessiDesign.accent))
-                .disabled(startDisabled)
-                .accessibilityIdentifier("aim-start-stop")
-            Text(hint)
-                .font(.caption).foregroundStyle(.secondary)
+            heroFooter(cell,rsrp:rsrp,sinr:sinr,startDisabled:startDisabled,hint:hint)
         }.glowCard(tint:tint)
     }
     private func heroQuality(_ rsrp:Double?) -> String? {
@@ -314,7 +527,12 @@ struct AimingView: View {
         if rsrp >= -110 { return "متوسطة" }
         return "ضعيفة"
     }
-    private func heroHint(fresh:Bool) -> String {
+    private func heroHint(_ cell:MeasuredCell?,fresh:Bool) -> String {
+        if cell == nil {
+            return aiming
+                ? "جارٍ التتبّع، لكن لا حامل أساسي نشط مؤكد الآن؛ انتظر قراءة حديثة تبلّغ عنه."
+                : "لا حامل أساسي نشط مؤكد بعد؛ انتظر قراءة حديثة من الراوتر قبل بدء التوجيه."
+        }
         if !fresh { return "بانتظار قراءة حديثة قبل بدء التوجيه." }
         if aiming { return "جارٍ تتبّع القراءات القادمة من الراوتر؛ حرّك الأنتينا ببطء وقارن." }
         return "ستُقارن القراءات أثناء تحريك الجهاز لتثبيته عند أفضل قراءة مستقرة."
@@ -323,19 +541,36 @@ struct AimingView: View {
         guard let value else { return 0.02 }
         return min(1,max(0.02,(value + 125) / 50))
     }
-    private func aimStat(_ title:String,_ value:Double?,_ unit:String,_ tint:Color) -> some View {
-        VStack(alignment:.leading,spacing:4) {
+    private func aimStat(_ title:String,_ value:Double?,_ unit:String,_ tint:Color,
+                         context:String? = nil,identifier:String? = nil) -> some View {
+        let metric: SignalMetric = title == "SINR" ? .sinr : .rsrp
+        let spoken: String = (context.map { $0 + "، " } ?? "") + metric.spokenName
+        let spokenValue: String = value.map {
+            messiBidiIsolate(technicalNumber($0)) + " " + metric.spokenUnit
+        } ?? "غير متاح"
+        let progress: Double = title == "SINR"
+            ? min(1,max(0,((value ?? -5) + 5) / 30)) : gaugeFraction(value)
+        return VStack(alignment:.leading,spacing:4) {
             Text(title).font(.caption.bold()).foregroundStyle(.secondary)
             HStack(alignment:.firstTextBaseline,spacing:4) {
                 Text(value.map(technicalNumber) ?? "—").font(.title2.bold().monospacedDigit())
                 Text(unit).font(.caption).foregroundStyle(.secondary)
             }.environment(\.layoutDirection,.leftToRight)
-            ProgressView(value:title == "SINR" ? min(1,max(0,((value ?? -5) + 5) / 30)) : gaugeFraction(value)).tint(tint)
+            ProgressView(value:progress).tint(tint)
                 .environment(\.layoutDirection,.leftToRight)
                 .accessibilityHidden(true)
         }.frame(maxWidth:.infinity,alignment:.leading).padding(12)
             .background(MessiDesign.tile,in:RoundedRectangle(cornerRadius:15))
             .overlay(RoundedRectangle(cornerRadius:15).stroke(tint.opacity(0.6),lineWidth:1.2))
+            .accessibilityElement(children:.combine)
+            .accessibilityLabel(spoken)
+            .accessibilityValue(spokenValue)
+            .messiAccessibilityIdentifier(identifier)
+    }
+    private var antennaSteps: [(offset:Int, element:String)] {
+        Array(["وجّه الأنتينا ببطء وتوقف عند كل وضع",
+               "راقب تغيّر RSRP وSINR حتى تستقر القراءة",
+               "ثبّت الجهاز عند أفضل قراءة مستقرة"].enumerated())
     }
     private var guidance: some View {
         VStack(alignment:.leading,spacing:10) {
@@ -343,12 +578,18 @@ struct AimingView: View {
             Text("دوّر الجهاز يمينًا ويسارًا ببطء، وتوقف ثواني عند كل وضع حتى تستقر القراءة، ثم قارن RSRP وSINR معًا لا رقمًا واحدًا. أعلى RSRP (الأقرب إلى الصفر) مع SINR أعلى هو الأفضل عادة. لا يحدد هذا اتجاه البرج ولا يرسم خريطة؛ هو مقارنة قراءات فقط أثناء تحريكك الجهاز.")
                 .font(.footnote).foregroundStyle(.secondary)
                 .fixedSize(horizontal:false,vertical:true)
-            ForEach(Array(["وجّه الأنتينا ببطء وتوقف عند كل وضع","راقب تغيّر RSRP وSINR حتى تستقر القراءة","ثبّت الجهاز عند أفضل قراءة مستقرة"].enumerated()),id:\.offset) { index,step in
+            ForEach(antennaSteps,id:\.offset) { entry in
+                let index: Int = entry.offset
+                let step: String = entry.element
                 HStack(spacing:10) {
                     Text(String(index + 1)).font(.caption.bold()).foregroundStyle(.black)
                         .frame(width:24,height:24).background(MessiDesign.accent,in:Circle())
+                        .accessibilityHidden(true)
                     Text(step).font(.subheadline.weight(.medium))
-                }
+                        .fixedSize(horizontal:false,vertical:true)
+                }.accessibilityElement(children:.combine)
+                    .accessibilityLabel("الخطوة \(index + 1): " + step)
+                    .accessibilityIdentifier("aim-step-\(index + 1)")
             }
         }.surface(tint:MessiDesign.nr)
     }
@@ -361,10 +602,37 @@ struct SignalPlot: View {
     let color: Color
     let nr: Bool
     var suffix: String = ""
+    /// Carrier context for spoken labels; empty in previews.
+    var context: String = ""
+    private var spokenContext: String { context.isEmpty ? "" : context + "، " }
+    private var plotKey: String { (nr ? "5G" : "4G") + "-" + metric.rawValue + suffix }
     private var trend: String {
         guard let delta = series.delta else { return "بانتظار قياس" }
         if delta == 0 { return "ثابت" }
-        return (delta > 0 ? "↑ تحسّن " : "↓ تراجع ") + reading(abs(delta)) + " dB"
+        return (delta > 0 ? "↑ تحسّن " : "↓ تراجع ") +
+            messiBidiIsolate(reading(abs(delta)) + " dB")
+    }
+    private var spokenTrend: String {
+        guard let delta = series.delta else { return "الاتجاه: بانتظار قياس" }
+        if delta == 0 { return "الاتجاه: ثابت" }
+        return "الاتجاه: " + (delta > 0 ? "تحسّن " : "تراجع ") +
+            messiBidiIsolate(reading(abs(delta))) + " ديسيبل"
+    }
+    private var plotSpoken: String { spokenContext + "عينات " + metric.spokenName }
+    private var plotIdentifier: String {
+        let generation: String = nr ? "5G" : "4G"
+        return "aim-plot-\(generation)-\(metric.rawValue)\(suffix)"
+    }
+    private var valueSpoken: String { spokenContext + metric.spokenName }
+    private var bestSpoken: String {
+        guard let best = series.best else { return valueSpoken }
+        let amount: String = messiBidiIsolate(technicalNumber(best))
+        return "\(valueSpoken)، الأفضل \(amount) \(metric.spokenUnit)"
+    }
+    private var trendSpoken: String { "\(valueSpoken)، \(spokenTrend)" }
+    private var missingIdentifier: String {
+        let prefix: String = nr ? "aim-nr-missing-" : "aim-missing-"
+        return "\(prefix)\(metric.rawValue)\(suffix)"
     }
     private var plot: some View {
         Chart(series.points) { p in
@@ -373,27 +641,40 @@ struct SignalPlot: View {
         }.chartYScale(domain:.automatic(includesZero:false))
             .chartXAxis(.hidden).chartYAxis(.hidden)
             .frame(height:54).environment(\.layoutDirection,.leftToRight)
-            .accessibilityLabel("عينات " + metric.rawValue)
-            .accessibilityIdentifier("aim-plot-" + (nr ? "5G" : "4G") + "-" + metric.rawValue + suffix)
+            .accessibilityLabel(plotSpoken)
+            .accessibilityIdentifier(plotIdentifier)
     }
     var body: some View {
         VStack(alignment:.leading,spacing:6) {
             Text(metric.rawValue + " · " + metric.unit).font(.caption.bold())
+                .fixedSize(horizontal:false,vertical:true)
+                .accessibilityHidden(true)
             if let value {
                 Text(technicalNumber(value) + " " + metric.unit)
                     .font(.title3.bold().monospacedDigit()).foregroundStyle(color)
+                    .fixedSize(horizontal:false,vertical:true)
                     .environment(\.layoutDirection,.leftToRight)
-                    .accessibilityLabel(metric.rawValue)
-                    .accessibilityValue(technicalNumber(value) + " " + metric.unit)
+                    .accessibilityLabel(valueSpoken)
+                    .accessibilityValue(messiBidiIsolate(technicalNumber(value)) + " " + metric.spokenUnit)
+                    .accessibilityIdentifier("aim-value-\(plotKey)")
                 if series.points.count > 1 {
                     plot
                 }
                 if let best = series.best {
                     Text("الأفضل \u{2066}\(technicalNumber(best)) \(metric.unit)\u{2069}").font(.caption)
+                        .fixedSize(horizontal:false,vertical:true)
+                        .accessibilityLabel(bestSpoken)
+                        .accessibilityIdentifier("aim-best-\(plotKey)")
                 }
                 Text(trend).font(.caption2)
+                    .fixedSize(horizontal:false,vertical:true)
+                    .accessibilityLabel(trendSpoken)
+                    .accessibilityIdentifier("aim-trend-\(plotKey)")
             } else {
-                Text("غير متاح").foregroundStyle(.secondary).accessibilityIdentifier((nr ? "aim-nr-missing-" : "aim-missing-") + metric.rawValue + suffix)
+                Text("غير متاح").foregroundStyle(.secondary)
+                    .accessibilityLabel(valueSpoken)
+                    .accessibilityValue("غير متاح")
+                    .accessibilityIdentifier(missingIdentifier)
             }
         }.padding(10).frame(maxWidth:.infinity,minHeight:154,alignment:.topLeading)
             .background(MessiDesign.canvas,in:RoundedRectangle(cornerRadius:14))
@@ -402,31 +683,108 @@ struct SignalPlot: View {
 
 struct NeighborControls: View {
     @ObservedObject var store: RouterStore
+    @State private var scanAnnouncement = ""
+    @State private var scanWasActive = false
 
-    var body: some View {
-        VStack(alignment:.leading,spacing:8) {
+    /// Actual reason neighbor scanning is blocked, over every
+    /// component of `canScanNeighbors`; the inactive-app component
+    /// has no public flag, so it is the residual branch.
+    fileprivate var scanBlockReason: String? {
+        if store.canScanNeighbors { return nil }
+        if store.busy { return "عملية جارية الآن؛ انتظر انتهاءها." }
+        if !store.wifiAvailable { return "لا توجد شبكة Wi-Fi محلية؛ اتصل بواي فاي الراوتر." }
+        if store.connected == nil { return "اتصل بالراوتر أولًا." }
+        if !store.readingFresh { return "بانتظار قراءة حديثة من الراوتر." }
+        return "التطبيق غير نشط في المقدمة؛ أعد فتحه ثم حاول."
+    }
+
+    private var scanHint: String {
+        scanBlockReason.map { "غير متاح الآن: " + $0 }
+            ?? "يبدأ فحص الخلايا المجاورة لمدة 18 ثانية"
+    }
+    private var scanDoneAnnouncement: String {
+        let count: String = cellCountText(store.neighbors.count)
+        let state: String = status(at:Date())
+        return "انتهى فحص الخلايا المجاورة: \(count). \(state)"
+    }
+    @ViewBuilder private var scanControls: some View {
             if let until = store.scanUntil {
                 HStack {
                     ProgressView()
-                    Text(until,style:.timer).monospacedDigit()
+                        .accessibilityLabel("جارٍ فحص الخلايا المجاورة")
+                        .accessibilityIdentifier("neighbor-scan-progress")
+                    // Tick once a second so the spoken remaining
+                    // time stays current, not just the visual timer.
+                    TimelineView(.periodic(from:.now,by:1)) { context in
+                        Text(until,style:.timer).monospacedDigit()
+                            .accessibilityLabel("الوقت المتبقي لفحص الخلايا المجاورة")
+                            .accessibilityValue(secondsText(
+                                max(0,Int(until.timeIntervalSince(context.date).rounded(.up)))))
+                            .accessibilityIdentifier("neighbor-scan-timer")
+                    }
                     Spacer()
                     Button { store.finishScan() } label: {
                         Text("إيقاف").frame(minWidth:44,minHeight:44).contentShape(Rectangle())
-                    }
+                    }.accessibilityLabel("إيقاف فحص الخلايا المجاورة")
+                        .accessibilityHint("يوقف فحص الجوار الحالي ويحتفظ بما جُمع حتى الآن")
+                        .accessibilityIdentifier("neighbor-scan-stop")
                 }
             } else {
-                Button("قراءة الجوار (18 ثانية)") { store.startScan() }
-                    .buttonStyle(.bordered).frame(minHeight:44).disabled(!store.canScanNeighbors)
+                Button { store.startScan() } label: {
+                    Text("قراءة الجوار (18 ثانية)")
+                        .frame(minHeight:44).contentShape(Rectangle())
+                }
+                    .buttonStyle(.bordered).disabled(!store.canScanNeighbors)
+                    .accessibilityHint(scanHint)
                     .accessibilityIdentifier("read-neighbors")
+                if let scanBlockReason {
+                    Text(scanBlockReason).font(.caption)
+                        .foregroundStyle(MessiDesign.warning)
+                        .fixedSize(horizontal:false,vertical:true)
+                }
             }
+    }
+    @ViewBuilder private var readingStatus: some View {
             TimelineView(.periodic(from:.now,by:2)) { context in
                 Text(status(at:context.date)).font(.footnote).accessibilityIdentifier("neighbor-reading-state")
             }
             if let time = store.neighborReading?.time {
                 Label { Text(FixtureClock.display(time),style:.time) } icon: { Image(systemName:"clock") }
                     .font(.caption).foregroundStyle(.secondary).accessibilityIdentifier("neighbor-reading-time")
+                    .accessibilityLabel("وقت قراءة الجوار " +
+                        FixtureClock.display(time).formatted(date:.omitted,time:.shortened))
             }
             Text("تجمع القراءة ما يبلّغ عنه الراوتر عن LTE، دون تغيير الترددات أو قطع الاتصال.").font(.caption)
+                .fixedSize(horizontal:false,vertical:true)
+                .accessibilityIdentifier("neighbor-reading-note")
+    }
+    var body: some View {
+        VStack(alignment:.leading,spacing:8) {
+            scanControls
+            readingStatus
+        }.announceChanges(of:scanAnnouncement)
+            .onAppear { scanWasActive = store.scanUntil != nil }
+            .onChange(of:store.scanUntil) { until in
+                if until != nil { scanWasActive = true; return }
+                guard scanWasActive else { return }
+                scanWasActive = false
+                // VoiceOver hears the scan outcome instead of having
+                // to rediscover the result text after the timer ends.
+                scanAnnouncement = scanDoneAnnouncement
+                Task {
+                    try? await Task.sleep(nanoseconds:1_000_000_000)
+                    scanAnnouncement = ""
+                }
+            }
+    }
+
+    private func secondsText(_ seconds:Int) -> String {
+        switch seconds {
+        case 0: return "انتهى الوقت"
+        case 1: return "ثانية واحدة متبقية"
+        case 2: return "ثانيتان متبقيتان"
+        case 3...10: return "\(seconds) ثوانٍ متبقية"
+        default: return "\(seconds) ثانية متبقية"
         }
     }
 
@@ -460,6 +818,7 @@ struct CellsView: View {
     @State private var onlyMeasured = false
     @State private var recentFirst = false
     @State private var pending:AdvancedRequest?
+    @Environment(\.dynamicTypeSize) private var typeSize
     private var rows:[CellRow] {
         let raw:[CellRow]
         switch section {
@@ -480,42 +839,51 @@ struct CellsView: View {
     private var metricOptions: [SignalMetric] {
         (section == 1 || section == 3) ? [.rsrp,.rsrq] : SignalMetric.allCases
     }
-    var body: some View {
-        let visibleRows: [CellRow] = rows
-        return ScrollView {
-            LazyVStack(alignment:.leading,spacing:14) {
-                MessiScreenHeader(title:section == 0 ? "الخلايا الحالية" : section == 1 ? "الخلايا المجاورة" : "سجل الخلايا")
-                summary(visibleRows)
-                filterChips
+    /// Actual write-block reason over `canApply` components; the
+    /// inactive-app component is the residual branch.
+    private var applyBlockReason: String? {
+        if store.canApply { return nil }
+        if store.busy { return "عملية جارية الآن؛ انتظر انتهاءها." }
+        if store.refreshing { return "جارٍ تحديث القراءة؛ انتظر انتهاءه." }
+        if !store.wifiAvailable { return "لا توجد شبكة Wi-Fi محلية؛ اتصل بواي فاي الراوتر." }
+        if store.connected == nil { return "اتصل بالراوتر أولًا." }
+        if let reason = store.readOnlyReason { return reason }
+        if !store.targetVerified { return "لم يتأكد طراز MC801A بعد." }
+        if !store.readingFresh { return "بانتظار قراءة حديثة من الراوتر." }
+        return "التطبيق غير نشط في المقدمة؛ أعد فتحه ثم حاول."
+    }
+    private var scanBlockReason: String? {
+        NeighborControls(store:store).scanBlockReason
+    }
+    @ViewBuilder private var listPickers: some View {
                 Text("القائمة").font(.subheadline.weight(.semibold))
-                    .accessibilityAddTraits(.isHeader)
+                    .accessibilityHidden(true)
                 Picker("القائمة",selection:listSelection) {
                     Text("الحالية").tag(0)
                     Text("المجاورة").tag(1)
                     Text("السجل").tag(2).accessibilityIdentifier("cells-list-history")
-                }.pickerStyle(.segmented).frame(minHeight:44)
+                }.pickerStyle(.segmented).controlSize(.large).frame(minHeight:44)
+                    .contentShape(Rectangle())
                     .accessibilityLabel("القائمة")
+                    .accessibilityIdentifier("cells-list-picker")
                 if section == 2 || section == 3 {
                     Text("نوع السجل").font(.subheadline.weight(.semibold))
-                        .accessibilityAddTraits(.isHeader)
+                        .accessibilityHidden(true)
                     Picker("نوع السجل",selection:$section) {
                         Text("الخلايا المتصلة").tag(2)
                         Text("الجوار المبلّغ عنه").tag(3).accessibilityIdentifier("cells-history-neighbors")
-                    }.pickerStyle(.segmented).frame(minHeight:44)
+                    }.pickerStyle(.segmented).controlSize(.large).frame(minHeight:44)
+                        .contentShape(Rectangle())
                         .accessibilityLabel("نوع السجل")
                         .accessibilityIdentifier("cell-history-source")
                 }
-                HStack {
-                    Picker("الإشارة",selection:$metric) {
-                        ForEach(metricOptions,id:\.self) {
-                            Text($0.rawValue).tag($0)
-                        }
-                    }.pickerStyle(.menu).frame(minHeight:44).accessibilityLabel("الإشارة")
-                    if section > 0 {
-                        Picker("الترتيب",selection:$recentFirst) {
-                            Text("أقوى إشارة").tag(false)
-                            Text("الأحدث").tag(true)
-                        }.pickerStyle(.menu).frame(minHeight:44).accessibilityLabel("الترتيب")
+    }
+    @ViewBuilder private var metricControls: some View {
+                Group {
+                    if typeSize.isAccessibilitySize {
+                        VStack(alignment:.leading,spacing:8) { metricSortPickers }
+                    } else {
+                        HStack { metricSortPickers }
                     }
                 }.onChange(of:section) { value in
                     if (value == 1 || value == 3) && metric != .rsrp && metric != .rsrq { metric = .rsrp }
@@ -524,123 +892,295 @@ struct CellsView: View {
                     // with no visible way to clear it.
                     if value == 1 && generation == 5 { generation = 0 }
                 }
-                Toggle("إخفاء الخلايا دون " + metric.rawValue,isOn:$onlyMeasured).font(.subheadline)
-                if section == 1 {
-                    NeighborControls(store:store).surface(tint:MessiDesign.nr)
-                    if store.scanUntil != nil || store.scanEvidenceFresh {
-                        Text("نتائج الفحص · \(store.neighbors.count)").font(.footnote)
-                            .accessibilityIdentifier("neighbor-scan-results")
-                    }
+                Toggle(isOn:$onlyMeasured) {
+                    Text("إخفاء الخلايا دون " + metric.rawValue)
+                        .frame(minHeight:44).contentShape(Rectangle())
+                }.font(.subheadline)
+                    .accessibilityLabel("إخفاء الخلايا دون " + metric.spokenName)
+                    .accessibilityIdentifier("cells-only-measured-toggle")
+    }
+    private var unlockHint: String {
+        applyBlockReason.map { "غير متاح الآن: " + $0 }
+            ?? "يطلب تأكيدًا قبل إلغاء قفل خلية 4G"
+    }
+    private var unlockUnavailableText: String {
+        if store.connected == nil {
+            return "إلغاء قفل 4G غير متاح: اتصل بالراوتر أولًا."
+        }
+        if store.capabilities.inspected {
+            return "إلغاء قفل 4G غير مؤكد في هذا الفيرموير."
+        }
+        return "إلغاء قفل 4G غير متاح بعد: لم يكتمل فحص توافق الفيرموير."
+    }
+    @ViewBuilder private var neighborExtras: some View {
+        if section == 1 {
+            NeighborControls(store:store).surface(tint:MessiDesign.nr)
+            if store.scanUntil != nil || store.scanEvidenceFresh {
+                Text("نتائج الفحص · \(store.neighbors.count)").font(.footnote)
+                    .accessibilityLabel("نتائج فحص الجوار: " + cellCountText(store.neighbors.count))
+                    .accessibilityIdentifier("neighbor-scan-results")
+            }
+        }
+        if section == 2 {
+            Text("آخر ظهور لأحدث 128 خلية نشطة كحد أقصى ضمن آخر 120 قراءة.").font(.caption)
+                .fixedSize(horizontal:false,vertical:true)
+                .accessibilityIdentifier("cells-history-note")
+        }
+        if section == 3 {
+            Text("آخر 256 خلية جوار كحد أقصى رصدها الراوتر خلال هذا الاتصال.").font(.caption)
+                .fixedSize(horizontal:false,vertical:true)
+                .accessibilityIdentifier("cells-neighbor-history-note")
+        }
+    }
+    @ViewBuilder private var unlockExtras: some View {
+        if section < 2 && store.capabilities.lteCell, let id = store.connected?.id {
+            Button {
+                pending = AdvancedRequest(router:id,epoch:store.epoch,command:.lteCell(0,0,true))
+            } label: {
+                Text("إلغاء قفل 4G").frame(minHeight:44).contentShape(Rectangle())
+            }.disabled(!store.canApply)
+                .accessibilityHint(unlockHint)
+                .accessibilityIdentifier("cells-unlock-4g")
+            if let applyBlockReason {
+                Text(applyBlockReason).font(.caption)
+                    .foregroundStyle(MessiDesign.warning)
+                    .fixedSize(horizontal:false,vertical:true)
+            }
+            if !store.advancedResult.isEmpty {
+                Text(store.advancedResult).font(.footnote)
+                    .fixedSize(horizontal:false,vertical:true)
+                    .accessibilityIdentifier("cells-advanced-result")
+            }
+            if let command = store.lastAdvancedCommand {
+                Text(command.readback(store.fields)).font(.caption)
+                    .fixedSize(horizontal:false,vertical:true)
+                    .accessibilityIdentifier("cells-advanced-readback")
+            }
+        } else if section < 2 {
+            Text(unlockUnavailableText)
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal:false,vertical:true)
+                .accessibilityIdentifier("cells-unlock-4g-unavailable")
+        }
+    }
+    @ViewBuilder private var sectionExtras: some View {
+        neighborExtras
+        unlockExtras
+    }
+    private func isBestRow(_ entry:(offset:Int, element:CellRow)) -> Bool {
+        if entry.offset != 0 { return false }
+        if recentFirst && section > 0 { return false }
+        if entry.element.metrics[metric] == nil { return false }
+        return section >= 2 || store.readingFresh
+    }
+    @ViewBuilder private func rowsSection(_ visibleRows:[CellRow],
+                                          _ visibleRowEntries:[(offset:Int, element:CellRow)]) -> some View {
+                if visibleRows.isEmpty {
+                    Text("لا توجد بيانات مطابقة")
+                        .accessibilityLabel("قائمة الخلايا: لا توجد بيانات مطابقة")
+                        .accessibilityIdentifier("cells-empty")
+                        .surface(tint:MessiDesign.warning)
                 }
-                if section == 2 { Text("آخر ظهور لأحدث 128 خلية نشطة كحد أقصى ضمن آخر 120 قراءة.").font(.caption) }
-                if section == 3 { Text("آخر 256 خلية جوار كحد أقصى رصدها الراوتر خلال هذا الاتصال.").font(.caption) }
-                if section < 2 && store.capabilities.lteCell, let id = store.connected?.id {
-                    Button {
-                        pending = AdvancedRequest(router:id,epoch:store.epoch,command:.lteCell(0,0,true))
-                    } label: {
-                        Text("إلغاء قفل 4G").frame(minHeight:44).contentShape(Rectangle())
-                    }.disabled(!store.canApply)
-                    if !store.advancedResult.isEmpty { Text(store.advancedResult).font(.footnote) }
-                    if let command = store.lastAdvancedCommand { Text(command.readback(store.fields)).font(.caption) }
-                }
-                if visibleRows.isEmpty { Text("لا توجد بيانات مطابقة").surface(tint:MessiDesign.warning) }
-                ForEach(Array(visibleRows.enumerated()),id:\.element.id) { index,row in
-                    cellCard(row,best:index == 0 && !(recentFirst && section > 0) && row.metrics[metric] != nil && (section >= 2 || store.readingFresh))
+                ForEach(visibleRowEntries,id:\.element.id) { entry in
+                    cellCard(entry.element,best:isBestRow(entry))
                 }
                 if !store.capabilities.lteCell {
                     Text(store.capabilities.inspected ? "قفل الخلية غير مؤكد في هذا الفيرموير." : "لإتاحة القفل عند دعمه، افحص توافق الفيرموير من قسم «التحكم بالراوتر» في شاشة خدمات.")
                         .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal:false,vertical:true)
+                        .accessibilityIdentifier("cells-cell-lock-unavailable")
                 }
+    }
+    var body: some View {
+        let visibleRows: [CellRow] = rows
+        let visibleRowEntries: [(offset:Int, element:CellRow)] =
+            Array(visibleRows.enumerated())
+        let headerTitle: String = section == 0 ? "الخلايا الحالية" : section == 1 ? "الخلايا المجاورة" : "سجل الخلايا"
+        return ScrollView {
+            LazyVStack(alignment:.leading,spacing:14) {
+                MessiScreenHeader(title:headerTitle)
+                summary(visibleRows)
+                filterChips
+                listPickers
+                metricControls
+                sectionExtras
+                rowsSection(visibleRows,visibleRowEntries)
             }.padding(.horizontal,16).padding(.top,8).padding(.bottom,32)
-        }.navigationBarHidden(true).background(MessiDesign.canvas)
+        }.accessibilityIdentifier("main-scroll-cells")
+        .navigationBarHidden(true).background(MessiDesign.canvas)
         .alert(item:$pending) { item in
-            Alert(title:Text(item.command.title),message:Text(item.command.warning),
+            Alert(title:Text(item.command.title + "؟"),message:Text(item.command.warning),
                   primaryButton:.destructive(Text("تأكيد")) { Task { await store.applyAdvanced(item.command,router:item.router,confirmedEpoch:item.epoch,observedLTE:item.observedLTE,observedNeighbor:item.observedNeighbor) } },
                   secondaryButton:.cancel(Text("إلغاء")))
         }
     }
 
-    private func summary(_ visibleRows:[CellRow]) -> some View {
-        let lte = visibleRows.filter { $0.generation == 4 }.count
-        let nr = visibleRows.filter { $0.generation == 5 }.count
-        return VStack(alignment:.leading,spacing:10) {
-            HStack(alignment:.center,spacing:10) {
+    @ViewBuilder private var metricSortPickers: some View {
+        Picker("الإشارة",selection:$metric) {
+            ForEach(metricOptions,id:\.self) { option in
+                Text(option.rawValue).tag(option)
+                    .accessibilityLabel(option.spokenName)
+            }
+        }.pickerStyle(.menu).frame(minHeight:44).contentShape(Rectangle())
+            .accessibilityLabel("الإشارة")
+            .accessibilityValue(metric.spokenName)
+            .accessibilityIdentifier("cells-metric-picker")
+        if section > 0 {
+            Picker("الترتيب",selection:$recentFirst) {
+                Text("أقوى إشارة").tag(false)
+                Text("الأحدث").tag(true)
+            }.pickerStyle(.menu).frame(minHeight:44).contentShape(Rectangle())
+                .accessibilityLabel("الترتيب")
+                .accessibilityValue(recentFirst ? "الأحدث" : "أقوى إشارة")
+                .accessibilityIdentifier("cells-sort-picker")
+        }
+    }
+    private var refreshHint: String {
+        if section != 1 { return "يفتح قائمة الخلايا المجاورة" }
+        return scanBlockReason.map { "غير متاح الآن: " + $0 }
+            ?? "يبدأ فحص الخلايا المجاورة لمدة 18 ثانية"
+    }
+    private func summaryHeader(_ visibleRows:[CellRow]) -> some View {
+        let matchSpoken: String = "الخلايا المطابقة: "
+            + cellCountText(visibleRows.count)
+        let refreshDisabled: Bool = section == 1 && !store.canScanNeighbors
+        return HStack(alignment:.center,spacing:10) {
                 VStack(alignment:.leading,spacing:3) {
                     Text("عدد الخلايا المطابقة: \(visibleRows.count)").font(.title3.bold())
+                        .fixedSize(horizontal:false,vertical:true)
+                        .accessibilityLabel(matchSpoken)
+                        .accessibilityIdentifier("cells-match-count")
                     if let time = store.neighborReading?.time {
                         HStack(spacing:5) {
                             Text(section == 1 ? "آخر تحديث" : "آخر قراءة جوار").foregroundStyle(.secondary)
                             Text(FixtureClock.display(time),style:.time).monospacedDigit()
                         }.font(.caption)
+                            .accessibilityElement(children:.combine)
+                            .accessibilityLabel((section == 1 ? "آخر تحديث للجوار " : "آخر قراءة جوار ") +
+                                FixtureClock.display(time).formatted(date:.omitted,time:.shortened))
                     } else {
                         Text(store.connected == nil ? "اتصل بالراوتر لقراءة الخلايا" : "من آخر قراءة مبلّغة")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     if section < 2 && store.connected != nil && !store.readingFresh {
                         Text("قراءة سابقة · ليست لحظية").font(.caption).foregroundStyle(.orange)
+                            .accessibilityIdentifier("cells-stale-reading")
                     }
                 }
                 Spacer()
                 Button { if section == 1 { store.startScan() } else { section = 1 } } label: {
                     VStack(spacing:3) {
-                        Image(systemName:"arrow.clockwise")
+                        Image(systemName:section == 1 ? "arrow.clockwise" : MessiDesign.Symbol.cells).accessibilityHidden(true)
                         Text(section == 1 ? "فحص الجوار" : "المجاورة").font(.caption2.weight(.semibold))
-                    }.frame(width:64,height:56)
+                    }.frame(minWidth:64,minHeight:56).contentShape(Rectangle())
                 }.foregroundStyle(MessiDesign.accent)
-                    .disabled(section == 1 && !store.canScanNeighbors)
-                    .opacity(section == 1 && !store.canScanNeighbors ? 0.45 : 1)
+                    .disabled(refreshDisabled)
+                    .opacity(refreshDisabled ? 0.45 : 1)
                     .accessibilityIdentifier("cells-refresh")
-                    .accessibilityHint(section == 1 && !store.canScanNeighbors
-                        ? "غير متاح الآن: يحتاج اتصالًا مؤكدًا وقراءة حديثة وشبكة Wi-Fi محلية" : "")
+                    .accessibilityHint(refreshHint)
             }
-            HStack(spacing:8) {
-                countPill("4G",lte,MessiDesign.lte)
-                countPill("5G",nr,MessiDesign.nr)
-                Spacer()
-                Text("مرتبة حسب " + (recentFirst && section > 0 ? "الأحدث" : metric.rawValue))
-                    .font(.caption).foregroundStyle(.secondary)
+    }
+    @ViewBuilder private func summaryPills(lte:Int,nr:Int) -> some View {
+            if typeSize.isAccessibilitySize {
+                VStack(alignment:.leading,spacing:8) {
+                    countPill("4G",lte,MessiDesign.lte)
+                    countPill("5G",nr,MessiDesign.nr)
+                    sortedText
+                }
+            } else {
+                HStack(spacing:8) {
+                    countPill("4G",lte,MessiDesign.lte)
+                    countPill("5G",nr,MessiDesign.nr)
+                    Spacer()
+                    sortedText
+                }
             }
+    }
+    private func summary(_ visibleRows:[CellRow]) -> some View {
+        let lte: Int = visibleRows.filter { $0.generation == 4 }.count
+        let nr: Int = visibleRows.filter { $0.generation == 5 }.count
+        return VStack(alignment:.leading,spacing:10) {
+            summaryHeader(visibleRows)
+            summaryPills(lte:lte,nr:nr)
         }.glowCard(tint:MessiDesign.accent)
     }
+    private var sortedText: some View {
+        let visible: String = recentFirst && section > 0
+            ? "الأحدث" : metric.rawValue
+        let spoken: String = recentFirst && section > 0
+            ? "الأحدث" : metric.spokenName
+        return Text("مرتبة حسب \(visible)")
+            .font(.caption).foregroundStyle(.secondary)
+            .fixedSize(horizontal:false,vertical:true)
+            .accessibilityLabel("مرتبة حسب \(spoken)")
+            .accessibilityIdentifier("cells-sort-summary")
+    }
     private func countPill(_ title:String,_ count:Int,_ tint:Color) -> some View {
-        HStack(spacing:6) {
+        let spoken: String = "خلايا \(title): \(cellCountText(count))"
+        return HStack(spacing:6) {
             Text(title).font(.caption.bold().monospacedDigit()).foregroundStyle(.black)
                 .padding(.horizontal,8).padding(.vertical,3)
                 .background(tint,in:RoundedRectangle(cornerRadius:7))
                 .environment(\.layoutDirection,.leftToRight)
-            Text("\(count) خلايا").font(.caption.weight(.semibold))
-        }
+            Text(cellCountText(count)).font(.caption.weight(.semibold))
+                .fixedSize(horizontal:false,vertical:true)
+        }.accessibilityElement(children:.combine)
+            .accessibilityLabel(spoken)
+            .accessibilityIdentifier("cells-count-\(title)")
     }
 
     private var filterChips: some View {
         ScrollView(.horizontal,showsIndicators:false) {
             HStack(spacing:8) {
-                chip("الكل",generation == 0) { generation = 0 }
-                if section != 1 { chip("5G",generation == 5) { generation = 5 } }
-                chip("4G",generation == 4) { generation = 4 }
-                chip("أفضل تغطية",metric == .rsrp && !recentFirst) { metric = .rsrp; recentFirst = false }
-                chip("أقل تشويش",(metric == .sinr || metric == .rsrq) && !recentFirst) {
+                chip("الكل",generation == 0,spoken:"تصفية الجيل: الكل",identifier:"cells-filter-all") { generation = 0 }
+                if section != 1 { chip("5G",generation == 5,spoken:"تصفية الجيل: 5G",identifier:"cells-filter-5g") { generation = 5 } }
+                chip("4G",generation == 4,spoken:"تصفية الجيل: 4G",identifier:"cells-filter-4g") { generation = 4 }
+                chip("أفضل تغطية",metric == .rsrp && !recentFirst,spoken:"الترتيب: أفضل تغطية",identifier:"cells-filter-best-coverage") { metric = .rsrp; recentFirst = false }
+                chip("أقل تشويش",(metric == .sinr || metric == .rsrq) && !recentFirst,spoken:"الترتيب: أقل تشويش",identifier:"cells-filter-least-noise") {
                     metric = (section == 1 || section == 3) ? .rsrq : .sinr; recentFirst = false
                 }
             }.padding(.vertical,2)
         }
     }
-    private func chip(_ title:String,_ selected:Bool,_ action:@escaping () -> Void) -> some View {
+    private func chip(_ title:String,_ selected:Bool,spoken:String,identifier:String,_ action:@escaping () -> Void) -> some View {
         Button(action:action) {
             HStack(spacing:4) {
-                if selected { Image(systemName:"checkmark").font(.caption.bold()) }
-                Text(title).font(.subheadline.weight(.semibold)).lineLimit(1)
+                if selected { Image(systemName:"checkmark").font(.caption.bold()).accessibilityHidden(true) }
+                Text(title).font(.subheadline.weight(.semibold))
+                    .fixedSize(horizontal:false,vertical:true)
             }.foregroundStyle(selected ? Color.black : Color.white)
                 .padding(.horizontal,16).frame(minHeight:44)
+                .contentShape(Capsule())
                 .background(selected ? MessiDesign.accent : MessiDesign.tile,in:Capsule())
                 .overlay(Capsule().stroke(selected ? Color.white.opacity(0.6) : MessiDesign.cardBorder,lineWidth:1))
-        }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
+        }.buttonStyle(.plain).accessibilityLabel(spoken)
+            .accessibilityIdentifier(identifier)
+            .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
-    private func cellCard(_ row:CellRow,best:Bool) -> some View {
-        let tint = row.generation == 5 ? MessiDesign.nr : MessiDesign.lte
-        return VStack(alignment:.leading,spacing:12) {
-            HStack(spacing:10) {
+    private func cellContext(_ row:CellRow) -> String {
+        // Typed pieces, not one chained expression: string
+        // concatenation overloads are the build #63 timeout class.
+        let band: String = row.band ?? "غير معروف"
+        let channel: String = row.channel.map(String.init) ?? "غير معروفة"
+        let pci: String = row.pci.map(String.init) ?? "غير معروف"
+        return "خلية \(row.generation)G، التردد \(band)، القناة \(channel)، PCI \(pci)"
+    }
+    private func bestSignalText(_ entry:NeighborLog.Entry) -> String {
+        let rsrp: String = entry.bestRSRP.map(technicalNumber) ?? "—"
+        let rsrq: String = entry.bestRSRQ.map(technicalNumber) ?? "—"
+        return rsrp + " dBm / " + rsrq + " dB"
+    }
+    private func neighborWarningText(_ neighbor:NeighborCell) -> String {
+        if neighbor.hasUnverifiedFormat { return "صيغة قراءة غير مؤكدة" }
+        if neighbor.pciRadixAmbiguous {
+            return "صيغة PCI غير مؤكدة؛ القفل غير متاح"
+        }
+        return "قياسات غير مؤكدة"
+    }
+    private func cellCardHeader(_ row:CellRow,best:Bool,tint:Color) -> some View {
+        let spoken: String = cellContext(row) + (best ? "، الأفضل" : "")
+        return HStack(spacing:10) {
                 Image(systemName:"cellularbars").font(.title3).foregroundStyle(tint)
                     .accessibilityHidden(true)
                 VStack(alignment:.leading,spacing:2) {
@@ -667,38 +1207,144 @@ struct CellsView: View {
                         .font(.subheadline.bold().monospacedDigit())
                         .environment(\.layoutDirection,.leftToRight)
                 }
-            }.accessibilityElement(children:.contain)
+            // One combined element: the label already carries
+            // generation, band, channel, PCI, and best, so the inner
+            // texts must not be spoken again as separate stops.
+            }.accessibilityElement(children:.combine)
+                .accessibilityLabel(spoken)
                 .accessibilityIdentifier("cell-row-" + row.id)
-            if section == 3, let entry = store.neighborLog.entry(for:row.id) {
-                if entry.cell.hasUnverifiedFormat {
-                    Text("صيغة آخر قراءة غير مؤكدة. لم تدخل في أفضل إشارة.").font(.caption).foregroundStyle(.orange)
-                } else if entry.cell.pciRadixAmbiguous {
-                    Text("صيغة PCI غير مؤكدة؛ القفل غير متاح، والقياسات محسوبة.").font(.caption).foregroundStyle(.orange)
-                }
-                LabeledContent("أول ظهور") { Text(entry.first,style:.time) }.font(.caption)
-                LabeledContent("آخر ظهور") { Text(entry.last,style:.time) }.font(.caption)
-                LabeledContent("أفضل RSRP / RSRQ") {
-                    Text((entry.bestRSRP.map(technicalNumber) ?? "—") + " dBm / " +
-                         (entry.bestRSRQ.map(technicalNumber) ?? "—") + " dB")
-                        .monospacedDigit().environment(\.layoutDirection,.leftToRight)
-                }.font(.caption)
-            } else if let time = row.time { Text(FixtureClock.display(time),style:.time).font(.caption).foregroundStyle(.secondary) }
+    }
+    // Build #63 timed out type-checking the best-signal
+    // LabeledContent inside one dense history body. Each row is
+    // its own typed sub-expression and every spoken label is a
+    // typed String built before the view expression, so no row
+    // carries the whole body's inference load.
+    private func historyWarningSpoken(_ row:CellRow,entry:NeighborLog.Entry) -> String {
+        let context: String = cellContext(row)
+        if entry.cell.hasUnverifiedFormat {
+            return "\(context)، صيغة آخر قراءة غير مؤكدة، لم تدخل في أفضل إشارة"
+        }
+        return "\(context)، صيغة PCI غير مؤكدة، القفل غير متاح والقياسات محسوبة"
+    }
+    @ViewBuilder private func historyWarningRow(_ row:CellRow,entry:NeighborLog.Entry) -> some View {
+        if entry.cell.hasUnverifiedFormat {
+            Text("صيغة آخر قراءة غير مؤكدة. لم تدخل في أفضل إشارة.").font(.caption).foregroundStyle(.orange)
+                .fixedSize(horizontal:false,vertical:true)
+                .accessibilityLabel(historyWarningSpoken(row,entry:entry))
+                .accessibilityIdentifier("cell-history-warning-\(row.id)")
+        } else if entry.cell.pciRadixAmbiguous {
+            Text("صيغة PCI غير مؤكدة؛ القفل غير متاح، والقياسات محسوبة.").font(.caption).foregroundStyle(.orange)
+                .fixedSize(horizontal:false,vertical:true)
+                .accessibilityLabel(historyWarningSpoken(row,entry:entry))
+                .accessibilityIdentifier("cell-history-warning-\(row.id)")
+        }
+    }
+    private func historyTimeSpoken(_ row:CellRow,title:String,date:Date) -> String {
+        let context: String = cellContext(row)
+        let time: String = FixtureClock.display(date)
+            .formatted(date:.omitted,time:.shortened)
+        return "\(title)، \(context)، \(time)"
+    }
+    private func historyTimeRow(_ row:CellRow,title:String,date:Date) -> some View {
+        let spoken: String = historyTimeSpoken(row,title:title,date:date)
+        return LabeledContent(title) {
+            Text(FixtureClock.display(date),style:.time)
+        }.font(.caption)
+            .accessibilityElement(children:.combine)
+            .accessibilityLabel(spoken)
+    }
+    private func historyBestSpoken(_ row:CellRow,entry:NeighborLog.Entry) -> String {
+        let context: String = cellContext(row)
+        let rsrpName: String = SignalMetric.rsrp.spokenName
+        let rsrqName: String = SignalMetric.rsrq.spokenName
+        let rsrpValue: String = entry.bestRSRP.map(technicalNumber) ?? "غير متاح"
+        let rsrqValue: String = entry.bestRSRQ.map(technicalNumber) ?? "غير متاح"
+        let rsrp: String = messiBidiIsolate(rsrpValue)
+        let rsrq: String = messiBidiIsolate(rsrqValue)
+        return "\(context)، أفضل \(rsrpName) \(rsrp) ديسيبل ميلي واط، وأفضل \(rsrqName) \(rsrq) ديسيبل"
+    }
+    private func historyBestRow(_ row:CellRow,entry:NeighborLog.Entry) -> some View {
+        let spoken: String = historyBestSpoken(row,entry:entry)
+        let visible: String = bestSignalText(entry)
+        return LabeledContent("أفضل RSRP / RSRQ") {
+            Text(visible)
+                .monospacedDigit().environment(\.layoutDirection,.leftToRight)
+        }.font(.caption)
+            .accessibilityElement(children:.combine)
+            .accessibilityLabel(spoken)
+            .accessibilityIdentifier("cell-best-signal-\(row.id)")
+    }
+    private func historyReadingSpoken(_ row:CellRow,time:Date) -> String {
+        let context: String = cellContext(row)
+        let stamp: String = FixtureClock.display(time)
+            .formatted(date:.omitted,time:.shortened)
+        return "وقت قراءة \(context)، \(stamp)"
+    }
+    private func historyReadingRow(_ row:CellRow,time:Date) -> some View {
+        let spoken: String = historyReadingSpoken(row,time:time)
+        return Text(FixtureClock.display(time),style:.time)
+            .font(.caption).foregroundStyle(.secondary)
+            .accessibilityLabel(spoken)
+    }
+    @ViewBuilder private func cellCardHistory(_ row:CellRow) -> some View {
+        if section == 3, let entry = store.neighborLog.entry(for:row.id) {
+            historyWarningRow(row,entry:entry)
+            historyTimeRow(row,title:"أول ظهور",date:entry.first)
+            historyTimeRow(row,title:"آخر ظهور",date:entry.last)
+            historyBestRow(row,entry:entry)
+        } else if let time = row.time {
+            historyReadingRow(row,time:time)
+        }
+    }
+    private func cellCardMetrics(_ row:CellRow,tint:Color) -> some View {
             let metrics: [SignalMetric] = metricOptions
-            let columns: [GridItem] = metrics.count > 2
-                ? [GridItem(.adaptive(minimum:76),spacing:8)]
-                : Array(repeating:GridItem(.flexible(),spacing:8),count:metrics.count)
-            LazyVGrid(columns:columns,spacing:8) {
-                ForEach(metrics,id:\.self) { key in
-                    metricTile(key,row.metrics[key],tint)
+            let starts: [Int] = Array(stride(from:0,to:metrics.count,by:2))
+            let context: String = cellContext(row)
+            // At most four fixed metrics: eager rows so every
+            // tile exists before scrolling.
+            return VStack(spacing:8) {
+                ForEach(starts,id:\.self) { start in
+                    HStack(spacing:8) {
+                        ForEach(metrics[start..<min(start+2,metrics.count)],id:\.self) { key in
+                            metricTile(key,row.metrics[key],tint,context:context,identifier:"cell-metric-\(row.id)-\(key.rawValue)")
+                        }
+                        if metrics.count - start == 1 {
+                            Color.clear.frame(maxWidth:.infinity)
+                        }
+                    }
                 }
             }
+    }
+    private func neighborWarningSpoken(_ row:CellRow,neighbor:NeighborCell) -> String {
+        let context: String = cellContext(row)
+        let warning: String = neighborWarningText(neighbor)
+        return "\(context)، \(warning)"
+    }
+    private var nrLockNoteText: String {
+        store.capabilities.nrCell ? "قفل 5G من خدمات ← قفل الخلية"
+            : "قفل خلية 5G غير مؤكد في هذا الفيرموير"
+    }
+    private func nrLockNoteSpoken(_ row:CellRow) -> String {
+        let context: String = cellContext(row)
+        let note: String = store.capabilities.nrCell
+            ? "قفل 5G من خدمات، قفل الخلية"
+            : "قفل خلية 5G غير مؤكد في هذا الفيرموير"
+        return "\(context)، \(note)"
+    }
+    private func lockDisabled(_ row:CellRow,pci:Int,channel:Int) -> Bool {
+        if !store.canApply { return true }
+        if pci == 0 && channel == 0 { return true }
+        return section == 1 && !store.canLockNeighbor(row.id)
+    }
+    @ViewBuilder private func cellCardFooter(_ row:CellRow,tint:Color) -> some View {
             if section == 1, let neighbor = store.displayedNeighbor(row.id),
                neighbor.hasUnverifiedFormat || neighbor.pciRadixAmbiguous
                 || (neighbor.rsrp == nil && neighbor.rsrq == nil) {
-                Text(neighbor.hasUnverifiedFormat ? "صيغة قراءة غير مؤكدة"
-                     : neighbor.pciRadixAmbiguous ? "صيغة PCI غير مؤكدة؛ القفل غير متاح"
-                     : "قياسات غير مؤكدة")
+                Text(neighborWarningText(neighbor))
                     .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal:false,vertical:true)
+                    .accessibilityLabel(neighborWarningSpoken(row,neighbor:neighbor))
+                    .accessibilityIdentifier("cell-neighbor-warning-\(row.id)")
             }
             if row.generation == 4, section < 2, row.band != nil, store.capabilities.lteCell,
                let id = store.connected?.id, let p = row.pci, let ch = row.channel {
@@ -712,23 +1358,66 @@ struct CellsView: View {
                         .frame(maxWidth:.infinity,minHeight:46)
                 }.buttonStyle(.bordered).tint(tint)
                     .accessibilityLabel("قفل الخلية PCI \(p) قناة \(ch)")
-                    .disabled(!store.canApply || (p == 0 && ch == 0) || (section == 1 && !store.canLockNeighbor(row.id)))
+                    .accessibilityHint(lockHint(row,pci:p,channel:ch))
+                    .accessibilityIdentifier("cell-lock-\(row.id)")
+                    .disabled(lockDisabled(row,pci:p,channel:ch))
+                if lockDisabled(row,pci:p,channel:ch) {
+                    Text(lockHint(row,pci:p,channel:ch)).font(.caption)
+                        .foregroundStyle(MessiDesign.warning)
+                        .fixedSize(horizontal:false,vertical:true)
+                }
             } else if row.generation == 5 {
-                Text(store.capabilities.nrCell ? "قفل 5G من خدمات ← قفل الخلية"
-                     : "قفل خلية 5G غير مؤكد في هذا الفيرموير")
+                Text(nrLockNoteText)
                     .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal:false,vertical:true)
+                    .accessibilityLabel(nrLockNoteSpoken(row))
+                    .accessibilityIdentifier("cell-5g-lock-note-\(row.id)")
             }
-        }.surface(tint:best ? MessiDesign.accent : tint)
+    }
+    private func cellCard(_ row:CellRow,best:Bool) -> some View {
+        let tint: Color = row.generation == 5 ? MessiDesign.nr : MessiDesign.lte
+        let surfaceTint: Color = best ? MessiDesign.accent : tint
+        return VStack(alignment:.leading,spacing:12) {
+            cellCardHeader(row,best:best,tint:tint)
+            cellCardHistory(row)
+            cellCardMetrics(row,tint:tint)
+            cellCardFooter(row,tint:tint)
+        }.surface(tint:surfaceTint)
     }
 
-    private func metricTile(_ metric:SignalMetric,_ value:Double?,_ tint:Color) -> some View {
+    private func lockHint(_ row:CellRow,pci:Int,channel:Int) -> String {
+        if pci == 0 && channel == 0 {
+            return "غير متاح: PCI والقناة صفران، فلا هوية خلية صالحة للقفل."
+        }
+        if let reason = applyBlockReason { return "غير متاح الآن: " + reason }
+        if section == 1 && !store.canLockNeighbor(row.id) {
+            if let neighbor = store.displayedNeighbor(row.id), !neighbor.isLockable {
+                return "غير متاح: " + neighborWarningText(neighbor) + " لهذه الخلية."
+            }
+            guard let reading = store.neighborReading else {
+                return "غير متاح: لا قراءة جوار مؤكدة بعد."
+            }
+            if reading.state != .available || !reading.isFresh(at:Date()) {
+                return "غير متاح: قراءة الجوار ليست حديثة ومؤكدة؛ أعد قراءة الجوار."
+            }
+            return "غير متاح: قراءة الجوار الحالية لا تؤكد قابلية قفل هذه الخلية."
+        }
+        return "يطلب تأكيدًا قبل قفل هذه الخلية."
+    }
+    private func metricTile(_ metric:SignalMetric,_ value:Double?,_ tint:Color,
+                            context:String,identifier:String) -> some View {
         let fraction: Double = metricFraction(metric,value)
         let verdict: String = tileVerdict(value:value,fraction:fraction)
         let verdictColor: Color = value == nil ? Color.secondary : tint
+        let valueText: String = value.map(technicalNumber) ?? "—"
+        let spokenValue: String = value.map {
+            messiBidiIsolate(technicalNumber($0)) + " " + metric.spokenUnit + "، " + verdict
+        } ?? "غير متاح"
+        let spokenLabel: String = context + "، " + metric.spokenName
         return VStack(alignment:.leading,spacing:3) {
             Text(metric.rawValue).font(.caption2.bold()).foregroundStyle(.secondary)
             HStack(alignment:.firstTextBaseline,spacing:3) {
-                Text(value.map(technicalNumber) ?? "—").font(.headline.monospacedDigit())
+                Text(valueText).font(.headline.monospacedDigit())
                 Text(metric.unit).font(.caption2).foregroundStyle(.secondary)
             }.environment(\.layoutDirection,.leftToRight)
             ProgressView(value:fraction).tint(tint)
@@ -736,10 +1425,14 @@ struct CellsView: View {
                 .accessibilityHidden(true)
             Text(verdict)
                 .font(.caption2.weight(.semibold)).foregroundStyle(verdictColor)
+                .fixedSize(horizontal:false,vertical:true)
         }.frame(maxWidth:.infinity,alignment:.leading).padding(10)
             .background(MessiDesign.tile,in:RoundedRectangle(cornerRadius:13))
             .overlay(RoundedRectangle(cornerRadius:13).stroke(tint.opacity(0.55),lineWidth:1.2))
             .accessibilityElement(children:.combine)
+            .accessibilityLabel(spokenLabel)
+            .accessibilityValue(spokenValue)
+            .accessibilityIdentifier(identifier)
     }
     private func tileVerdict(value:Double?,fraction:Double) -> String {
         guard value != nil else { return "غير متاح" }
@@ -761,101 +1454,3 @@ struct CellsView: View {
     }
 }
 
-struct GamingView: View {
-    @ObservedObject var store:RouterStore
-    @State private var label = ""
-    @State private var showClear = false
-    @State private var selected: UUID?
-    var body: some View {
-        VStack(alignment:.leading,spacing:12) {
-            MessiSectionHeader(title:"قياس اتصال الألعاب",icon:"gamecontroller",tint:MessiDesign.accent)
-            TextField("وصف التجربة مثل قرب النافذة",text:$label)
-                .textFieldStyle(.roundedBorder).disabled(store.probing)
-            Text("يبدأ القياس بطلبك عبر Wi-Fi إلى 1.1.1.1. يقيس ICMP زمن الرد وTCP إنشاء الاتصال على المنفذ 443. الوجهة ليست خادم اللعبة.")
-                .font(.caption).foregroundStyle(.secondary)
-            if store.probing {
-                ProgressView(value:Double(store.probeSamples.count),total:10)
-                Button("إيقاف الاختبار") { store.stopProbe() }
-            } else {
-                HStack {
-                    Button("Ping / ICMP") { selected = nil; store.runProbe(.icmp,label:label) }
-                    Button("TCP") { selected = nil; store.runProbe(.tcp,label:label) }
-                }.buttonStyle(.bordered).controlSize(.large).disabled(!store.ready)
-            }
-            if let reason = probeLockReason {
-                Text(reason).font(.caption).foregroundStyle(.orange).accessibilityIdentifier("probe-lock-reason")
-            }
-            Text(store.probeKind.rawValue + " · " + stats(ProbeSummary(samples:store.probeSamples))).font(.footnote)
-            if !store.probeMessage.isEmpty { Text(store.probeMessage).foregroundStyle(.orange).font(.caption) }
-            if let current = store.gameRecords.first(where:{ $0.id == selected }) ?? store.gameRecords.first {
-                comparison(current)
-            }
-        }.surface(tint:MessiDesign.accent).confirmationDialog("مسح الاختبارات المحفوظة؟",isPresented:$showClear) {
-            Button("مسح",role:.destructive) { store.clearGames(); selected = nil }
-        }
-    }
-    private var probeLockReason: String? {
-        guard !store.ready, !store.probing else { return nil }
-        if store.connected == nil { return "اتصل بالراوتر أولًا لبدء قياس Ping/TCP." }
-        if !store.wifiAvailable { return "يلزم اتصال Wi-Fi بالراوتر لبدء قياس Ping/TCP." }
-        if let reason = store.readOnlyReason { return reason + "؛ يلزم تأكيد الجلسة لبدء القياس." }
-        if !store.targetVerified { return "لم يتأكد طراز الراوتر بعد؛ القياس مقفل حتى التأكيد." }
-        if store.busy { return "عملية جارية الآن؛ انتظر انتهاءها لبدء القياس." }
-        return "بانتظار قراءة حديثة من الراوتر لبدء قياس Ping/TCP."
-    }
-    private func measurementTitle(_ record:GameRecord) -> String {
-        "\(record.kind.rawValue) · \(record.target) · \(record.samples.count) محاولات"
-    }
-    private func comparison(_ current:GameRecord) -> some View {
-        VStack(alignment:.leading,spacing:12) {
-            Divider()
-            MessiSectionHeader(title:"مقارنة محلية",icon:"chart.bar",tint:MessiDesign.accent)
-            Text(verbatim:measurementTitle(current))
-                .font(.subheadline.monospacedDigit())
-            Text("نفس الوجهة والطريقة وعدد المحاولات والوضع والحوامل. الترتيب حسب أقل انتهاء للمهلة ثم زمن الرد ثم التذبذب.")
-                .font(.caption).foregroundStyle(.secondary)
-            if current.context?.verified != true {
-                Text("بيانات الحوامل لهذه النتيجة غير مؤكدة. تبقى العينات في السجل.").font(.footnote)
-            }
-            ForEach(current.ranked(store.gameRecords).prefix(5)) { row in
-                VStack(alignment:.leading) {
-                    Text(name(row)).font(.subheadline.bold()).foregroundStyle(MessiDesign.accent)
-                    Text(stats(row.summary)).font(.caption)
-                }
-            }
-            DisclosureGroup("السجل على هذا الجهاز") {
-                ForEach(store.gameRecords) { row in
-                    VStack(alignment:.leading,spacing:6) {
-                        Button(name(row)) { selected = row.id }
-                        Text(row.kind.rawValue + " · " + row.target)
-                        if let context = row.context {
-                            Text(displayMode(context.mode))
-                            Text(context.carriers.joined(separator:" · ")).environment(\.layoutDirection,.leftToRight)
-                        }
-                        Text(stats(row.summary))
-                        Divider()
-                    }.font(.caption).frame(maxWidth:.infinity,alignment:.leading)
-                }
-                Button("حذف نتائج الجهاز",role:.destructive) { showClear = true }
-            }
-        }
-    }
-    private func displayMode(_ stored:String) -> String {
-        // Stored as raw firmware values so old records stay
-        // comparable; translate only for display.
-        let titles = ["WL_AND_5G":"تلقائي 4G/5G","4G_AND_5G":"تلقائي 4G/5G",
-                      "NETWORK_auto":"تلقائي 4G/5G","LTE_AND_5G":"5G NSA",
-                      "Only_5G":"5G SA فقط","Only_LTE":"4G فقط","Only_WCDMA":"3G فقط"]
-        return stored.components(separatedBy:" · ")
-            .map { titles[$0] ?? $0 }.joined(separator:" · ")
-    }
-    private func name(_ record:GameRecord) -> String {
-        (record.label.isEmpty ? record.kind.rawValue : record.label) + " · " + record.date.formatted(date:.abbreviated,time:.standard)
-    }
-    private func stats(_ summary:ProbeSummary) -> String {
-        let samples = "\(summary.samples.compactMap { $0 }.count)/\(summary.samples.count)"
-        let rtt = "RTT " + reading(summary.average) + " ms"
-        let jitter = "تذبذب " + reading(summary.jitter) + " ms"
-        return [samples,rtt,jitter,"فقد الردود بالمهلة " + reading(summary.failurePercent) + "%"].joined(separator:" · ")
-    }
-}

@@ -103,7 +103,7 @@ import Foundation
         var knownCaps = RouterCapabilities(); knownCaps.reboot = true; knownCaps.inspected = true
         var partialCaps = RouterCapabilities(); partialCaps.dns = true
         let mergedCaps = knownCaps.merged(with:partialCaps)
-        precondition(mergedCaps.reboot && mergedCaps.dns && mergedCaps.inspected)
+        precondition(mergedCaps.reboot && mergedCaps.dns && !mergedCaps.inspected)
         var completeCaps = RouterCapabilities(); completeCaps.inspected = true
         precondition(!knownCaps.merged(with:completeCaps).reboot)
         precondition(RouterRequestMetrics(duration: 0.123, httpStatus: 200)?.durationMS == 123)
@@ -124,6 +124,7 @@ import Foundation
         try await verifyResetSessionContinuity()
         try await verifyStaleLTEConfirmation()
         try verifyAdvancedModels()
+        try await verifyGamingModels()
         try await verifyAdvancedTransport()
         try await verifyTransport()
         try await verifyBandDiscoveryRegression()

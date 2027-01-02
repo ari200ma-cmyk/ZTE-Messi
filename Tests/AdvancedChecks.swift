@@ -318,6 +318,9 @@ import Foundation
     precondition(RouterFieldText.dnsBadge([:]) == nil)
     precondition(RouterFieldText.provider(["network_provider_fullname":"  ","network_provider":"STC"]) == "STC")
     precondition(RouterFieldText.provider(["network_provider_fullname":"","network_provider":" "]) == nil)
+    precondition(RouterFieldText.provider(["network_provider":"\u{202E}STC\u{0007}"]) == "STC")
+    precondition(RouterFieldText.displayText("\u{2066}\u{202A}") == nil)
+    precondition(RouterFieldText.displayText(String(repeating:"x",count:150))?.count == 100)
     precondition(RouterFieldText.temperature("45") == "45 °C")
     precondition(RouterFieldText.temperature("hot") == nil && RouterFieldText.temperature("999") == nil)
     precondition(RouterFieldText.temperature("") == nil && RouterFieldText.temperature(nil) == nil)
@@ -1259,4 +1262,477 @@ private actor IdentityWire {
     precondition(restoredSession)
     await api.disconnect()
     print("Partial identity: missing field re-read, session preserved")
+}
+
+@MainActor func verifyGamingModels() async throws {
+    // Catalog shape: ten games, eight cities, seven Cloudflare PoPs.
+    precondition(GamingGame.allCases.count == 10 && GamingCity.allCases.count == 8)
+    precondition(GamingCity.allCases.filter { $0.cloudflarePoP != nil }.count == 7)
+    precondition(GamingCity.abuDhabi.cloudflarePoP == nil)
+    precondition(GamingCity.fromPoP("DXB") == .dubai && GamingCity.fromPoP("auh") == nil)
+    precondition(GamingCatalog.sampleCount == 30)
+
+    // Ten games in the owner's order; Apex replaces Dota 2.
+    precondition(GamingGame.allCases.map(\.title) == [
+        "Valorant", "Counter-Strike 2", "PUBG", "Fortnite", "Apex Legends",
+        "Call of Duty", "Overwatch 2", "Rainbow Six Siege",
+        "League of Legends", "Rocket League"])
+    precondition(GamingGame(rawValue: "dota2") == nil)
+    precondition(GamingGame.cs2.steamAppID == 730 && GamingGame.apex.steamAppID == nil)
+
+    // Only documented targets are presented as game infrastructure.
+    let fortnite = GamingCatalog.targets(for: .fortnite)
+    precondition(fortnite.map(\.host) == ["ping-bah.ds.on.epicgames.com",
+                                          "ping-mum.ds.on.epicgames.com",
+                                          "ping-il.ds.on.epicgames.com"])
+    precondition(fortnite.allSatisfy { $0.kind == .officialICMP && $0.methods == [.icmp] })
+    precondition(fortnite[0].city == .manama && fortnite[0].verifiedAt == "2027-01-01")
+    let apex = GamingCatalog.targets(for: .apex)
+    precondition(apex.count == 1 && apex[0].host == "gamelift-ping.me-south-1.api.aws")
+    precondition(apex[0].port == 7770 && apex[0].kind == .udpBeacon)
+    precondition(apex[0].methods == [.udpBeacon] && apex[0].beacon == .gameLift)
+    let siege = GamingCatalog.targets(for: .siege)
+    precondition(siege.count == 1 && siege[0].host == "mpsqosprod.uaenorth.cloudapp.azure.com")
+    precondition(siege[0].port == 3075 && siege[0].kind == .udpBeacon)
+    precondition(siege[0].methods == [.udpBeacon] && siege[0].beacon == .playFab)
+    precondition(GamingGame.siege.evidenceNote.contains("PlayFab"))
+    // CS2 relays are live-only and never mixed with a region
+    // estimate; the six games without a trustworthy destination
+    // expose only the labelled region estimate.
+    precondition(GamingCatalog.targets(for: .cs2).isEmpty)
+    for game in [GamingGame.valorant, .pubg, .callOfDuty,
+                 .overwatch2, .leagueOfLegends, .rocketLeague] {
+        let targets = GamingCatalog.targets(for: game)
+        precondition(targets.count == 1 && targets[0].kind == .regionEstimate, game.rawValue)
+        precondition(targets[0].kind.label.contains("ليس خادم مباراة"))
+    }
+    // Raw server-type codes never reach the screen.
+    precondition(GamingServerType.label("pingHost").contains("نقطة"))
+    precondition(GamingServerType.label("valveRelay").contains("وسيط"))
+    precondition(!GamingServerType.label("udpBeacon").contains("udpBeacon"))
+    precondition(GamingCatalog.hasDocumentedDestination(.cs2))
+    precondition(!GamingCatalog.hasDocumentedDestination(.valorant))
+
+    // Documented database shape (fallback table mirrors the JSON).
+    let entries = GamingCatalog.fallbackEntries
+    precondition(entries.count == 13)
+    precondition(Set(entries.map(\.game)).count == 10)
+    precondition(entries.allSatisfy { $0.verifiedAt == "2027-01-01" && !$0.source.isEmpty })
+    precondition(entries.filter { $0.measurable }.count == 7)
+    precondition(entries.filter { !$0.measurable }.allSatisfy { $0.host == nil && $0.availability == "none" })
+    precondition(entries.filter { $0.availability == "live" }.allSatisfy { $0.host == nil && $0.game == "cs2" })
+
+    // Beacon wire formats: exact echo for GameLift, flipped header
+    // for PlayFab, nonce must match.
+    let lift = BeaconPacket.payload(kind: .gameLift, nonce: 42)
+    precondition(lift.count < 300 && BeaconPacket.matches(lift, kind: .gameLift, nonce: 42))
+    precondition(!BeaconPacket.matches(lift, kind: .gameLift, nonce: 43))
+    let fab = BeaconPacket.payload(kind: .playFab, nonce: 42)
+    precondition(fab[0] == 0xFF && fab[1] == 0xFF)
+    var fabReply = fab; fabReply[0] = 0; fabReply[1] = 0
+    precondition(BeaconPacket.matches(fabReply, kind: .playFab, nonce: 42))
+    precondition(!BeaconPacket.matches(fab, kind: .playFab, nonce: 42))
+    precondition(GamingCatalog.dnsResolvers.allSatisfy { $0.methods == [.udpDNS] && PublicIPv4.isPublic($0.host) })
+
+    // Public-IPv4 guard: LAN/loopback/link-local/CGNAT/reserved refused.
+    for good in ["1.1.1.1", "8.8.8.8", "185.60.112.1", "100.63.0.1", "172.32.0.1"] {
+        precondition(PublicIPv4.isPublic(good), good)
+    }
+    for bad in ["192.168.0.1", "10.0.0.1", "172.16.0.1", "127.0.0.1", "169.254.1.1",
+                "100.64.0.1", "0.0.0.0", "224.0.0.1", "255.255.255.255", "192.0.2.1",
+                "198.51.100.1", "203.0.113.1", "01.2.3.4", "1.2.3", "1.2.3.4.5",
+                "example.com", "", "1.1.1.256"] {
+        precondition(!PublicIPv4.isPublic(bad), bad)
+    }
+
+    // Valve SDR parsing: Gulf pops only, public only, one per pop.
+    let sdr = Data("""
+    {"pops":{
+      "dxb":{"relays":[{"ipv4":"185.25.182.1","port_range":[27015,27030]},
+                       {"ipv4":"185.25.182.2","port_range":[27015,27030]}]},
+      "fuj":{"relays":[{"ipv4":"192.168.1.1","port_range":[27015,27030]},
+                       {"ipv4":"185.25.183.1"}]},
+      "fra":{"relays":[{"ipv4":"185.25.184.1","port_range":[27015,27030]}]}
+    }}
+    """.utf8)
+    let relays = ValveSDRConfig.relays(from: sdr)
+    precondition(relays.count == 3)
+    precondition(relays.filter { $0.pop == "dxb" }.count == 2)
+    precondition(relays.first { $0.pop == "dxb" }?.ipv4 == "185.25.182.1")
+    precondition(relays.first { $0.pop == "dxb" }?.portRange == 27015...27030)
+    precondition(relays.first { $0.pop == "fuj" }?.ipv4 == "185.25.183.1")
+    precondition(relays.allSatisfy { $0.target.kind == .valveRelay && $0.target.methods == [.icmp] })
+    // A duplicated relay address must not duplicate identifiers.
+    let duplicatedSDR = Data("""
+    {"pops":{"dxb":{"relays":[{"ipv4":"185.25.182.1"},{"ipv4":"185.25.182.1"},
+                              {"ipv4":"185.25.182.2"}]}}}
+    """.utf8)
+    let deduped = ValveSDRConfig.relays(from: duplicatedSDR)
+    precondition(deduped.count == 2 && Set(deduped.map(\.id)).count == 2)
+    // Fetch discipline: fresh inside the TTL, backoff after failure.
+    let fetchNow = Date(timeIntervalSince1970: 10_000)
+    precondition(ValveFetchPolicy.isFresh(
+        lastSuccess: fetchNow.addingTimeInterval(-60), now: fetchNow))
+    precondition(!ValveFetchPolicy.isFresh(
+        lastSuccess: fetchNow.addingTimeInterval(-600), now: fetchNow))
+    precondition(ValveFetchPolicy.isBackingOff(
+        lastFailure: fetchNow.addingTimeInterval(-30), now: fetchNow))
+    precondition(!ValveFetchPolicy.isBackingOff(
+        lastFailure: fetchNow.addingTimeInterval(-120), now: fetchNow))
+    precondition(ValveSDRConfig.relays(from: Data("not json".utf8)).isEmpty)
+    precondition(ValveSDRConfig.relays(from: Data("{}".utf8)).isEmpty)
+    precondition(ValveSDRConfig.url(appID: 730)?.absoluteString.contains("appid=730") == true)
+
+    // DNS probe framing.
+    let query = DNSProbePacket.query(id: 0x1234)!
+    precondition(query.count == 12 + 15 + 5 && query[0] == 0x12 && query[1] == 0x34)
+    // A real answer echoes the question and carries an A record.
+    var reply = query; reply[2] = 0x81; reply[3] = 0x80; reply[7] = 1
+    reply += [0xC0, 0x0C, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 1, 1, 1, 1]
+    precondition(DNSProbePacket.matches(reply, id: 0x1234))
+    precondition(!DNSProbePacket.matches(query, id: 0x1234))
+    precondition(!DNSProbePacket.matches(reply, id: 0x9999))
+    precondition(DNSProbePacket.query(id: 1, name: "bad..name") == nil)
+    // Id alone is not enough: no answer, truncation, a second
+    // question, or a different question name are not replies.
+    var noAnswer = query; noAnswer[2] = 0x81; noAnswer[3] = 0x80
+    precondition(!DNSProbePacket.matches(noAnswer, id: 0x1234))
+    var truncated = reply; truncated[2] = 0x83
+    precondition(!DNSProbePacket.matches(truncated, id: 0x1234))
+    var twoQuestions = reply; twoQuestions[5] = 2
+    precondition(!DNSProbePacket.matches(twoQuestions, id: 0x1234))
+    var wrongName = reply; wrongName[13] = UInt8(ascii: "x")
+    precondition(!DNSProbePacket.matches(wrongName, id: 0x1234))
+    var shortAnswer = reply; shortAnswer.removeLast(2)
+    precondition(!DNSProbePacket.matches(shortAnswer, id: 0x1234))
+
+    // Cloudflare helpers and honest source labelling.
+    precondition(CloudflareSpeed.colo(fromTrace: "fl=1\ncolo=DXB\nip=203.0.113.9\n") == "DXB")
+    precondition(CloudflareSpeed.colo(fromTrace: "fl=1\n") == nil)
+    precondition(CloudflareSpeed.mbps(bytes: 1_000_000, seconds: 1) == 8)
+    precondition(CloudflareSpeed.mbps(bytes: 0, seconds: 1) == nil)
+    precondition(CloudflareSpeed.maximumBytes < 75_000_000)
+    precondition(CloudflareSpeed.disclaimer.contains("ليس خدمة Speedtest.net"))
+    precondition(CloudflareSpeed.disclaimer.contains("Fast.com"))
+
+    // Full statistics over 30 samples with timeouts as loss.
+    var samples: [Double?] = (1...27).map { Double($0 * 10) }
+    samples += [nil, nil, nil]
+    let summary = ProbeSummary(samples: samples)
+    precondition(summary.sent == 30 && summary.received == 27)
+    precondition(summary.packetLossPercent == 10)
+    precondition(summary.minimum == 10 && summary.maximum == 270)
+    precondition(summary.median == 140)
+    precondition(summary.average == 140)
+    precondition(summary.p95 == 260)
+    precondition(summary.jitter == 10)
+    let even = ProbeSummary(samples: [10, 20, 30, 40])
+    precondition(even.median == 25 && even.p95 == 40)
+    let empty = ProbeSummary(samples: [])
+    precondition(empty.median == nil && empty.p95 == nil && empty.packetLossPercent == nil)
+    let allLost = ProbeSummary(samples: [nil, nil])
+    precondition(allLost.packetLossPercent == 100 && allLost.median == nil)
+    precondition(summary.timeoutCount == 3 && summary.stabilityPercent != nil)
+    let steady = ProbeSummary(samples: [20, 21, 19, 20, nil])
+    precondition(steady.stabilityPercent == 80 && steady.timeoutCount == 1)
+    precondition(allLost.stabilityPercent == 0)
+    precondition(empty.stabilityPercent == nil)
+    precondition(ProbeSummary.stabilityDefinition.contains("الاستقرار"))
+
+    // Discovery ranking: loss, then median, then jitter; measured
+    // no-reply before unavailable before no-destination.
+    func row(_ id: String, _ samples: [Double?], unavailable: Bool = false) -> DiscoveryResult {
+        DiscoveryResult(id: id, gameTitle: id, targetTitle: id, kindLabel: "k",
+                        methodLabel: "ICMP", samples: samples, note: "",
+                        unavailable: unavailable)
+    }
+    let ranked = GamingRanking.ranked([
+        row("none", []), row("unavailable", [], unavailable: true),
+        row("lost", [nil, nil]), row("slow", [90, 92]),
+        row("fast-lossy", [10, nil]), row("fast", [20, 22])])
+    precondition(ranked.map(\.id) == ["fast", "slow", "fast-lossy", "lost", "unavailable", "none"])
+    // The best badge needs a finished scan with real replies.
+    precondition(GamingRanking.bestID(ranked, completed: false) == nil)
+    precondition(GamingRanking.bestID(ranked, completed: true) == "fast")
+    precondition(GamingRanking.bestID([row("lost", [nil, nil])],
+                                      completed: true) == nil)
+    precondition(GamingRanking.bestID([], completed: true) == nil)
+    // Chart runs break at timeouts instead of bridging over them.
+    let runs = GamingChartSegments.segments([10, 12, nil, 20, nil, nil, 30])
+    precondition(runs.map { $0.map(\.index) } == [[0, 1], [3], [6]])
+    precondition(GamingChartSegments.timeoutIndices([10, nil, 20, nil]) == [1, 3])
+    precondition(GamingChartSegments.segments([nil, nil]).isEmpty)
+
+    // Diagnosis relates signal without claiming causation.
+    let weak = GamingDiagnosis.lines(summary: ProbeSummary(samples: [120, nil, 200]),
+                                     cells: [])
+    precondition(weak.contains { $0.contains("ارتباطي لا سببي") })
+    precondition(GamingDiagnosis.snapshotLines(cells: []).count == 1)
+    // With no signal metrics the diagnosis must not clear the signal.
+    precondition(weak.contains { $0.contains("لا قراءة RSRP/RSRQ/SINR") })
+    precondition(!weak.contains { $0.contains("لا تبدو ضعيفة") })
+    let calmNoSignal = GamingDiagnosis.lines(
+        summary: ProbeSummary(samples: [20, 21, 19]), cells: [])
+    precondition(calmNoSignal.contains { $0.contains("لا قراءة RSRP/RSRQ/SINR") })
+    precondition(!calmNoSignal.contains { $0.contains("لا تشير إلى مشكلة") })
+
+    // Old gaming.v1 records (no metadata fields) still decode, and new
+    // records round-trip their estimate/official labelling.
+    let oldJSON = Data("""
+    [{"id":"\(UUID().uuidString)","date":0,"target":"1.1.1.1","kind":"ICMP",
+      "context":null,"label":"old","samples":[20,null,22]}]
+    """.utf8)
+    let old = try JSONDecoder().decode([GameRecord].self, from: oldJSON)
+    precondition(old.count == 1 && old[0].serverID == nil && old[0].targetKind == nil)
+    let estimate = GameRecord(target: GamingCatalog.regionEstimate(for: .valorant),
+                              kind: .udpDNS, context: nil, label: "x",
+                              samples: [30, 31])
+    let decoded = try JSONDecoder().decode(
+        GameRecord.self, from: JSONEncoder().encode(estimate))
+    precondition(decoded.targetKind == .regionEstimate && decoded.gameTitle == "Valorant")
+    precondition(decoded.kind == .udpDNS && decoded.target == "1.1.1.1:53")
+    precondition(!estimate.comparable(old[0]))
+    // Same address, different meaning: an estimate never ranks
+    // against the nearest-Cloudflare measurement.
+    let nearest = GameRecord(target: GamingCatalog.cloudflareNearest,
+                             kind: .udpDNS, context: nil, label: "y",
+                             samples: [30, 31])
+    precondition(estimate.target == nearest.target)
+    precondition(!estimate.comparable(nearest))
+    let speed = SpeedRecord(source: "Cloudflare", colo: "DXB", downloadMbps: 100,
+                            uploadMbps: 20, latencyMS: 12, jitterMS: 2, context: nil,
+                            idleLatencyMS: 12, idleJitterMS: 2,
+                            loadedLatencyMS: 45, loadedJitterMS: 9, loadedSampleCount: 7)
+    let speedDecoded = try JSONDecoder().decode(
+        SpeedRecord.self, from: JSONEncoder().encode(speed))
+    precondition(speedDecoded.idleLatencyMS == 12 && speedDecoded.loadedLatencyMS == 45)
+    precondition(speedDecoded.loadedSampleCount == 7)
+    // --- Build #48 review fixes ---
+    // Valve relay addresses are never stored in a record.
+    let relayTarget = relays[0].target(game: .cs2)
+    let relayRecord = GameRecord(target: relayTarget, kind: .icmp,
+                                 context: nil, label: "cs2", samples: [20, 21])
+    precondition(!relayRecord.target.contains(relays[0].ipv4))
+    precondition(!(relayRecord.serverID ?? "").contains(relays[0].ipv4))
+    precondition(!(relayRecord.serverTitle ?? "").contains(relays[0].ipv4))
+    precondition(relayRecord.serverID == "valve-dxb")
+    let relayDecoded = try JSONDecoder().decode(
+        GameRecord.self, from: JSONEncoder().encode(relayRecord))
+    precondition(relayDecoded.target == relayRecord.target)
+    // A legacy record that did store the address is scrubbed.
+    let legacyRelayJSON = Data("""
+    {"id":"\(UUID().uuidString)","date":0,"target":"185.25.182.1","kind":"ICMP",
+     "context":null,"label":"old","samples":[20],
+     "serverID":"valve-dxb-185.25.182.1",
+     "serverTitle":"وسيط Valve — دبي (185.25.182.1)",
+     "gameTitle":"Counter-Strike 2","cityTitle":"دبي","targetKind":"valveRelay"}
+    """.utf8)
+    let legacyRelay = try JSONDecoder().decode(GameRecord.self, from: legacyRelayJSON)
+    precondition(legacyRelay.needsScrub)
+    precondition(!legacyRelay.scrubbed.target.contains("185.25.182.1"))
+    precondition(legacyRelay.scrubbed.serverID == "valve-dxb")
+    // Endpoint port follows the method, never a catalog port.
+    let estimateTarget = GamingCatalog.regionEstimate(for: .valorant)
+    precondition(estimateTarget.endpointDescription(method: .icmp) == "1.1.1.1")
+    precondition(estimateTarget.endpointDescription(method: .tcp) == "1.1.1.1:443")
+    precondition(estimateTarget.endpointDescription(method: .udpDNS) == "1.1.1.1:53")
+    precondition(GameRecord(kind: .udpDNS, context: nil, label: "", samples: [1]).target == "1.1.1.1:53")
+    precondition(GameRecord(kind: .icmp, context: nil, label: "", samples: [1]).target == "1.1.1.1")
+    // DNS error answers are not replies.
+    var servfail = query; servfail[2] = 0x81; servfail[3] = 0x02
+    precondition(DNSProbePacket.responseCode(servfail, id: 0x1234) == 2)
+    precondition(!DNSProbePacket.matches(servfail, id: 0x1234))
+    var refused = query; refused[2] = 0x81; refused[3] = 0x05
+    precondition(!DNSProbePacket.matches(refused, id: 0x1234))
+    // ICMP destination-unreachable classification, including the
+    // intermediate-router form whose embedded original packet ties
+    // it to this request (different source, same sequence/target).
+    precondition(ICMPEchoPacket.isUnreachable([3, 1, 0, 0]))
+    precondition(!ICMPEchoPacket.isUnreachable([0, 0, 0, 0]))
+    let echoRequest = ICMPEchoPacket.request(sequence: 7, nonce: 42)
+    var embeddedIP: [UInt8] = [0x45, 0, 0, 36, 0, 1, 0, 0, 64, 1, 0, 0,
+                               192, 168, 0, 2, 185, 25, 182, 1]
+    embeddedIP += Array(echoRequest.prefix(8))
+    let intermediary: [UInt8] = [3, 1, 0, 0, 0, 0, 0, 0] + embeddedIP
+    precondition(ICMPEchoPacket.isUnreachable(
+        intermediary, request: echoRequest, targetOctets: [185, 25, 182, 1]))
+    precondition(!ICMPEchoPacket.isUnreachable(
+        intermediary, request: ICMPEchoPacket.request(sequence: 8, nonce: 42),
+        targetOctets: [185, 25, 182, 1]))
+    precondition(!ICMPEchoPacket.isUnreachable(
+        intermediary, request: echoRequest, targetOctets: [185, 25, 182, 2]))
+    // Strict GameServers validation rejects stored live hosts,
+    // wrong port/protocol pairs and duplicate ids.
+    let goodDB = GameServerDatabase(schemaVersion: 1, verifiedAt: "2027-01-01",
+                                    note: "n", entries: GamingCatalog.fallbackEntries)
+    // The fallback table satisfies the same shape as the JSON,
+    // notes included, so it validates as a database directly.
+    precondition(GamingCatalog.fallbackEntries.allSatisfy { !$0.note.isEmpty })
+    let filled = GamingCatalog.fallbackEntries.map { entry in
+        GameServerEntry(id: entry.id, game: entry.game, region: entry.region,
+                        city: entry.city, host: entry.host, port: entry.port,
+                        protocolName: entry.protocolName, source: entry.source,
+                        sourceURL: entry.sourceURL, verifiedAt: entry.verifiedAt,
+                        serverType: entry.serverType, measurable: entry.measurable,
+                        availability: entry.availability, note: "note")
+    }
+    precondition(GamingCatalog.isValidDatabase(
+        GameServerDatabase(schemaVersion: 1, verifiedAt: "2027-01-01",
+                           note: "n", entries: filled)))
+    precondition(GamingCatalog.isValidDatabase(goodDB))
+    // A re-verified database with a newer date is accepted when its
+    // entries agree with that date, instead of silently falling
+    // back to the stale mirrored table.
+    let reverified = filled.map { entry in
+        GameServerEntry(id: entry.id, game: entry.game, region: entry.region,
+                        city: entry.city, host: entry.host, port: entry.port,
+                        protocolName: entry.protocolName, source: entry.source,
+                        sourceURL: entry.sourceURL, verifiedAt: "2027-06-15",
+                        serverType: entry.serverType, measurable: entry.measurable,
+                        availability: entry.availability, note: entry.note)
+    }
+    precondition(GamingCatalog.isValidDatabase(
+        GameServerDatabase(schemaVersion: 1, verifiedAt: "2027-06-15",
+                           note: "n", entries: reverified)))
+    precondition(!GamingCatalog.isValidDatabase(
+        GameServerDatabase(schemaVersion: 1, verifiedAt: "2027-06-15",
+                           note: "n", entries: filled)))
+    precondition(!GamingCatalog.isValidVerifiedDate("2027-13-01"))
+    precondition(!GamingCatalog.isValidVerifiedDate("2027-02-31"))
+    precondition(GamingCatalog.isValidVerifiedDate("2028-02-29"))
+    // Swapping measurability between games keeps every total green;
+    // per-game distribution must reject it.
+    var swapped = filled
+    if let vIdx = swapped.firstIndex(where: { $0.game == "valorant" }),
+       let fIdx = swapped.firstIndex(where: { $0.id == "fortnite-bah" }) {
+        let v = swapped[vIdx]; let f = swapped[fIdx]
+        swapped[vIdx] = GameServerEntry(
+            id: v.id, game: v.game, region: v.region, city: v.city,
+            host: "ping.example.com", port: 9999, protocolName: "UDP",
+            source: v.source, sourceURL: v.sourceURL,
+            verifiedAt: v.verifiedAt, serverType: "udpBeacon",
+            measurable: true, availability: "static", note: "note")
+        swapped[fIdx] = GameServerEntry(
+            id: f.id, game: f.game, region: f.region, city: f.city,
+            host: nil, port: nil, protocolName: nil,
+            source: f.source, sourceURL: f.sourceURL,
+            verifiedAt: f.verifiedAt, serverType: "none",
+            measurable: false, availability: "none", note: "note")
+    }
+    precondition(!GamingCatalog.isValidDatabase(
+        GameServerDatabase(schemaVersion: 1, verifiedAt: "2027-01-01",
+                           note: "n", entries: swapped)))
+    precondition(!GamingCatalog.isValidVerifiedDate("15-06-2027"))
+    var storedLive = filled
+    let cs2Index = storedLive.firstIndex { $0.id == "cs2-dxb-relay" }!
+    let cs2 = storedLive[cs2Index]
+    storedLive[cs2Index] = GameServerEntry(
+        id: cs2.id, game: cs2.game, region: cs2.region, city: cs2.city,
+        host: "185.25.182.1", port: nil, protocolName: "ICMP",
+        source: cs2.source, sourceURL: cs2.sourceURL,
+        verifiedAt: cs2.verifiedAt, serverType: cs2.serverType,
+        measurable: true, availability: "live", note: "note")
+    precondition(!GamingCatalog.isValidDatabase(
+        GameServerDatabase(schemaVersion: 1, verifiedAt: "2027-01-01",
+                           note: "n", entries: storedLive)))
+    precondition(GamingCatalog.isHostname("ping-bah.ds.on.epicgames.com"))
+    precondition(!GamingCatalog.isHostname("185.25.182.1"))
+    precondition(!GamingCatalog.isHostname("192.168.0.1"))
+    precondition(!GamingCatalog.isHostname("10.0.0.1"))
+    precondition(!GamingCatalog.isHostname("-bad.example.com"))
+    // Speed methodology: largest payload only, exact body, caps,
+    // loaded tail excluded, data warning not understated.
+    precondition(CloudflareSpeed.reportedMbps(
+        [(bytes: 100_000, seconds: 0.001), (bytes: 25_000_000, seconds: 1)]) == 200)
+    precondition(CloudflareSpeed.reportedMbps([]) == nil)
+    precondition(CloudflareSpeed.isValidDownload(bytes: 25_000_000, expected: 25_000_000))
+    precondition(!CloudflareSpeed.isValidDownload(bytes: 20_000_000, expected: 25_000_000))
+    precondition(!CloudflareSpeed.isValidDownload(bytes: 25_000_001, expected: 25_000_000))
+    precondition(CloudflareSpeed.isValidSmallResponse(bytes: 65_536))
+    precondition(!CloudflareSpeed.isValidSmallResponse(bytes: 65_537))
+    precondition(CloudflareSpeed.maximumBytes > 47_200_000)
+    precondition(CloudflareSpeed.maximumBytes / 1_000_000 == 48)
+    let loadedKept = CloudflareSpeed.loadedSamples(
+        [(started: 10, finished: 20, value: 40),
+         (started: 90, finished: 110, value: 12),
+         (started: 30, finished: 100, value: nil)],
+        downloadFinished: 100)
+    precondition(loadedKept.count == 2 && loadedKept[0] == 40 && loadedKept[1] == nil)
+    // Discovery budget plan.
+    let planStart = Date(timeIntervalSince1970: 1_000)
+    precondition(!GamingDiscoveryPlan.isExpired(
+        startedAt: planStart, now: planStart.addingTimeInterval(10)))
+    precondition(GamingDiscoveryPlan.isExpired(
+        startedAt: planStart,
+        now: planStart.addingTimeInterval(GamingDiscoveryPlan.budgetSeconds + 1)))
+    precondition(GamingDiscoveryPlan.remainingSeconds(
+        startedAt: planStart, now: planStart) == GamingDiscoveryPlan.budgetSeconds)
+    // Discovery order is a seeded permutation, varying per scan.
+    let orderA = GamingDiscoveryPlan.shuffledIndices(count: 9, seed: 1)
+    let orderB = GamingDiscoveryPlan.shuffledIndices(count: 9, seed: 2)
+    precondition(Set(orderA) == Set(0..<9) && Set(orderB) == Set(0..<9))
+    precondition(orderA == GamingDiscoveryPlan.shuffledIndices(count: 9, seed: 1))
+    precondition(orderA != Array(0..<9) || orderB != Array(0..<9))
+    precondition(GamingDiscoveryPlan.shuffledIndices(count: 1, seed: 3) == [0])
+    precondition(GamingDiscoveryPlan.shuffledIndices(count: 0, seed: 3).isEmpty)
+    // Loaded difference wording stays true for a negative delta.
+    let negativeLoaded = CloudflareSpeed.loadedDifferenceLine(
+        idle: 40, loaded: 35, sampleCount: 7)
+    precondition(negativeLoaded.contains("لم يرتفع"))
+    precondition(!negativeLoaded.contains("أعلى"))
+    precondition(CloudflareSpeed.loadedDifferenceLine(
+        idle: 20, loaded: 65, sampleCount: 7).contains("أعلى"))
+    precondition(CloudflareSpeed.loadedDifferenceLine(
+        idle: 20, loaded: 20, sampleCount: 7).contains("مساوٍ"))
+    // Secondary CA churn is not a material context change; a new
+    // primary carrier or mode is.
+    let caContext = GameContext(
+        mode: "auto · LTE+", carriers: ["P/B3/1300/30", "S/B1/500/20"],
+        evidenceVersion: 1)
+    let noCAContext = GameContext(
+        mode: "auto · LTE", carriers: ["P/B3/1300/30"], evidenceVersion: 1)
+    precondition(caContext.materiallyMatches(noCAContext))
+    precondition(caContext != noCAContext)
+    precondition(!caContext.materiallyMatches(GameContext(
+        mode: "auto · LTE", carriers: ["P/B20/6200/30"], evidenceVersion: 1)))
+    precondition(!caContext.materiallyMatches(GameContext(
+        mode: "auto · ENDC", carriers: ["P/B3/1300/30"], evidenceVersion: 1)))
+    // Stability ignores invalid samples the same way summaries do.
+    let invalidStability = ProbeSummary(samples: [20, -5, 20, 999_999])
+    precondition(invalidStability.sent == 4 && invalidStability.received == 2)
+    precondition(invalidStability.stabilityPercent == 50)
+    precondition(ProbeSummary.stabilityDefinition.contains("30 عينة"))
+    precondition(ProbeSummary.stabilityDefinition.contains("10 عينات لكل وجهة"))
+    // Honest source naming: no official-Epic claim, beacon link
+    // to a specific game is stated as unproven.
+    precondition(!GamingGame.fortnite.evidenceNote.contains("رسمية من Epic"))
+    precondition(GamingGame.fortnite.evidenceNote.contains("مصدر ثالث"))
+    precondition(GamingGame.apex.evidenceNote.contains("لا يثبت"))
+    precondition(GamingGame.siege.evidenceNote.contains("لا يثبت"))
+    // NetworkProbe guards refuse private destinations without
+    // touching the network (TCP included).
+    // Hoisted awaits: precondition's autoclosure cannot be async.
+    let privateTCP = await NetworkProbe.sampleTCP(host: "192.168.0.1", port: 443, token: nil)
+    precondition(privateTCP == .unavailable)
+    let privateDNS = await NetworkProbe.sampleDNS(host: "192.168.0.1", token: nil)
+    precondition(privateDNS == .unavailable)
+    let privateResolve = await NetworkProbe.resolveTimed("192.168.0.1")
+    precondition(privateResolve == nil)
+    let cancelledToken = ProbeCancellation()
+    cancelledToken.cancel()
+    let cancelledResolve = await NetworkProbe.resolveTimed("example.com", token: cancelledToken)
+    precondition(cancelledResolve == nil)
+    // GamingStore guard paths without a router: nothing starts,
+    // nothing is claimed saved, relay fetch is gated on readiness.
+    let gamingStore = GamingStore()
+    precondition(!gamingStore.busy && gamingStore.discoveryBestID == nil)
+    gamingStore.fetchRelays(for: .cs2)
+    precondition(!gamingStore.busy && !gamingStore.relayMessage.isEmpty)
+    gamingStore.runSpeedtest()
+    precondition(!gamingStore.busy && !gamingStore.message.isEmpty)
+    gamingStore.runDiscovery()
+    precondition(!gamingStore.busy)
+    gamingStore.stop()
+    precondition(!gamingStore.busy)
+    print("Gaming model checks passed")
 }
