@@ -1,5 +1,8 @@
 if not __debug__:
     raise SystemExit('verify gates must not run under PYTHONOPTIMIZE/-O: asserts would be stripped')
+import sys as _sys_argv
+if len(_sys_argv.argv) != 1:
+    raise SystemExit('usage: verify_advanced.py (no arguments)')
 from pathlib import Path
 import re as _re_top
 root=Path(__file__).resolve().parents[1]
@@ -47,7 +50,7 @@ def _strip_comments(text):
             out.append(text[i]); i+=1
     return ''.join(out)
 def _swift(name):
-    return _strip_comments((root/'ZTEControl'/name).read_text())
+    return _strip_comments((root/'ZTEControl'/name).read_text(encoding='utf-8'))
 api=_swift('RouterAPI.swift')
 store=_swift('Profiles.swift')
 ui=_swift('ZTEControlApp.swift')
@@ -82,7 +85,7 @@ print('PASS: advanced telemetry, commands, models and UI wiring')
 # Swift fallback table, registered as an app resource. No guessed
 # hosts, no Ookla/Netflix servers, no Dota 2 in the ten-game list.
 import json as _json
-_db = _json.loads((root/'ZTEControl/GameServers.json').read_text())
+_db = _json.loads((root/'ZTEControl/GameServers.json').read_text(encoding='utf-8'))
 assert _db['schemaVersion'] == 1 and _db['verifiedAt'] == '2027-01-01'
 _entries = _db['entries']
 assert len(_entries) == 13, len(_entries)
@@ -110,7 +113,7 @@ for _e in _entries:
     if _e['host']:
         assert _e['host'] in _models_gaming, _e['host']
 assert 'dota2' not in _models_gaming and 'Dota' not in _models_gaming
-assert 'GameServers.json' in (root/'ZTEControl.xcodeproj/project.pbxproj').read_text()
+assert 'GameServers.json' in (root/'ZTEControl.xcodeproj/project.pbxproj').read_text(encoding='utf-8')
 assert 'forResource: "GameServers"' in _models_gaming
 for _bad in ('speedtest.net', 'fast.com', 'netflix'):
     assert _bad not in _json.dumps(_db).lower(), _bad
@@ -125,13 +128,13 @@ _views = _swift('GamingViews.swift')
 _engine = _swift('GamingEngine.swift')
 _radio = _swift('RadioViews.swift')
 _advanced = _swift('AdvancedView.swift')
-_all_swift = ''.join(_strip_comments(p.read_text()) for p in (root/'ZTEControl').glob('*.swift'))
+_all_swift = ''.join(_strip_comments(p.read_text(encoding='utf-8')) for p in (root/'ZTEControl').glob('*.swift'))
 assert len(_re_top.findall(r'\bGamingStore\s*(?:\(\s*\)|\.\s*init\s*\()',
                        _all_swift)) == 1, 'gaming store must be shared'
 # No section assignment inside any onAppear: landing must keep
 # the routed section, whatever value the assignment uses.
 for _swift_path in sorted((root/'ZTEControl').glob('*.swift')):
-    _code = _strip_comments(_swift_path.read_text())
+    _code = _strip_comments(_swift_path.read_text(encoding='utf-8'))
     for _appear in _re_top.finditer(r'\.onAppear\s*\{', _code):
         _depth, _index = 0, _appear.end() - 1
         while _index < len(_code):
@@ -275,7 +278,7 @@ assert 'saveGame' in store and '-> Bool' in store
 assert 'gaming.lastGame' in store
 assert 'discoveryPartial' in _views
 assert 'fetchRelaysIfNeeded' in _views and 'fetchCS2IfNeeded' in _views
-_checks_gaming = _strip_comments((root/'Tests/AdvancedChecks.swift').read_text())
+_checks_gaming = _strip_comments((root/'Tests/AdvancedChecks.swift').read_text(encoding='utf-8'))
 assert 'ليس خدمة Speedtest.net' in _checks_gaming
 assert 'GamingStore()' in _checks_gaming
 assert 'sampleTCP(host: "192.168.0.1"' in _checks_gaming
@@ -404,19 +407,22 @@ for _literal in _re_top.findall(r'"([^"]*)"', _admin):
 print('PASS: wiring checks on code only, field lists whole')
 
 # --- Hardening: alias, brace-string, Charts dictionary forms ---
-_all_code = ''.join(_blank_strings(_strip_comments(p.read_text()))
+_all_code = ''.join(_blank_strings(_strip_comments(p.read_text(encoding='utf-8')))
                     for p in (root/'ZTEControl').glob('*.swift'))
 # A typealias for GamingStore would let a second store be built
 # under another name, escaping the shared-store count.
 assert not _re_top.search(r'\btypealias\s+\w+\s*=\s*GamingStore\b',
                           _all_code), 'typealias for GamingStore'
 assert not _re_top.search(r'\btypealias\s+GamingStore\b', _all_code)
-assert len(_re_top.findall(r'\bGamingStore\b', _all_code)) == 12, \
-    len(_re_top.findall(r'\bGamingStore\b', _all_code))
+# Exactly one instantiation: reference count grows with each view
+# observing the shared store, but a second GamingStore() would
+# split measurement state.
+assert len(_re_top.findall(r'\bGamingStore\s*\(', _all_code)) == 1, \
+    len(_re_top.findall(r'\bGamingStore\s*\(', _all_code))
 # onAppear brace matching on code only: a "}" string inside the
 # closure must not end the scan before a section assignment.
 for _swift_path in sorted((root/'ZTEControl').glob('*.swift')):
-    _code_text = _blank_strings(_strip_comments(_swift_path.read_text()))
+    _code_text = _blank_strings(_strip_comments(_swift_path.read_text(encoding='utf-8')))
     for _appear in _re_top.finditer(r'\.onAppear\s*\{', _code_text):
         _depth, _index = 0, _appear.end() - 1
         while _index < len(_code_text):

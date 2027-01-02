@@ -1,3 +1,8 @@
+if not __debug__:
+    raise SystemExit('verify gates must not run under PYTHONOPTIMIZE/-O: asserts would be stripped')
+import sys as _sys_argv
+if len(_sys_argv.argv) != 1:
+    raise SystemExit('usage: verify_snapshots.py (no arguments)')
 """Synthetic unit checks for ui_snapshots logic.
 
 The snapshot gate itself only runs on macOS after UI tests; these
@@ -33,9 +38,19 @@ def entry(value):
 
 
 def bundle(value):
+    # Distinct rgb per screen: duplicate signatures are rejected
+    # by validate_baseline. The first byte carries the index
+    # (0 for NAMES[0], keeping threshold sums exact there).
+    snapshots = {}
+    for index, name in enumerate(snap.NAMES):
+        rgb = bytearray([value]) * (snap.WIDTH * snap.HEIGHT * 3)
+        rgb[0] = index
+        snapshots[name] = {
+            "device": "iPhone", "size": [100, 200],
+            "rgb": base64.b64encode(bytes(rgb)).decode("ascii")}
     return {"runner": ["Xcode 16.2", "Build version 16C5032a",
                 "-- iOS 18.2 --"],
-            "snapshots": {name: entry(value) for name in snap.NAMES}}
+            "snapshots": snapshots}
 
 
 # Strict JSON: duplicate keys and non-finite constants/numbers
@@ -152,7 +167,9 @@ with tempfile.TemporaryDirectory() as tmp:
     tool = [sys.executable, str(root / "Tests/ui_snapshots.py"), "record",
             str(results)]
     env = {k: v for k, v in os.environ.items()
-           if k not in ("GITHUB_ACTIONS", "UI_SNAPSHOTS_ALLOW_RECORD")}
+           if k not in ("CI", "GITHUB_ACTIONS", "GITLAB_CI",
+                         "JENKINS_URL",
+                         "UI_SNAPSHOTS_ALLOW_RECORD")}
     for baseline, extra, needle in (
             (tmp / "missing.json",
              ["--i-reviewed-the-screenshots"], "unreadable"),
@@ -166,7 +183,9 @@ with tempfile.TemporaryDirectory() as tmp:
         if baseline.name == "corrupt.json":
             baseline.write_text("{not json")
         if baseline.name == "pending.json":
-            baseline.write_text('{"pending_rerecord": true, "snapshots": {}}')
+            baseline.write_text(json.dumps(
+                {"pending_rerecord": True,
+                 "snapshots": {snap.NAMES[0]: entry(10)}}))
         run = subprocess.run(tool + [str(baseline)] + extra,
                              capture_output=True, text=True, env=env)
         assert run.returncode == 2, (baseline, run.returncode, run.stderr)
@@ -445,11 +464,14 @@ with tempfile.TemporaryDirectory() as tmp:
     # or number must not downgrade verify to a warning, in either
     # mode, and record flags are refused in verify mode.
     _env = {k: v for k, v in os.environ.items()
-            if k not in ("GITHUB_ACTIONS", "UI_SNAPSHOTS_ALLOW_RECORD")}
+            if k not in ("CI", "GITHUB_ACTIONS", "GITLAB_CI",
+                         "JENKINS_URL",
+                         "UI_SNAPSHOTS_ALLOW_RECORD")}
     for _pending in ('"yes"', '1'):
         _baseline = tmp / "pending-nonbool.json"
         _baseline.write_text(
-            '{"pending_rerecord": ' + _pending + ', "snapshots": {}}')
+            '{"pending_rerecord": ' + _pending + ', "snapshots": '
+            + json.dumps({snap.NAMES[0]: entry(10)}) + '}')
         for _mode, _extra in (("verify", []),
                               ("record", ["--i-reviewed-the-screenshots",
                                           "--replace-pending-baseline"])):
@@ -475,8 +497,9 @@ with tempfile.TemporaryDirectory() as tmp:
     # (utf-8-sig), and invalid UTF-8 / duplicate keys are a clean
     # refusal, never a traceback.
     _bom_baseline = tmp / "bom-baseline.json"
-    _bom_baseline.write_bytes(
-        b'\xef\xbb\xbf{"pending_rerecord": true, "snapshots": {}}')
+    _bom_baseline.write_bytes(b'\xef\xbb\xbf' + json.dumps(
+        {"pending_rerecord": True,
+         "snapshots": {snap.NAMES[0]: entry(10)}}).encode("utf-8"))
     _bad_baseline = tmp / "bad-utf8.json"
     _bad_baseline.write_bytes(b"\xff\xfe{not utf-8")
     _dup_baseline = tmp / "dup-baseline.json"
@@ -498,10 +521,12 @@ with tempfile.TemporaryDirectory() as tmp:
     tool = [sys.executable, str(root / "Tests/ui_snapshots.py"), "record",
             str(good)]
     env = {k: v for k, v in os.environ.items()
-           if k not in ("GITHUB_ACTIONS", "UI_SNAPSHOTS_ALLOW_RECORD")}
+           if k not in ("CI", "GITHUB_ACTIONS", "GITLAB_CI",
+                         "JENKINS_URL",
+                         "UI_SNAPSHOTS_ALLOW_RECORD")}
     approved = tmp / "approved.json"
     approved.write_text(json.dumps(bundle(10)))
-    before = approved.read_text()
+    before = approved.read_text(encoding='utf-8')
     payload = json.dumps(loaded, indent=2, sort_keys=True) + "\n"
     digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()
     for extra, needle in (
@@ -515,7 +540,7 @@ with tempfile.TemporaryDirectory() as tmp:
                              capture_output=True, text=True, env=env)
         assert run.returncode == 2, (extra, run.returncode, run.stderr)
         assert needle in run.stderr, (needle, run.stderr)
-        assert approved.read_text() == before, "refused record rewrote baseline"
+        assert approved.read_text(encoding='utf-8') == before, "refused record rewrote baseline"
     run = subprocess.run(
         tool + [str(approved), "--i-reviewed-the-screenshots",
                 "--replace-pending-baseline",
@@ -524,18 +549,21 @@ with tempfile.TemporaryDirectory() as tmp:
     assert run.returncode == 0, (run.returncode, run.stderr)
     assert "drift vs existing baseline:" in run.stdout, run.stdout
     assert f"candidate-sha256={digest}" in run.stdout, run.stdout
-    assert approved.read_text() == payload
+    assert approved.read_text(encoding='utf-8') == payload
 
 # ---- Hardening groups 1-12 (synthetic, platform independent) ----
 _clean_env = {k: v for k, v in os.environ.items()
-              if k not in ("GITHUB_ACTIONS", "UI_SNAPSHOTS_ALLOW_RECORD")}
+              if k not in ("CI", "GITHUB_ACTIONS", "GITLAB_CI",
+                         "JENKINS_URL",
+                         "UI_SNAPSHOTS_ALLOW_RECORD")}
 
 
-def _run_tool(mode, results, baseline, extra=()):
+def _run_tool(mode, results, baseline, extra=(), env_extra=None):
+    env = dict(_clean_env, **(env_extra or {}))
     return subprocess.run(
         [sys.executable, str(root / "Tests/ui_snapshots.py"),
          mode, str(results), str(baseline)] + list(extra),
-        capture_output=True, text=True, env=_clean_env)
+        capture_output=True, text=True, env=env)
 
 
 def _expect_value_error(label, thunk):
@@ -637,8 +665,8 @@ with tempfile.TemporaryDirectory() as tmp:
     _victim.write_text("keep")
     (_tmp_link := tmp / "candidate.json.tmp").symlink_to(_victim)
     snap.atomic_write_bytes(_target, b"new")
-    assert _target.read_text() == "new"
-    assert _victim.read_text() == "keep" and _tmp_link.is_symlink()
+    assert _target.read_text(encoding='utf-8') == "new"
+    assert _victim.read_text(encoding='utf-8') == "keep" and _tmp_link.is_symlink()
 
     def _refuse():
         raise ValueError("changed since guard")
@@ -648,7 +676,7 @@ with tempfile.TemporaryDirectory() as tmp:
         pass
     else:
         raise AssertionError("atomic write ignored before_replace refusal")
-    assert _target.read_text() == "new"
+    assert _target.read_text(encoding='utf-8') == "new"
     assert sorted(p.name for p in tmp.iterdir()) == [
         "candidate.json", "candidate.json.tmp", "victim.txt"]
 
@@ -802,7 +830,7 @@ with tempfile.TemporaryDirectory() as tmp:
             "Build version 16C5032a\nXcode 16.2\n-- iOS 18.2 --\n",
             "Xcode 16.2\n-- iOS 18.2 --\nBuild version 16C5032a\n",
             "Xcode 16\nBuild version 16C5032a\n-- iOS 18.2 --\n",
-            "Xcode 16.2.1\nBuild version 16C5032a\n-- iOS 18.2 --\n",
+            "Xcode 16.2.1.4\nBuild version 16C5032a\n-- iOS 18.2 --\n",
             "Xcode 16.2\nBuild version\n-- iOS 18.2 --\n",
             "Xcode 16.2\nBuild version 16C 5032a\n-- iOS 18.2 --\n",
             "Xcode 16.2\nBuild version 16C5032a\n-- iOS 18 --\n",
@@ -949,13 +977,13 @@ with tempfile.TemporaryDirectory() as tmp:
     # Groups 8/10/11/12: pending verify succeeds, writes the exact
     # candidate bytes, reports compared/missing/drifted counts and
     # the unified device/size; recording the pending baseline then
-    # requires the pinned candidate hash, an approved one does not.
+    # requires the pinned candidate hash, and so does an approved one.
     _pending = {"pending_rerecord": True, "runner": _loaded["runner"],
                 "snapshots": {name: dict(_loaded["snapshots"][name])
                               for name in snap.NAMES[:7]}}
-    for _name in (snap.NAMES[1], snap.NAMES[4]):
+    for _name, _value in ((snap.NAMES[1], 255), (snap.NAMES[4], 254)):
         _pending["snapshots"][_name]["rgb"] = base64.b64encode(
-            bytes([255]) * _total).decode("ascii")
+            bytes([_value]) * _total).decode("ascii")
     _pending_path = tmp / "pending.json"
     _pending_path.write_text(json.dumps(_pending))
     _victim = tmp / "candidate-victim.txt"
@@ -966,7 +994,7 @@ with tempfile.TemporaryDirectory() as tmp:
     _payload = json.dumps(_loaded, indent=2, sort_keys=True) + "\n"
     _digest = hashlib.sha256(_payload.encode("utf-8")).hexdigest()
     _candidate = _good / "recorded-baseline.json"
-    assert _candidate.read_text() == _payload
+    assert _candidate.read_text(encoding='utf-8') == _payload
     assert hashlib.sha256(_candidate.read_bytes()).hexdigest() == _digest
     assert f"candidate-sha256={_digest}" in _run.stdout, _run.stdout
     assert "compared 7/10 entries, missing 3" in _run.stdout, _run.stdout
@@ -975,8 +1003,8 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "no visual comparison ran" not in _run.stdout
     assert "device=iPhone" in _run.stdout, _run.stdout
     assert "size=192x320" in _run.stdout, _run.stdout
-    assert _victim.read_text() == "keep"
-    _pending_before = _pending_path.read_text()
+    assert _victim.read_text(encoding='utf-8') == "keep"
+    _pending_before = _pending_path.read_text(encoding='utf-8')
     for _extra, _needle in (
             (("--i-reviewed-the-screenshots",
               "--replace-pending-baseline"),
@@ -988,13 +1016,13 @@ with tempfile.TemporaryDirectory() as tmp:
         _run = _run_tool("record", _good, _pending_path, _extra)
         assert _run.returncode == 2, (_extra, _run.returncode, _run.stderr)
         assert _needle in _run.stderr, (_needle, _run.stderr)
-        assert _pending_path.read_text() == _pending_before
+        assert _pending_path.read_text(encoding='utf-8') == _pending_before
     _run = _run_tool("record", _good, _pending_path,
                      ("--i-reviewed-the-screenshots",
                       "--replace-pending-baseline",
                       "--expected-candidate-sha256", _digest))
     assert _run.returncode == 0, (_run.returncode, _run.stderr)
-    assert _pending_path.read_text() == _payload
+    assert _pending_path.read_text(encoding='utf-8') == _payload
     assert "device=iPhone" in _run.stdout, _run.stdout
     assert "size=192x320" in _run.stdout, _run.stdout
     _approved_path = tmp / "approved-again.json"
@@ -1002,6 +1030,13 @@ with tempfile.TemporaryDirectory() as tmp:
     _run = _run_tool("record", _good, _approved_path,
                      ("--i-reviewed-the-screenshots",
                       "--replace-pending-baseline"))
+    assert _run.returncode == 2, (_run.returncode, _run.stderr)
+    assert "--expected-candidate-sha256" in _run.stderr, _run.stderr
+    assert _approved_path.read_text(encoding='utf-8') == _payload
+    _run = _run_tool("record", _good, _approved_path,
+                     ("--i-reviewed-the-screenshots",
+                      "--replace-pending-baseline",
+                      "--expected-candidate-sha256", _digest))
     assert _run.returncode == 0, (_run.returncode, _run.stderr)
 
     # Group 8 race: a baseline changed after the record guard
@@ -1010,12 +1045,17 @@ with tempfile.TemporaryDirectory() as tmp:
     _race_path = tmp / "race.json"
     _race_path.write_text(json.dumps(
         {"pending_rerecord": True, "runner": _loaded["runner"],
-         "snapshots": {}}))
-    _mutated = '{"pending_rerecord": true, "snapshots": {}}'
+         "snapshots": {snap.NAMES[0]:
+                       dict(_loaded["snapshots"][snap.NAMES[0]])}}))
+    _mutated = json.dumps(
+        {"pending_rerecord": True,
+         "snapshots": {snap.NAMES[0]: entry(11)}})
     _real_load = snap.load_snapshots
     _saved_argv = sys.argv
     _saved_ci = {key: os.environ.pop(key, None)
-                 for key in ("GITHUB_ACTIONS", "UI_SNAPSHOTS_ALLOW_RECORD")}
+                 for key in ("CI", "GITHUB_ACTIONS", "GITLAB_CI",
+                             "JENKINS_URL",
+                             "UI_SNAPSHOTS_ALLOW_RECORD")}
     snap.load_snapshots = lambda results: (
         _race_path.write_text(_mutated), _loaded)[1]
     sys.argv = ["ui_snapshots.py", "record", str(_good), str(_race_path),
@@ -1038,7 +1078,7 @@ with tempfile.TemporaryDirectory() as tmp:
             if _value is not None:
                 os.environ[_key] = _value
     assert "baseline changed since the record guard" in _stderr.getvalue()
-    assert _race_path.read_text() == _mutated
+    assert _race_path.read_text(encoding='utf-8') == _mutated
     assert not list(tmp.glob("race.json.*.tmp")), list(tmp.iterdir())
 
 
@@ -1500,16 +1540,18 @@ with tempfile.TemporaryDirectory() as tmp:
     # candidate is refused before the candidate file is written.
     _approved = tmp / "approved-invalid-actual.json"
     _approved.write_text(json.dumps(_loaded))
-    _approved_before = _approved.read_text()
+    _approved_before = _approved.read_text(encoding='utf-8')
     _real_load = snap.load_snapshots
     _saved_argv = sys.argv
     _saved_ci = {key: os.environ.pop(key, None)
-                 for key in ("GITHUB_ACTIONS",
+                 for key in ("CI", "GITHUB_ACTIONS", "GITLAB_CI",
+                             "JENKINS_URL",
                              "UI_SNAPSHOTS_ALLOW_RECORD")}
     snap.load_snapshots = lambda results: _bad_bundle
     sys.argv = ["ui_snapshots.py", "record", str(_good),
                 str(_approved), "--i-reviewed-the-screenshots",
-                "--replace-pending-baseline"]
+                "--replace-pending-baseline",
+                "--expected-candidate-sha256", "0" * 64]
     _stderr = io.StringIO()
     try:
         with contextlib.redirect_stderr(_stderr), \
@@ -1527,11 +1569,13 @@ with tempfile.TemporaryDirectory() as tmp:
                 os.environ[_key] = _value
     assert "device" in _stderr.getvalue(), _stderr.getvalue()
     assert "warning: drift" not in _stderr.getvalue()
-    assert _approved.read_text() == _approved_before
+    assert _approved.read_text(encoding='utf-8') == _approved_before
 
     _pending_small = tmp / "pending-small.json"
-    _pending_small.write_text(
-        '{"pending_rerecord": true, "snapshots": {}}')
+    _pending_small.write_text(json.dumps(
+        {"pending_rerecord": True, "runner": _loaded["runner"],
+         "snapshots": {snap.NAMES[0]:
+                       dict(_loaded["snapshots"][snap.NAMES[0]])}}))
     assert not (_good / "recorded-baseline.json").exists()
     _saved_cap = snap.MAX_BASELINE_BYTES
     snap.MAX_BASELINE_BYTES = 10000
@@ -1550,6 +1594,322 @@ with tempfile.TemporaryDirectory() as tmp:
         sys.argv = _saved_argv
     assert not (_good / "recorded-baseline.json").exists()
 
+# ---- Snapshot-gate hardening: candidate/pending/runner/CI ----
+# 1/2/6: candidate==baseline refused, empty pending rejected,
+# complete pending fails verify, candidate write failure warns.
+# 3: three-segment versions, bounded digits/lines, strip first.
+# 4/5: every CI marker blocks record; the pin is always required.
+# 7/8/9/10: ascii stdout, atomic mode/prefix, duplicate rgb,
+# manifest path normalisation. 11/13: -O and argv guards.
+# 14: synthetic IPA for verify_ipa + duplicate plist/JSON keys.
+assert snap.parse_runner(
+    ["  Xcode 16.2.1  ", "\tBuild version 16C5032a",
+     " -- iOS 18.2.1 -- "]) == [
+        "Xcode 16.2.1", "Build version 16C5032a", "-- iOS 18.2.1 --"]
+for _bad_runner in (
+        ["Xcode 1234.2", "Build version 16C5032a", "-- iOS 18.2 --"],
+        ["Xcode 16.2", "Build version " + "A" * 33, "-- iOS 18.2 --"],
+        ["Xcode 16.2", "Build version 16C5032a", "-- iOS 18.2.1.4 --"],
+        ["Xcode 16.2", "Build version 16C5032a",
+         "-- iOS " + "1" * 60 + " --"]):
+    _expect_value_error(f"runner bounds {_bad_runner[0]}",
+                        lambda r=_bad_runner: snap.validate_runner(r))
+_expect_value_error(
+    "empty pending baseline",
+    lambda: snap.validate_baseline(
+        {"pending_rerecord": True, "snapshots": {}}))
+_dup_rgb = bundle(10)
+_dup_rgb["snapshots"][snap.NAMES[1]]["rgb"] = \
+    _dup_rgb["snapshots"][snap.NAMES[0]]["rgb"]
+_expect_value_error("duplicate rgb in baseline",
+                    lambda: snap.validate_baseline(_dup_rgb))
+assert snap.ci_record_blocked({}) == []
+assert snap.ci_record_blocked(
+    {"CI": "false", "GITHUB_ACTIONS": "FALSE",
+     "GITLAB_CI": "", "JENKINS_URL": " False "}) == []
+assert snap.ci_record_blocked({"CI": "0"}) == ["CI"]
+assert snap.normalize_manifest_path("./shot.png") == "shot.png"
+assert snap.normalize_manifest_path("sub//./shot.png") == "sub/shot.png"
+for _bad_path in ("../shot.png", "sub/../shot.png", "/shot.png",
+                  ".", "./", ""):
+    _expect_value_error(f"manifest path {_bad_path!r}",
+                        lambda p=_bad_path:
+                        snap.normalize_manifest_path(p))
+
+with tempfile.TemporaryDirectory() as tmp:
+    tmp = Path(tmp)
+    _good = _manifest_results(tmp, "good", _manifest_entries())
+    _loaded = snap.load_snapshots(_good)
+    _pending7 = {"pending_rerecord": True, "runner": _loaded["runner"],
+                 "snapshots": {name: dict(_loaded["snapshots"][name])
+                               for name in snap.NAMES[:7]}}
+    _pending_path = tmp / "pending7.json"
+    _pending_path.write_text(json.dumps(_pending7))
+    # Current-shape pending (7/10) still verifies with a warning.
+    _run = _run_tool("verify", _good, _pending_path)
+    assert _run.returncode == 0, (_run.returncode, _run.stderr)
+    assert "compared 7/10 entries" in _run.stdout, _run.stdout
+    (_good / "recorded-baseline.json").unlink()
+
+    # 1: baseline placed at the candidate path (or hard-linked
+    # to it) is refused and left byte-identical.
+    _candidate = _good / "recorded-baseline.json"
+    _candidate.write_text(json.dumps(_pending7))
+    _before = _candidate.read_bytes()
+    _run = _run_tool("verify", _good, _candidate)
+    assert _run.returncode == 1, (_run.returncode, _run.stderr)
+    assert "baseline file itself" in _run.stderr, _run.stderr
+    assert _candidate.read_bytes() == _before
+    _hardlink = tmp / "hardlinked-baseline.json"
+    os.link(_candidate, _hardlink)
+    _run = _run_tool("verify", _good, _hardlink)
+    assert _run.returncode == 1, (_run.returncode, _run.stderr)
+    assert _candidate.read_bytes() == _before
+    _candidate.unlink()
+
+    # 2: empty pending and complete pending both fail verify;
+    # the complete one writes no candidate.
+    _empty_path = tmp / "pending-empty.json"
+    _empty_path.write_text(
+        '{"pending_rerecord": true, "snapshots": {}}')
+    _run = _run_tool("verify", _good, _empty_path)
+    assert _run.returncode == 1, (_run.returncode, _run.stderr)
+    assert "must not be empty" in _run.stderr, _run.stderr
+    _complete = dict(_loaded, pending_rerecord=True)
+    _complete_path = tmp / "pending-complete.json"
+    _complete_path.write_text(json.dumps(_complete))
+    _run = _run_tool("verify", _good, _complete_path)
+    assert _run.returncode == 1, (_run.returncode, _run.stderr)
+    assert "pending baseline is complete" in _run.stderr, _run.stderr
+    assert not _candidate.exists()
+
+    # 6: candidate path occupied by a directory: explicit
+    # warning, digest still printed, verify still succeeds.
+    _candidate.mkdir()
+    _run = _run_tool("verify", _good, _pending_path)
+    assert _run.returncode == 0, (_run.returncode, _run.stderr)
+    assert "candidate baseline could not be written" in _run.stdout, \
+        _run.stdout
+    assert "candidate-sha256=" in _run.stdout, _run.stdout
+    assert "compared 7/10 entries" in _run.stdout, _run.stdout
+    _candidate.rmdir()
+
+    # 4: each CI marker blocks record; false/empty do not; the
+    # explicit allowance overrides. No replace flag is passed,
+    # so an unblocked record reaches the pending refusal.
+    for _var in snap.CI_ENV_VARS:
+        for _value in ("true", "1", "yes", "https://ci.example/"):
+            _run = _run_tool(
+                "record", _good, _pending_path,
+                ("--i-reviewed-the-screenshots",),
+                env_extra={_var: _value})
+            assert _run.returncode == 2, (_var, _value, _run.stderr)
+            assert "UI_SNAPSHOTS_ALLOW_RECORD" in _run.stderr, \
+                (_var, _value, _run.stderr)
+        for _value in ("false", "FALSE", ""):
+            _run = _run_tool(
+                "record", _good, _pending_path,
+                ("--i-reviewed-the-screenshots",),
+                env_extra={_var: _value})
+            assert "pending" in _run.stderr, (_var, _value, _run.stderr)
+            assert "UI_SNAPSHOTS_ALLOW_RECORD" not in _run.stderr
+    _run = _run_tool("record", _good, _pending_path,
+                     ("--i-reviewed-the-screenshots",),
+                     env_extra={"CI": "true",
+                                "UI_SNAPSHOTS_ALLOW_RECORD": "1"})
+    assert "pending" in _run.stderr, _run.stderr
+
+    # 10: ./ and // spellings load; a normalised duplicate and
+    # escaping spellings are rejected.
+    _entries = _manifest_entries()
+    _entries[0][1] = "./shot0.png"
+    _entries[1][1] = "sub//shot1.png"
+    _normalised = _manifest_results(tmp, "normalised", _entries)
+    assert len(snap.load_snapshots(_normalised)["snapshots"]) == \
+        len(snap.NAMES)
+    for _label, _exported in (("dup-normalised", "./shot0.png"),
+                              ("escape", "../shot1.png"),
+                              ("absolute", "/shot1.png"),
+                              ("dotdot-inside", "sub/../shot1.png")):
+        _entries = _manifest_entries()
+        _entries[1][1] = _exported
+        if _label in ("escape", "absolute"):
+            _entries[1][3] = None  # never write outside the tree
+        _results = _manifest_results(tmp, _label, _entries)
+        _expect_value_error(
+            f"manifest path {_label}",
+            lambda r=_results: snap.load_snapshots(r))
+
+    # 8: atomic write drops setuid/sticky/group-write and a
+    # long target name still fits the temp-name limit.
+    _mode_target = tmp / "mode.json"
+    _mode_target.write_text("old")
+    os.chmod(_mode_target, 0o7777)
+    snap.atomic_write_bytes(_mode_target, b"new")
+    _mode = _mode_target.stat().st_mode & 0o7777
+    assert _mode == 0o755, oct(_mode)
+    _long_target = tmp / ("x" * 240 + ".json")
+    snap.atomic_write_bytes(_long_target, b"{}")
+    assert _long_target.read_bytes() == b"{}"
+
+    # 7: non-UTF-8 stdout prints the device name escaped
+    # instead of crashing the pending verdict.
+    _entries = _manifest_entries()
+    for _entry in _entries:
+        _entry[2] = "iPhone é"
+    _ascii_results = _manifest_results(tmp, "ascii-stdout", _entries)
+    _ascii_loaded = snap.load_snapshots(_ascii_results)
+    _ascii_pending = {
+        "pending_rerecord": True, "runner": _ascii_loaded["runner"],
+        "snapshots": {name: dict(_ascii_loaded["snapshots"][name])
+                      for name in snap.NAMES[:7]}}
+    _ascii_path = tmp / "pending-ascii.json"
+    _ascii_path.write_text(json.dumps(_ascii_pending))
+    _run = _run_tool("verify", _ascii_results, _ascii_path,
+                     env_extra={"PYTHONIOENCODING": "ascii"})
+    assert _run.returncode == 0, (_run.returncode, _run.stderr)
+    assert "device=iPhone \\xe9" in _run.stdout, _run.stdout
+
+# 11/13: every verify gate refuses -O and stray arguments
+# (build.sh calls them with no arguments; verify_ipa with one).
+for _script in sorted((root / "Tests").glob("verify_*.py")):
+    _run = subprocess.run([sys.executable, "-O", str(_script)],
+                          capture_output=True, text=True,
+                          env=_clean_env)
+    assert _run.returncode != 0, (_script.name, _run.stdout)
+    assert "PYTHONOPTIMIZE" in _run.stderr, (_script.name, _run.stderr)
+    if _script.name != "verify_ipa.py":  # one argument is its usage
+        _run = subprocess.run([sys.executable, str(_script), "extra"],
+                              capture_output=True, text=True,
+                              env=_clean_env)
+        assert _run.returncode != 0, (_script.name, _run.stdout)
+        assert "usage:" in _run.stderr, (_script.name, _run.stderr)
+for _argv in ([], ["a.ipa", "b.ipa"]):
+    _run = subprocess.run(
+        [sys.executable, str(root / "Tests/verify_ipa.py")] + _argv,
+        capture_output=True, text=True, env=_clean_env)
+    assert _run.returncode == 2, (_argv, _run.returncode, _run.stderr)
+_run = subprocess.run(
+    [sys.executable, str(root / "Tests/artifact_path.py"), "extra"],
+    capture_output=True, text=True, env=_clean_env)
+assert _run.returncode == 2, (_run.returncode, _run.stderr)
+
+# 14: duplicate plist keys after entity decoding (XML and
+# binary), same key in different dicts allowed.
+_spec = importlib.util.spec_from_file_location(
+    "artifact_path", root / "Tests/artifact_path.py")
+_artifact = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_artifact)
+_xml_dup = (b'<?xml version="1.0"?><plist version="1.0"><dict>'
+            b'<key>CFBundleVersion</key><string>1</string>'
+            b'<key>&#67;FBundleVersion</key><string>2</string>'
+            b'</dict></plist>')
+_expect_value_error(
+    "entity-duplicate plist key",
+    lambda: _artifact.assert_no_duplicate_plist_keys(_xml_dup))
+_xml_nested = (b'<?xml version="1.0"?><plist version="1.0"><dict>'
+               b'<key>a</key><dict><key>x</key><true/></dict>'
+               b'<key>b</key><dict><key>x</key><false/></dict>'
+               b'</dict></plist>')
+_artifact.assert_no_duplicate_plist_keys(_xml_nested)
+import plistlib as _plistlib
+_binary = _plistlib.dumps({"a": {"x": 1}, "b": {"x": 2}},
+                          fmt=_plistlib.FMT_BINARY)
+_artifact.assert_no_duplicate_plist_keys(_binary)
+_binary_dup = bytearray(_plistlib.dumps({"a": 1, "b": 2},
+                                        fmt=_plistlib.FMT_BINARY))
+_binary_dup[_binary_dup.index(b"b")] = ord("a")
+_expect_value_error(
+    "binary-duplicate plist key",
+    lambda: _artifact.assert_no_duplicate_plist_keys(bytes(_binary_dup)))
+
+# 14: synthetic IPA end to end through verify_ipa.
+import zipfile as _zipfile
+with tempfile.TemporaryDirectory() as tmp:
+    tmp = Path(tmp)
+    _source_plist = _plistlib.loads(
+        (root / "ZTEControl/Info.plist").read_bytes())
+    _bundle_plist = dict(
+        _source_plist,
+        CFBundleExecutable="ZTEControl",
+        CFBundleIdentifier="com.nasser.ztecontrol",
+        CFBundleSupportedPlatforms=["iPhoneOS"],
+        UIDeviceFamily=[1], MinimumOSVersion="16.0")
+
+    def _macho(text_off=0, text_size=None, entryoff=100,
+               segname=b"__TEXT"):
+        cmds = b""
+        total = 32 + 72 + 24 + 24
+        if text_size is None:
+            text_size = total
+        cmds += struct.pack(
+            "<II16sQQQQIIII", 0x19, 72,
+            segname.ljust(16, b"\0"), 0, text_size,
+            text_off, text_size, 7, 5, 0, 0)
+        cmds += struct.pack("<IIIIII", 0x32, 24, 2, 16 << 16,
+                            26 << 16, 0)
+        cmds += struct.pack("<IIQQ", 0x80000028, 24, entryoff, 0)
+        header = struct.pack("<IIIIIIII", 0xFEEDFACF, 0x0100000C,
+                             0, 2, 3, len(cmds), 0, 0)
+        return header + cmds
+
+    def _ipa(label, **overrides):
+        files = {
+            "Payload/ZTEControl.app/ZTEControl": _macho(),
+            "Payload/ZTEControl.app/Info.plist":
+                _plistlib.dumps(_bundle_plist,
+                                fmt=_plistlib.FMT_BINARY),
+            "Payload/ZTEControl.app/Assets.car": b"car",
+            "Payload/ZTEControl.app/PkgInfo": b"APPL????",
+            "Payload/ZTEControl.app/GameServers.json":
+                (root / "ZTEControl/GameServers.json").read_bytes(),
+            "Payload/ZTEControl.app/PrivacyInfo.xcprivacy":
+                (root / "ZTEControl/PrivacyInfo.xcprivacy").read_bytes(),
+        }
+        files.update(overrides)
+        path = tmp / label / Path(_artifact.artifact_path()).name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with _zipfile.ZipFile(path, "w") as archive:
+            for name in ("Payload/", "Payload/ZTEControl.app/"):
+                info = _zipfile.ZipInfo(name)
+                info.external_attr = 0o40755 << 16
+                archive.writestr(info, b"")
+            for name, data in files.items():
+                if data is None:
+                    continue
+                info = _zipfile.ZipInfo(name)
+                mode = 0o100755 if name.endswith("/ZTEControl") \
+                    else 0o100644
+                info.external_attr = mode << 16
+                archive.writestr(info, data)
+        return path
+
+    def _verify_ipa(path):
+        return subprocess.run(
+            [sys.executable, str(root / "Tests/verify_ipa.py"),
+             str(path)], capture_output=True, text=True,
+            env=_clean_env)
+
+    _run = _verify_ipa(_ipa("good"))
+    assert _run.returncode == 0, (_run.returncode, _run.stderr)
+    _app = "Payload/ZTEControl.app/"
+    _bad_ipas = {
+        "no-text": {_app + "ZTEControl": _macho(segname=b"__DATA")},
+        "text-outside": {_app + "ZTEControl":
+                         _macho(text_size=10 ** 6)},
+        "entry-outside": {_app + "ZTEControl":
+                          _macho(entryoff=10 ** 6)},
+        "empty-assets": {_app + "Assets.car": b""},
+        "empty-pkginfo": {_app + "PkgInfo": b""},
+        "missing-pkginfo": {_app + "PkgInfo": None},
+        "dup-plist-key": {_app + "Info.plist": _xml_dup},
+        "dup-json-key": {_app + "GameServers.json":
+                         b'{"schemaVersion": 1, "schemaVersion": 1}'},
+    }
+    for _label, _overrides in _bad_ipas.items():
+        _run = _verify_ipa(_ipa(_label, **_overrides))
+        assert _run.returncode != 0, (_label, _run.stdout)
+
 print("PASS: snapshot compare/signature/containment/record guards "
       "+ hardening groups 1-12 + device/symlink/positional/"
-      "chunk/CLI hardening")
+      "chunk/CLI hardening + candidate/pending/runner/CI/IPA hardening")

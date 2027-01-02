@@ -75,7 +75,7 @@ struct DashboardView: View {
                 if let text = data.suggestion { recommendation(text) }
                 quickLinks
             }.padding(.horizontal,16).padding(.top,8).padding(.bottom,32)
-        }
+        }.accessibilityIdentifier("main-scroll-home")
         .background(MessiDesign.canvas)
         .navigationBarHidden(true)
         .onAppear {
@@ -475,13 +475,16 @@ struct DashboardView: View {
                 MessiSectionHeader(title:"قفل الترددات",icon:MessiDesign.Symbol.bands,tint:MessiDesign.accent)
                 Button {
                     if store.connected == nil {
-                        notice = "اتصل بالراوتر أولًا لتحرير القناع المضبوط."
+                        messiAnnounceRepeat(current:notice,new:"اتصل بالراوتر أولًا لتحرير القناع المضبوط."); notice = "اتصل بالراوتر أولًا لتحرير القناع المضبوط."
                     } else if !store.readingFresh {
-                        notice = "القراءة ليست حديثة؛ لم يُنسخ قناع قديم إلى الاختيار. انتظر قراءة حديثة."
+                        messiAnnounceRepeat(current:notice,new:"القراءة ليست حديثة؛ لم يُنسخ قناع قديم إلى الاختيار. انتظر قراءة حديثة."); notice = "القراءة ليست حديثة؛ لم يُنسخ قناع قديم إلى الاختيار. انتظر قراءة حديثة."
                     } else if BandAudit.configured(snapshot,nr:false) == nil && BandAudit.configured(snapshot,nr:true) == nil {
-                        notice = "لا قناع مضبوط معروف بعد؛ انتظر قراءة حديثة."
+                        messiAnnounceRepeat(current:notice,new:"لا قناع مضبوط معروف بعد؛ انتظر قراءة حديثة."); notice = "لا قناع مضبوط معروف بعد؛ انتظر قراءة حديثة."
                     } else {
                         let copied = editConfigured()
+                        messiAnnounceRepeat(current:notice,new:copied.isEmpty
+                            ? "القناع المضبوط خارج قائمة التطبيق؛ لم يُنسخ إلى الاختيار."
+                            : "نُسخ القناع المضبوط (" + copied.joined(separator:" و") + ") إلى الاختيار للتحرير؛ لم يُرسل شيء.")
                         notice = copied.isEmpty
                             ? "القناع المضبوط خارج قائمة التطبيق؛ لم يُنسخ إلى الاختيار."
                             : "نُسخ القناع المضبوط (" + copied.joined(separator:" و") + ") إلى الاختيار للتحرير؛ لم يُرسل شيء."
@@ -737,7 +740,7 @@ struct DashboardView: View {
                     }
                     Spacer()
                     VStack(spacing:1) {
-                        Text("PCI").font(.caption2).foregroundStyle(.secondary)
+                        Text("معرّف الخلية PCI").font(.caption2).foregroundStyle(.secondary)
                         Text(cell.pci.map(String.init) ?? "—")
                             .font(.subheadline.bold().monospacedDigit())
                     }.padding(.horizontal,10).padding(.vertical,6)
@@ -859,11 +862,11 @@ struct DashboardView: View {
             }.accessibilityIdentifier("home-services")
             Button {
                 if store.busy || store.refreshing {
-                    refreshNotice = "عملية جارية الآن. انتظر انتهاءها ثم أعد تحديث القراءة."
+                    messiAnnounceRepeat(current:refreshNotice,new:"عملية جارية الآن. انتظر انتهاءها ثم أعد تحديث القراءة."); refreshNotice = "عملية جارية الآن. انتظر انتهاءها ثم أعد تحديث القراءة."
                 } else if !wifiAvailable {
-                    refreshNotice = "لا توجد شبكة Wi-Fi محلية. اتصل بواي فاي الراوتر ثم أعد تحديث القراءة."
+                    messiAnnounceRepeat(current:refreshNotice,new:"لا توجد شبكة Wi-Fi محلية. اتصل بواي فاي الراوتر ثم أعد تحديث القراءة."); refreshNotice = "لا توجد شبكة Wi-Fi محلية. اتصل بواي فاي الراوتر ثم أعد تحديث القراءة."
                 } else if store.connected == nil {
-                    refreshNotice = "اتصل بالراوتر أولًا لتحديث القراءة."
+                    messiAnnounceRepeat(current:refreshNotice,new:"اتصل بالراوتر أولًا لتحديث القراءة."); refreshNotice = "اتصل بالراوتر أولًا لتحديث القراءة."
                 } else {
                     refreshNotice = ""
                     Task { await store.refresh() }

@@ -1,13 +1,16 @@
 if not __debug__:
     raise SystemExit('verify gates must not run under PYTHONOPTIMIZE/-O: asserts would be stripped')
+import sys as _sys_argv
+if len(_sys_argv.argv) != 1:
+    raise SystemExit('usage: verify_ui_toolkit.py (no arguments)')
 """Check the fixed palette pairs and preview source isolation."""
 from pathlib import Path
 import re
 
 root = Path(__file__).resolve().parents[1]
-design = (root / "ZTEControl/MessiDesign.swift").read_text()
-project = (root / "ZTEControl.xcodeproj/project.pbxproj").read_text()
-previews = (root / "ZTEControl/UIToolkitPreviews.swift").read_text()
+design = (root / "ZTEControl/MessiDesign.swift").read_text(encoding='utf-8')
+project = (root / "ZTEControl.xcodeproj/project.pbxproj").read_text(encoding='utf-8')
+previews = (root / "ZTEControl/UIToolkitPreviews.swift").read_text(encoding='utf-8')
 # Palette extraction is scoped to enum MessiDesign and its
 # extensions only: a same-named Color elsewhere in the file is
 # not the design token, a second definition inside the scope
@@ -177,7 +180,7 @@ _preview_files = [p.name for p in (root / "ZTEControl").glob("*.swift")
                   if 'Preview' in p.name]
 assert _preview_files == ['UIToolkitPreviews.swift'], _preview_files
 for _swift_path in sorted((root / "ZTEControl").glob("*.swift")):
-    _text = _sanitize(_swift_path.read_text())
+    _text = _sanitize(_swift_path.read_text(encoding='utf-8'))
     if _swift_path.name == 'UIToolkitPreviews.swift':
         assert _text.count('PreviewProvider') == 1
     else:

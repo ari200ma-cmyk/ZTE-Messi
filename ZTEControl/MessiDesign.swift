@@ -20,6 +20,15 @@ func messiBidiIsolate(_ text: String) -> String {
     "\u{2066}" + text + "\u{2069}"
 }
 
+/// Re-announce a refusal that is identical to the one already
+/// shown: `announceChanges`/`onChange` never fire when the text
+/// does not change, so a repeated tap was silent. Call before
+/// assigning; a changed text is announced by `announceChanges`.
+func messiAnnounceRepeat(current: String, new: String) {
+    guard !new.isEmpty, current == new else { return }
+    UIAccessibility.post(notification: .announcement, argument: new)
+}
+
 extension View {
     /// Apply an identifier only when one was supplied; an empty
     /// identifier would be duplicated on every unidentified row.
@@ -145,11 +154,12 @@ struct MessiStatusPill: View {
     var body: some View {
         HStack(spacing: 6) {
             Circle().fill(tint).frame(width: 7, height: 7).accessibilityHidden(true)
-            // At accessibility sizes a horizontally fixed pill can
-            // overflow its row; let the text wrap there instead.
+            // From .xxLarge up a horizontally fixed pill can
+            // overflow its row; let the text wrap there instead
+            // of only at accessibility sizes.
             Text(text).font(.caption.weight(.semibold))
-                .fixedSize(horizontal: !typeSize.isAccessibilitySize,
-                           vertical: typeSize.isAccessibilitySize)
+                .fixedSize(horizontal: typeSize < .xxLarge,
+                           vertical: typeSize >= .xxLarge)
                 .accessibilityLabel(spoken ?? text)
         }
         .foregroundStyle(tint)

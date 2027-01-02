@@ -1,5 +1,8 @@
 if not __debug__:
     raise SystemExit('verify gates must not run under PYTHONOPTIMIZE/-O: asserts would be stripped')
+import sys as _sys_argv
+if len(_sys_argv.argv) != 1:
+    raise SystemExit('usage: verify_review.py (no arguments)')
 from pathlib import Path
 import re
 root=Path(__file__).resolve().parents[1]
@@ -9,13 +12,13 @@ root=Path(__file__).resolve().parents[1]
 import hashlib as _hashlib
 assert _hashlib.sha256((root/'Tests/build.sh').read_bytes()).hexdigest() == \
     'ee479b5d25e5597834b314cca8b4a844f30ecdce22d6e4f25d2066df2f159c4a', 'Tests/build.sh changed; review and re-pin its digest'
-source=''.join(p.read_text() for p in (root/'ZTEControl').glob('*.swift'))
+source=''.join(p.read_text(encoding='utf-8') for p in (root/'ZTEControl').glob('*.swift'))
 for identifier in ['simulatorWidth','home-aim','aim-empty','apply-draft','select-all','aim-header-','aim-missing-','-offline-radio','PreviousSettings','CellRow','GameRecord','CellLog']:
     assert identifier in source, identifier
-project=(root/'ZTEControl.xcodeproj/project.pbxproj').read_text()
+project=(root/'ZTEControl.xcodeproj/project.pbxproj').read_text(encoding='utf-8')
 for file in ('Measurements.swift','RadioViews.swift'):
     assert 'path = '+file+';' in project
-assert 'Measurements.swift' in (root/'Tests/build.sh').read_text()
+assert 'Measurements.swift' in (root/'Tests/build.sh').read_text(encoding='utf-8')
 assert 'https://fast.com' in source
 assert 'requiredInterfaceType = .wifi' in source
 print('PASS: dashboard, aiming, offline simulator and measurement wiring')
@@ -25,7 +28,7 @@ print('PASS: dashboard, aiming, offline simulator and measurement wiring')
 # identifier: argument, a navButton argument, or a dynamic prefix
 # with a validated suffix. Substring presence (a comment or label)
 # and unscoped hyphen strings ("dns-", "mode-") prove nothing.
-tests = (root/'UITests/RouterUITests.swift').read_text()
+tests = (root/'UITests/RouterUITests.swift').read_text(encoding='utf-8')
 
 # Extraction below runs on sanitized Swift: line and (nested)
 # block comments are blanked, and every string literal is replaced
@@ -517,7 +520,7 @@ print(f'PASS: {len(queried)} UI test identifiers have producers')
 
 # FixtureClock must stay DEBUG-simulator-only: an unconditional
 # freeze would stop production clocks and no other gate notices.
-_profiles=(root/'ZTEControl/Profiles.swift').read_text()
+_profiles=(root/'ZTEControl/Profiles.swift').read_text(encoding='utf-8')
 _clock_code, _clock_strings = _sanitize_swift(_profiles)
 _clock_match = re.search(r'\benum FixtureClock\s*\{', _clock_code)
 assert _clock_match, 'FixtureClock vanished'
@@ -544,7 +547,7 @@ print('PASS: concurrency guards present')
 
 # Capability-parser honesty: documented modes only from the forwarding
 # wrapper, never from the word appearing anywhere in a source.
-_advanced=(root/'ZTEControl/AdvancedModels.swift').read_text()
+_advanced=(root/'ZTEControl/AdvancedModels.swift').read_text(encoding='utf-8')
 assert 'SET_BEARER_PREFERENCE#forwarded' in _advanced
 assert 'contains("strBearerPreference")' not in _advanced
 print('PASS: documented modes require forwarding wrapper')
@@ -555,7 +558,7 @@ print('PASS: documented modes require forwarding wrapper')
 # only from another uncalled check silently proves nothing.
 # Comments and strings are sanitized away before this scan.
 _checks = {name: _strip_dead_conditionals(
-           _sanitize_swift((root/'Tests'/name).read_text())[0])
+           _sanitize_swift((root/'Tests'/name).read_text(encoding='utf-8'))[0])
            for name in ('ProtocolChecks.swift','TransportChecks.swift','AdvancedChecks.swift')}
 def _function_body(code, match_end):
     # match_end sits just after the parameter list's opening '('.
@@ -685,7 +688,7 @@ for _test_match in re.finditer(r'^\s*func (test\w+)\s*\(', _tests_code, re.M):
         _test_body = _test_body[:_nested.start()] + _test_body[_n_end:]
     assert not re.search(r'\breturn\b', _test_body), \
         f'early return in {_test_match.group(1)}'
-_snapshots_py = (root/'Tests/ui_snapshots.py').read_text()
+_snapshots_py = (root/'Tests/ui_snapshots.py').read_text(encoding='utf-8')
 # Snapshot names/geometry/thresholds come from the AST, not a
 # regex first match: a decoy string or comment mentioning other
 # values must not satisfy (or break) these pins, and a second
@@ -969,7 +972,7 @@ for _prefix in ('aim-header-', 'aim-missing-'):
 for _type_name in ('simulatorWidth', 'PreviousSettings', 'CellRow',
                    'GameRecord', 'CellLog'):
     assert re.search(r'\b' + _type_name + r'\b', _code), _type_name
-_build_sh = (root/'Tests/build.sh').read_text()
+_build_sh = (root/'Tests/build.sh').read_text(encoding='utf-8')
 _swiftc_lines = [line for line in _build_sh.splitlines()
                  if line.startswith('swiftc ')]
 assert len(_swiftc_lines) == 1
@@ -999,7 +1002,10 @@ _predicate_whitelist = {
     'identifier BEGINSWITH %@', 'label == %@', 'label CONTAINS %@',
     'NOT (label CONTAINS %@)',
     'isHittable == true AND isEnabled == true',
-    'isSelected == true', 'isSelected == false'}
+    'isSelected == true', 'isSelected == false',
+    'identifier IN %@ OR identifier BEGINSWITH %@ OR '
+    'identifier BEGINSWITH %@ OR identifier BEGINSWITH %@ OR '
+    'identifier BEGINSWITH %@ OR identifier BEGINSWITH %@'}
 _predicate_like = {value for value in _tests_strings
                    if re.search(r'\b(?:exists|isHittable|isEnabled|'
                                 r'isSelected|identifier|label|value)\b'

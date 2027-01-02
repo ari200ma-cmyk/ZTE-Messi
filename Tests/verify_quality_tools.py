@@ -1,11 +1,14 @@
 if not __debug__:
     raise SystemExit('verify gates must not run under PYTHONOPTIMIZE/-O: asserts would be stripped')
+import sys as _sys_argv
+if len(_sys_argv.argv) != 1:
+    raise SystemExit('usage: verify_quality_tools.py (no arguments)')
 from pathlib import Path
 import re
 root = Path(__file__).resolve().parents[1]
-api = (root/'ZTEControl/RouterAPI.swift').read_text()
-ui = (root/'ZTEControl/ZTEControlApp.swift').read_text()
-profile = (root/'ZTEControl/Profiles.swift').read_text()
+api = (root/'ZTEControl/RouterAPI.swift').read_text(encoding='utf-8')
+ui = (root/'ZTEControl/ZTEControlApp.swift').read_text(encoding='utf-8')
+profile = (root/'ZTEControl/Profiles.swift').read_text(encoding='utf-8')
 assert 'URLSessionTaskMetrics' in api, 'Missing native request timing'
 assert 'NWPathMonitor(requiredInterfaceType: .wifi)' in ui, 'Missing Wi-Fi path diagnostic'
 assert 'lastRequestMetrics' in profile and 'lastRequestMetrics' in ui, 'Missing read-only UI diagnostic'
@@ -145,13 +148,14 @@ assert _fields == ['durationMS', 'httpStatus'], f'Metrics fields grew: {_fields}
 # standard-error and os.Logger routes. (Verified 2027-01-02: the
 # app target uses none of these legitimately.)
 _logging = re.compile(
-    r'\b(?:print|debugPrint|NSLog|os_log|fputs|fwrite)\s*\('
+    r'\b(?:print|debugPrint|NSLog|NSLogv|os_log|fputs|fwrite|'
+    r'printf|puts|perror|syslog|dump)\s*\('
     r'|\bLogger\s*\('
     r'|\bos\s*\.\s*Logger\b'
     r'|\bFileHandle\s*\.\s*standard(?:Error|Output)\b'
     r'|\bDispatchQueue\s*\.\s*main\s*\.\s*async\s*\{[^}]*\bprint\b')
 for _swift in sorted((root/'ZTEControl').glob('*.swift')):
-    _text = sanitize_swift(_swift.read_text())
+    _text = sanitize_swift(_swift.read_text(encoding='utf-8'))
     assert not _logging.search(_text), \
         f'{_swift.name}: unreviewed logging'
 assert (root/'UITests/RouterUITests.swift').exists(), 'Missing UI tests'
@@ -186,8 +190,10 @@ assert _all_bindings == ['durationMS', 'httpStatus'], _all_bindings
 # `Swift.print`, `typealias Log = Logger`) escapes the call-site
 # pattern above; the bare names may not appear in app code at all.
 for _swift in sorted((root/'ZTEControl').glob('*.swift')):
-    _text = sanitize_swift(_swift.read_text())
-    for _word in ('print', 'debugPrint', 'NSLog', 'os_log', 'Logger'):
+    _text = sanitize_swift(_swift.read_text(encoding='utf-8'))
+    for _word in ('print', 'debugPrint', 'NSLog', 'NSLogv', 'os_log',
+                  'printf', 'puts', 'perror', 'syslog', 'dump',
+                  'Logger'):
         assert not re.search(r'\b' + _word + r'\b', _text), \
             f'{_swift.name}: logging name {_word} (alias escape)'
 print('PASS: sanitized wiring, all bindings, no logging aliases')

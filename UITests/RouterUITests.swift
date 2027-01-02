@@ -3,6 +3,11 @@ import XCTest
 final class RouterUITests: XCTestCase {
     override func setUpWithError() throws {
         continueAfterFailure = false
+        // Every geometry and screenshot claim in this suite is a
+        // portrait claim; a device left rotated by an earlier
+        // test or run would silently change the chrome band and
+        // the pinned scroll positions instead of failing loudly.
+        XCUIDevice.shared.orientation = .portrait
     }
 
     private func launch(_ arguments:[String] = []) -> XCUIApplication {
@@ -201,27 +206,72 @@ final class RouterUITests: XCTestCase {
     }
 
     private func contentFingerprint(_ app:XCUIApplication) -> [FingerprintKey] {
-        // Chrome never scrolls with the content, so sampling it
-        // dilutes the movement signal: the floating bar (nav-*)
-        // and the band action bar with its identifiable children.
-        let chrome:Set<String> = ["band-action-bar","apply-draft",
-                                  "draft-comparison","draft-bands","band-n40-warning"]
-        var keys:[FingerprintKey] = []
-        for query in [app.buttons,app.staticTexts] {
-            let all = query.allElementsBoundByIndex.filter {
-                $0.exists && !$0.identifier.hasPrefix("nav-") &&
-                    !chrome.contains($0.identifier)
-            }
-            guard !all.isEmpty else { continue }
-            for index in [0,all.count / 4,all.count / 2,3 * all.count / 4,all.count - 1] {
-                let element = all[index]
-                if element.exists {
-                    keys.append(FingerprintKey(identifier:element.identifier,
-                                               label:element.label,frame:element.frame))
-                }
-            }
-        }
-        return keys
+        // One targeted query over named content identifiers
+        // instead of resolving every button and static text in
+        // the hierarchy on each sample: the fingerprint is taken
+        // after every drag, so its cost multiplies across every
+        // traversal. The list spreads several anchors over each
+        // screen the drags run on (home, bands, aiming, settings,
+        // services, cells, gaming) plus the dynamic row families
+        // confirmed in the app source (cell-row-*, servers-entry-*,
+        // signal-*, aim-*), so a deep scroll position still has
+        // sampled content built around it. Chrome is excluded by
+        // construction: no nav-* and no band action bar children,
+        // which never scroll with the content and would only
+        // dilute the movement signal. Semantics are unchanged:
+        // scrolling moves the sampled frames, a lazy row building
+        // or unbuilding changes the sampled identities, and a
+        // relabelled row changes its key.
+        let identifiers = [
+            "home-status","home-display","home-aim","home-bands-full",
+            "home-apply-draft","home-probe","home-fixture-note",
+            "home-cells","home-services","home-devices-settings",
+            "home-quality-primary","home-active-radios",
+            "dual-lte-band","dual-nr-band",
+            "band-generation-4G","band-generation-5G","band-B1","band-B8",
+            "band-auto","band-presets","select-all","edit-configured-mask",
+            "band-speed","band-extra-bands","band-all-carriers",
+            "band-tools-menu","router-connect-or-add",
+            "aim-header-4G","aim-header-5G","aim-empty","aim-start-stop",
+            "aim-best-rsrp","aim-guidance-note","aim-hero-rsrp",
+            "aim-window-picker","aim-secondaries-toggle",
+            "settings-title","session-title","settings-privacy",
+            "router-management","router-add-settings","wan-connect",
+            "advanced-traffic-title","advanced-connect",
+            "administration-state","administration-wifi",
+            "administration-network-apn","administration-security",
+            "administration-maintenance","read-administration",
+            "capability-check","dns-primary","bridge-enable",
+            "lte-lock-prefill","nr-lock-prefill","nr-lock-current",
+            "nr-lock-manual","nr-lock-switch-fixture","nr-lock-apply",
+            "open-local-router-page",
+            "services-title","services-restart-router","service-speed",
+            "service-gaming-ping","service-diagnostics","diagnostics-connect",
+            "service-aiming","service-bands","service-cells",
+            "service-controls","service-dns","service-mode",
+            "read-neighbors","cells-empty","cells-history-note",
+            "cells-sort-picker","cells-metric-picker","cells-match-count",
+            "neighbor-scan-results",
+            "gaming-section-ping","gaming-section-speed",
+            "gaming-section-servers","gaming-game-picker","gaming-start",
+            "gaming-target-picker","gaming-method-picker",
+            "gaming-history-disclosure","servers-method-picker",
+            "speedtest-start","servers-city-riyadh","servers-city-detail",
+            "gaming-method-single"
+        ]
+        let query = app.descendants(matching:.any).matching(NSPredicate(
+            format:"identifier IN %@ OR identifier BEGINSWITH %@ OR identifier BEGINSWITH %@ OR identifier BEGINSWITH %@ OR identifier BEGINSWITH %@ OR identifier BEGINSWITH %@",
+            identifiers,"cell-row-","servers-entry-","band-home-",
+            "signal-","aim-plot-"))
+        // Sorted by identity so the movement comparison pairs the
+        // same element across samples even if hierarchy order
+        // shifts while lazy rows build and unbuild around it.
+        return query.allElementsBoundByIndex
+            .filter { $0.exists }
+            .map { FingerprintKey(identifier:$0.identifier,
+                                  label:$0.label,frame:$0.frame) }
+            .sorted { ($0.identifier,$0.label,$0.frame.minY,$0.frame.minX) <
+                ($1.identifier,$1.label,$1.frame.minY,$1.frame.minX) }
     }
 
     // One sampled key may legitimately change at rest (the
@@ -236,26 +286,41 @@ final class RouterUITests: XCTestCase {
     }
 
     private func dragContent(_ app:XCUIApplication,down:Bool) {
+        // Controlled drag, not a flick: a bounded velocity and a
+        // hold before release kill the scroll momentum, so the
+        // content rests where the drag put it instead of coasting
+        // a lazy row through its build window and out again
+        // between two checks. The step stays a fifth of the
+        // height so the existing drag budgets still reach the
+        // deep ends of the lists; the hold replaces part of the
+        // old settle, so a drag is not materially slower.
         let start = app.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:down ? 0.40 : 0.60))
-        start.press(forDuration:0.05,thenDragTo:app.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:down ? 0.60 : 0.40)))
-        settle(0.25)
+        start.press(forDuration:0.05,
+                    thenDragTo:app.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:down ? 0.60 : 0.40)),
+                    withVelocity:XCUIGestureVelocity(rawValue:400),
+                    thenHoldForDuration:0.15)
+        settle(0.15)
     }
 
     // Bounded wait for the sampled content to rest: two samples
     // that do not count as moved under the same tolerance the
     // movement rule uses, so one live label ticking does not hold
-    // the wait open. Returns the resting sample either way; the
-    // caller decides what an unrested sample means.
+    // the wait open. The rested flag travels with the sample: an
+    // unrested sample returned as if it were resting would let a
+    // caller trust an absence check taken mid-momentum, so the
+    // caller must assert rest or keep waiting, never proceed on
+    // a moving sample silently.
     @discardableResult
-    private func waitStableFingerprint(_ app:XCUIApplication) -> [FingerprintKey] {
+    private func waitStableFingerprint(_ app:XCUIApplication)
+        -> (sample:[FingerprintKey],rested:Bool) {
         var previous = contentFingerprint(app)
         for _ in 0..<8 {
             settle(0.25)
             let current = contentFingerprint(app)
-            if !fingerprintMoved(previous,current) { return current }
+            if !fingerprintMoved(previous,current) { return (current,true) }
             previous = current
         }
-        return previous
+        return (previous,false)
     }
 
     // Scroll-search without asserting: a lazy element below the
@@ -324,12 +389,26 @@ final class RouterUITests: XCTestCase {
         // The anchor frame must be identical before and after
         // each capture and across the identical pair, so the
         // retained shot is the resting layout it claims to show.
+        // Instantaneous presentation check, distinct from the
+        // assertNoAlert windows before and after the loop: a
+        // sheet, menu or keyboard presented during the capture
+        // loop and dismissed before the final window would
+        // otherwise be baked into the retained pixels while both
+        // window checks pass.
+        func noPresentation() -> Bool {
+            [app.alerts,app.sheets,app.menus,app.popovers,app.keyboards]
+                .allSatisfy { !$0.firstMatch.exists }
+        }
         func capture() -> (shot:XCUIScreenshot,frame:CGRect,resting:Bool) {
             let before = anchor.frame
             let shot = app.screenshot()
             let after = anchor.frame
+            // Resting requires no presentation at this capture's
+            // instant, so both screenshots of the accepted
+            // identical pair are individually vouched clear, not
+            // just the moments around the loop.
             return (shot,after,before == after && anchorVisible(app,anchor) &&
-                    app.state == .runningForeground)
+                    app.state == .runningForeground && noPresentation())
         }
         var previous = capture()
         var shot = previous.shot
@@ -411,8 +490,12 @@ final class RouterUITests: XCTestCase {
         }
         // Resting below the bottom margin is accepted only with
         // end-of-content proof: two consecutive drags that move
-        // neither the element nor the content fingerprint. Any
-        // other resting position must satisfy maxY <= safeBottom.
+        // neither the element nor the content fingerprint, and
+        // only while the element's center still rests inside the
+        // safe band. A center under the floating bar means the
+        // caller's tap lands on the bar, not the element, however
+        // proven the end of the list is. Any other resting
+        // position must satisfy maxY <= safeBottom.
         var acceptedAtEnd = false
         // An element that does not exist yet is searched downward
         // first, then back upward: overshooting a lazy tile leaves
@@ -439,6 +522,7 @@ final class RouterUITests: XCTestCase {
                 if unchangedDrags >= 2 {
                     if element.exists && element.isHittable &&
                         element.frame.minY >= chromeTop(app) &&
+                        element.frame.midY <= chromeBottom(app) &&
                         element.frame.maxY > chromeBottom(app) {
                         acceptedAtEnd = true
                     }
@@ -449,11 +533,13 @@ final class RouterUITests: XCTestCase {
         }
         wait(element,"exists == true AND isHittable == true",timeout:5,file:file,line:line)
         // Exit guarantee: in the safe band, or resting hittable
-        // below the top chrome with proven end-of-content. Anything
-        // else means the caller would tap under a bar; fail here,
-        // at the caller's line, instead of chasing a phantom tap.
+        // below the top chrome with proven end-of-content and its
+        // center still inside the safe band. Anything else means
+        // the caller would tap under a bar; fail here, at the
+        // caller's line, instead of chasing a phantom tap.
         XCTAssertTrue(inSafeBand() ||
-            (acceptedAtEnd && element.frame.minY >= chromeTop(app)),
+            (acceptedAtEnd && element.frame.minY >= chromeTop(app) &&
+             element.frame.midY <= chromeBottom(app)),
             "element never reached the safe band: \(element)",file:file,line:line)
     }
 
@@ -541,6 +627,20 @@ final class RouterUITests: XCTestCase {
                                file:file,line:line)
             }
         }
+        // A sample that never rested is not evidence: keep
+        // waiting (bounded retries of the bounded wait) and fail
+        // loudly if the content still has not rested, instead of
+        // checking absence against a moving list.
+        func restedFingerprint(_ phase:String) -> [FingerprintKey] {
+            var result = waitStableFingerprint(app)
+            for _ in 0..<2 where !result.rested {
+                result = waitStableFingerprint(app)
+            }
+            XCTAssertTrue(result.rested,
+                          "content never rested \(phase); absence check would be mid-momentum",
+                          file:file,line:line)
+            return result.sample
+        }
         for down in [true,false] {
             var unchangedDrags = 0
             var reachedEnd = false
@@ -551,10 +651,10 @@ final class RouterUITests: XCTestCase {
                 // frames to rest before trusting the check, and
                 // check again after the drag at its resting
                 // position rather than only before the next one.
-                let resting = waitStableFingerprint(app)
+                let resting = restedFingerprint("during list traversal")
                 assertAbsent("during list traversal")
                 dragContent(app,down:down)
-                let fingerprint = waitStableFingerprint(app)
+                let fingerprint = restedFingerprint("after list drag")
                 assertAbsent("after list drag")
                 if fingerprintMoved(resting,fingerprint) {
                     unchangedDrags = 0
@@ -570,7 +670,7 @@ final class RouterUITests: XCTestCase {
             XCTAssertTrue(reachedEnd,
                           "list traversal never reached its \(down ? "top" : "bottom") end",
                           file:file,line:line)
-            _ = waitStableFingerprint(app)
+            _ = restedFingerprint("at list end")
             assertAbsent("at list end")
         }
     }
@@ -598,25 +698,42 @@ final class RouterUITests: XCTestCase {
                        file:file,line:line)
     }
 
-    private func openBands(_ app:XCUIApplication) {
+    private func openBands(_ app:XCUIApplication,
+                           requireDestinationHittable:Bool = true) {
         // Bands live on the home board; the full manager (presets,
         // favorites, joint apply) is pushed from there. Without
         // fixtures the first Wi-Fi path update inserts a status
         // line and shifts the board while it is being scrolled, so
         // a single tap can miss the link; retry only while the
         // destination has not appeared.
+        // Capture fixtures pin the manager's scroll position on
+        // appear, which can leave band-generation-4G built above
+        // the viewport and unhittable at the very position the
+        // screenshot must keep. Requiring it hittable there races
+        // the pin: show() scrolls the pinned position away to
+        // reach it. The capture path therefore proves the push by
+        // existence alone and never scrolls the destination into
+        // the band; it is only for a fresh launch, where a built
+        // destination cannot be another tab's stack. Every other
+        // caller keeps the hittable proof by default.
         let destination = app.buttons["band-generation-4G"]
         func destinationInBand() -> Bool {
             destination.exists && destination.isHittable &&
                 destination.frame.minY >= chromeTop(app) &&
                 destination.frame.maxY <= chromeBottom(app)
         }
+        func scrollDestinationIfRequired() {
+            if requireDestinationHittable && !destinationInBand() {
+                show(app,destination)
+            }
+        }
         // Built in another tab's stack is not open: only a hittable
         // destination proves the manager is on screen. Hittable
         // but resting outside the chrome band still needs the
         // scroll that brings it whole into the band.
-        if destination.exists && destination.isHittable {
-            if !destinationInBand() { show(app,destination) }
+        if destination.exists &&
+            (destination.isHittable || !requireDestinationHittable) {
+            scrollDestinationIfRequired()
             return
         }
         // The link lives on the home tab only; a previous test step
@@ -635,25 +752,28 @@ final class RouterUITests: XCTestCase {
         var tapped = false
         for _ in 0..<3 {
             if destinationInBand() { return }
+            if !requireDestinationHittable && destination.exists { return }
             let full = app.buttons["home-bands-full"]
             // Only a tap we actually made can have pushed the
             // manager. Before any tap, a missing link is a lazy
             // view below the fold: scroll to it, never wait for a
             // destination nobody navigated to. After a tap, a
             // built destination resting outside the band is
-            // scrolled into it directly; the previous screen's
+            // scrolled into it directly (unless this is the
+            // capture path, which must not disturb the pin); the
+            // previous screen's
             // link is only re-shown when it is tappable again,
             // which proves the push never happened — a covered,
             // unhittable link would scroll the pushed screen
             // searching for a control that is not on it.
             if tapped {
                 if destination.exists {
-                    if !destinationInBand() { show(app,destination) }
+                    scrollDestinationIfRequired()
                     return
                 }
                 if !(full.exists && full.isHittable) {
                     if waitBool(destination,NSPredicate(format:"exists == true"),timeout:8) {
-                        if !destinationInBand() { show(app,destination) }
+                        scrollDestinationIfRequired()
                         return
                     }
                     continue
@@ -662,16 +782,21 @@ final class RouterUITests: XCTestCase {
             show(app,full)
             tapWhenHittable(full)
             tapped = true
-            if waitBool(destination,NSPredicate(format:"exists == true AND isHittable == true"),timeout:6) {
-                if !destinationInBand() { show(app,destination) }
+            let proved = requireDestinationHittable
+                ? waitBool(destination,NSPredicate(format:"exists == true AND isHittable == true"),timeout:6)
+                : waitBool(destination,NSPredicate(format:"exists == true"),timeout:6)
+            if proved {
+                scrollDestinationIfRequired()
                 return
             }
             if destination.exists {
-                show(app,destination)
+                scrollDestinationIfRequired()
                 return
             }
         }
-        wait(destination,"exists == true AND isHittable == true",timeout:8)
+        wait(destination,requireDestinationHittable
+             ? "exists == true AND isHittable == true" : "exists == true",
+             timeout:8)
     }
 
     private func chooseDisplayMode(_ app:XCUIApplication,professional:Bool) {
@@ -1025,6 +1150,13 @@ final class RouterUITests: XCTestCase {
     }
 
     func testCompactBandSnapshotsAtFixedScrollPositions() {
+        // The two captures are independent scenarios in one test:
+        // a failure in the first must not stop the second from
+        // running and reporting its own result. Restored on exit
+        // so no later test inherits the relaxed setting.
+        let previousContinueAfterFailure = continueAfterFailure
+        continueAfterFailure = true
+        defer { continueAfterFailure = previousContinueAfterFailure }
         for (argument,target,name) in [
             ("-bands-capture-shortcuts","band-auto","rtl-band-shortcuts-320pt-accessibility2"),
             // Fixture: B3 is the tallest card in its row (active
@@ -1034,7 +1166,10 @@ final class RouterUITests: XCTestCase {
             ("-bands-capture-grid","band-B3","rtl-band-grid-320pt-accessibility2")
         ] {
             let app = launch(["-offline-radio","-ui-toolkit-large-type",argument])
-            openBands(app)
+            // Capture navigation: existence of the destination
+            // proves the push; requiring it hittable would scroll
+            // the fixture's pinned position away (see openBands).
+            openBands(app,requireDestinationHittable:false)
             let start = app.buttons[target]
             wait(start,"exists == true AND isHittable == true",timeout:8)
             // Wait for the fixture scrollTo animation to settle instead of
@@ -1122,6 +1257,13 @@ final class RouterUITests: XCTestCase {
     }
 
     func testConflictingNRQualityAndLTEOnlyHistory() {
+        // The two scenarios are independent: a failure in the
+        // conflict scenario must not stop the LTE-only scenario
+        // from running and reporting its own result. Restored on
+        // exit so no later test inherits the relaxed setting.
+        let previousContinueAfterFailure = continueAfterFailure
+        continueAfterFailure = true
+        defer { continueAfterFailure = previousContinueAfterFailure }
         for scenario in ["-conflict","-lte-plus"] {
             let app = launch(["-offline-radio",scenario])
             show(app,app.buttons["home-aim"])

@@ -138,7 +138,8 @@ struct GamingCenterView: View {
                 TrafficCard(meter:store.traffic,fresh:store.readingFresh,measuring:store.gamingBusy || store.probing,titleIdentifier:"gaming-traffic-title",lockedIdentifier:"gaming-traffic-fast-locked",resetIdentifier:"gaming-traffic-reset",fastIdentifier:"gaming-traffic-fast",reset:store.resetPeaks)
                 GamingHubView(store:store,initialSection:initialSection)
             }.padding(.horizontal,16).padding(.top,8).padding(.bottom,32)
-        }.navigationTitle("السرعة والألعاب").background(MessiDesign.canvas)
+        }.accessibilityIdentifier("main-scroll-gaming")
+        .navigationTitle("السرعة والألعاب").background(MessiDesign.canvas)
     }
 }
 
@@ -295,7 +296,7 @@ struct AimingView: View {
                     .accessibilityHidden(true)
                 Picker("نافذة القياس",selection:$seconds) {
                     ForEach([10,30,60],id:\.self) { Text("\($0) ث").tag($0) }
-                }.pickerStyle(.segmented).frame(minHeight:44)
+                }.pickerStyle(.segmented).controlSize(.large).frame(minHeight:44)
                     .contentShape(Rectangle())
                     .accessibilityLabel("نافذة القياس")
                     .accessibilityIdentifier("aim-window-picker")
@@ -362,8 +363,9 @@ struct AimingView: View {
     }
 
     private func heroRSRPSpoken(_ cell:MeasuredCell?,_ rsrp:Double?) -> String {
-        let value: String = rsrp.map { technicalNumber($0) + " dBm" }
-            ?? "غير متاحة"
+        let value: String = rsrp.map {
+            messiBidiIsolate(technicalNumber($0)) + " " + SignalMetric.rsrp.spokenUnit
+        } ?? "غير متاحة"
         let band: String = cell?.band.map { "، التردد " + $0 } ?? ""
         return "قوة الإشارة RSRP " + value + band
     }
@@ -497,6 +499,7 @@ struct AimingView: View {
                 Text(unit).font(.caption).foregroundStyle(.secondary)
             }.environment(\.layoutDirection,.leftToRight)
             ProgressView(value:title == "SINR" ? min(1,max(0,((value ?? -5) + 5) / 30)) : gaugeFraction(value)).tint(tint)
+                .environment(\.layoutDirection,.leftToRight)
                 .accessibilityHidden(true)
         }.frame(maxWidth:.infinity,alignment:.leading).padding(12)
             .background(MessiDesign.tile,in:RoundedRectangle(cornerRadius:15))
@@ -649,6 +652,11 @@ struct NeighborControls: View {
                     .accessibilityHint(scanBlockReason.map { "غير متاح الآن: " + $0 }
                         ?? "يبدأ فحص الخلايا المجاورة لمدة 18 ثانية")
                     .accessibilityIdentifier("read-neighbors")
+                if let scanBlockReason {
+                    Text(scanBlockReason).font(.caption)
+                        .foregroundStyle(MessiDesign.warning)
+                        .fixedSize(horizontal:false,vertical:true)
+                }
             }
             TimelineView(.periodic(from:.now,by:2)) { context in
                 Text(status(at:context.date)).font(.footnote).accessibilityIdentifier("neighbor-reading-state")
@@ -769,7 +777,7 @@ struct CellsView: View {
                     Text("الحالية").tag(0)
                     Text("المجاورة").tag(1)
                     Text("السجل").tag(2).accessibilityIdentifier("cells-list-history")
-                }.pickerStyle(.segmented).frame(minHeight:44)
+                }.pickerStyle(.segmented).controlSize(.large).frame(minHeight:44)
                     .contentShape(Rectangle())
                     .accessibilityLabel("القائمة")
                     .accessibilityIdentifier("cells-list-picker")
@@ -779,7 +787,7 @@ struct CellsView: View {
                     Picker("نوع السجل",selection:$section) {
                         Text("الخلايا المتصلة").tag(2)
                         Text("الجوار المبلّغ عنه").tag(3).accessibilityIdentifier("cells-history-neighbors")
-                    }.pickerStyle(.segmented).frame(minHeight:44)
+                    }.pickerStyle(.segmented).controlSize(.large).frame(minHeight:44)
                         .contentShape(Rectangle())
                         .accessibilityLabel("نوع السجل")
                         .accessibilityIdentifier("cell-history-source")
@@ -830,6 +838,11 @@ struct CellsView: View {
                         .accessibilityHint(applyBlockReason.map { "غير متاح الآن: " + $0 }
                             ?? "يطلب تأكيدًا قبل إلغاء قفل خلية 4G")
                         .accessibilityIdentifier("cells-unlock-4g")
+                    if let applyBlockReason {
+                        Text(applyBlockReason).font(.caption)
+                            .foregroundStyle(MessiDesign.warning)
+                            .fixedSize(horizontal:false,vertical:true)
+                    }
                     if !store.advancedResult.isEmpty {
                         Text(store.advancedResult).font(.footnote)
                             .fixedSize(horizontal:false,vertical:true)
@@ -866,7 +879,8 @@ struct CellsView: View {
                         .accessibilityIdentifier("cells-cell-lock-unavailable")
                 }
             }.padding(.horizontal,16).padding(.top,8).padding(.bottom,32)
-        }.navigationBarHidden(true).background(MessiDesign.canvas)
+        }.accessibilityIdentifier("main-scroll-cells")
+        .navigationBarHidden(true).background(MessiDesign.canvas)
         .alert(item:$pending) { item in
             Alert(title:Text(item.command.title + "؟"),message:Text(item.command.warning),
                   primaryButton:.destructive(Text("تأكيد")) { Task { await store.applyAdvanced(item.command,router:item.router,confirmedEpoch:item.epoch,observedLTE:item.observedLTE,observedNeighbor:item.observedNeighbor) } },
@@ -924,7 +938,7 @@ struct CellsView: View {
                 Spacer()
                 Button { if section == 1 { store.startScan() } else { section = 1 } } label: {
                     VStack(spacing:3) {
-                        Image(systemName:"arrow.clockwise").accessibilityHidden(true)
+                        Image(systemName:section == 1 ? "arrow.clockwise" : MessiDesign.Symbol.cells).accessibilityHidden(true)
                         Text(section == 1 ? "فحص الجوار" : "المجاورة").font(.caption2.weight(.semibold))
                     }.frame(minWidth:64,minHeight:56).contentShape(Rectangle())
                 }.foregroundStyle(MessiDesign.accent)
@@ -1129,6 +1143,11 @@ struct CellsView: View {
                     .accessibilityHint(lockHint(row,pci:p,channel:ch))
                     .accessibilityIdentifier("cell-lock-\(row.id)")
                     .disabled(!store.canApply || (p == 0 && ch == 0) || (section == 1 && !store.canLockNeighbor(row.id)))
+                if !store.canApply || (p == 0 && ch == 0) || (section == 1 && !store.canLockNeighbor(row.id)) {
+                    Text(lockHint(row,pci:p,channel:ch)).font(.caption)
+                        .foregroundStyle(MessiDesign.warning)
+                        .fixedSize(horizontal:false,vertical:true)
+                }
             } else if row.generation == 5 {
                 Text(store.capabilities.nrCell ? "قفل 5G من خدمات ← قفل الخلية"
                      : "قفل خلية 5G غير مؤكد في هذا الفيرموير")
@@ -1173,6 +1192,7 @@ struct CellsView: View {
                 Text(metric.unit).font(.caption2).foregroundStyle(.secondary)
             }.environment(\.layoutDirection,.leftToRight)
             ProgressView(value:fraction).tint(tint)
+                .environment(\.layoutDirection,.leftToRight)
                 .accessibilityHidden(true)
             Text(verdict)
                 .font(.caption2.weight(.semibold)).foregroundStyle(verdictColor)

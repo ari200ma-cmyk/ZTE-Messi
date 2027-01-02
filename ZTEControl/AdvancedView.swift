@@ -11,6 +11,9 @@ private func byteString(_ value:UInt64?) -> String {
 private struct DetailRow: View {
     let label: String
     let value: String?
+    /// Spoken value when the visible one carries a raw Latin
+    /// unit; the visible text is unchanged.
+    var spokenValue: String? = nil
     @Environment(\.dynamicTypeSize) private var typeSize
     var body: some View {
         Group {
@@ -28,6 +31,8 @@ private struct DetailRow: View {
             }
         }.font(.subheadline)
             .accessibilityElement(children:.combine)
+            .accessibilityLabel(spokenValue.map { label + "، " + $0 } ?? label)
+            .accessibilityValue(spokenValue == nil ? Self.clean(value) : "")
     }
     private var valueText: some View {
         Text(Self.clean(value)).fontWeight(.medium)
@@ -98,6 +103,12 @@ struct TrafficCard: View {
     private func rate(_ slug:String,_ name:String,_ current:Double?,_ peak:Double?,_ color:Color,_ icon:String) -> some View {
         let currentText = current.map { metricNumber($0) + " Mbps" } ?? "غير متاح"
         let peakText = peak.map { metricNumber($0) + " Mbps" } ?? "غير متاح"
+        let spokenCurrent = current.map {
+            messiBidiIsolate(metricNumber($0)) + " ميغابت في الثانية"
+        } ?? "غير متاح"
+        let spokenPeak = peak.map {
+            messiBidiIsolate(metricNumber($0)) + " ميغابت في الثانية"
+        } ?? "غير متاح"
         return VStack(alignment:.leading,spacing:6) {
             Label(name,systemImage:icon).font(.caption).foregroundStyle(color)
             Text(metricNumber(current)).font(.title2.bold().monospacedDigit()).foregroundStyle(color)
@@ -106,7 +117,7 @@ struct TrafficCard: View {
                 .fixedSize(horizontal:false,vertical:true)
         }.frame(maxWidth:.infinity,alignment:.leading).padding(10).background(MessiDesign.canvas,in:RoundedRectangle(cornerRadius:12))
             .accessibilityElement(children:.combine)
-            .accessibilityLabel(name + ": " + currentText + "، الأعلى " + peakText)
+            .accessibilityLabel(name + ": " + spokenCurrent + "، الأعلى " + spokenPeak)
             .accessibilityIdentifier(titleIdentifier + "-rate-" + slug)
     }
 }
@@ -147,8 +158,8 @@ private struct SignalHistoryCard: View {
             if history.count < 2 {
                 Text("بانتظار قراءات متتابعة…").foregroundStyle(.secondary).font(.caption)
             } else {
-                graph("RSRP · dBm",slug:"rsrp",lte:\.lteRSRP,nr:\.nrRSRP)
-                graph("SINR · dB",slug:"sinr",lte:\.lteSINR,nr:\.nrSINR)
+                graph("RSRP · dBm",spoken:"الإشارة RSRP بالديسيبل ميلي واط",unit:"ديسيبل ميلي واط",slug:"rsrp",lte:\.lteRSRP,nr:\.nrRSRP)
+                graph("SINR · dB",spoken:"نسبة الإشارة SINR بالديسيبل",unit:"ديسيبل",slug:"sinr",lte:\.lteSINR,nr:\.nrSINR)
                 HStack { Label("4G",systemImage:"circle.fill").foregroundStyle(MessiDesign.accent); Spacer(); Label("5G",systemImage:"diamond.fill").foregroundStyle(MessiDesign.nr) }.font(.caption)
                     .accessibilityElement(children:.combine)
                     .accessibilityLabel("مفتاح الرسم: النقاط الدائرية لقراءات 4G، والنقاط المعينة لقراءات 5G")
@@ -172,21 +183,22 @@ private struct SignalHistoryCard: View {
             sample[keyPath:key].map { HistoryPoint(time:sample.time,value:$0) }
         }
     }
-    private func seriesSummary(_ label:String,_ values:[Double]) -> String {
+    private func seriesSummary(_ label:String,_ values:[Double],unit:String) -> String {
         guard let first = values.first, let last = values.last,
               let low = values.min(), let high = values.max() else {
             return label + " بلا قراءات"
         }
         let trend = last > first + 0.5 ? "واتجاهها صاعد"
             : (last < first - 0.5 ? "واتجاهها نازل" : "واتجاهها شبه ثابت")
-        return label + " آخرها " + metricNumber(last)
-            + "، ومداها من " + metricNumber(low) + " إلى " + metricNumber(high)
+        return label + " آخرها " + messiBidiIsolate(metricNumber(last)) + " " + unit
+            + "، ومداها من " + messiBidiIsolate(metricNumber(low))
+            + " إلى " + messiBidiIsolate(metricNumber(high)) + " " + unit
             + "، " + trend
     }
-    private func graph(_ name:String,slug:String,lte:KeyPath<SignalSample,Double?>,nr:KeyPath<SignalSample,Double?>) -> some View {
-        let summary = name + "، سجل قراءات 4G و5G: "
-            + seriesSummary("4G",history.compactMap { $0[keyPath:lte] })
-            + "؛ " + seriesSummary("5G",history.compactMap { $0[keyPath:nr] })
+    private func graph(_ name:String,spoken:String,unit:String,slug:String,lte:KeyPath<SignalSample,Double?>,nr:KeyPath<SignalSample,Double?>) -> some View {
+        let summary = spoken + "، سجل قراءات 4G و5G: "
+            + seriesSummary("4G",history.compactMap { $0[keyPath:lte] },unit:unit)
+            + "؛ " + seriesSummary("5G",history.compactMap { $0[keyPath:nr] },unit:unit)
         return VStack(alignment:.leading) {
             Text(name).font(.caption.weight(.semibold))
             Chart {
@@ -222,7 +234,7 @@ private struct RouterAdministrationPanel: View {
                 Spacer()
                 Button("قراءة الإعدادات") {
                     if store.busy || store.refreshing {
-                        notice = "عملية جارية الآن. انتظر انتهاءها ثم أعد قراءة الإعدادات."
+                        messiAnnounceRepeat(current:notice,new:"عملية جارية الآن. انتظر انتهاءها ثم أعد قراءة الإعدادات."); notice = "عملية جارية الآن. انتظر انتهاءها ثم أعد قراءة الإعدادات."
                     } else {
                         notice = ""
                         Task { await store.readAdministration() }
@@ -286,7 +298,7 @@ private struct RouterAdministrationPanel: View {
                 DetailRow(label:"مدة الاتصال",value:RouterFieldText.duration(store.traffic.sessionSeconds))
                 DetailRow(label:"حرارة 4G",value:RouterFieldText.temperature(status["pm_sensor_mdm"]))
                 DetailRow(label:"حرارة 5G",value:RouterFieldText.temperature(status["pm_modem_5g"]))
-                DetailRow(label:"عدد أجهزة Wi-Fi",value:report?.count("wifi_access_sta_num"))
+                DetailRow(label:"عدد أجهزة الواي فاي Wi-Fi",value:report?.count("wifi_access_sta_num"))
             }.frame(minHeight:44).accessibilityIdentifier("administration-device")
     }
 
@@ -312,9 +324,9 @@ private struct RouterAdministrationPanel: View {
     }
 
     private var wifiGroup: some View {
-            DisclosureGroup("Wi-Fi") {
-                DetailRow(label:"SSID ‏2.4 GHz",value:report?.text("wifi_chip1_ssid1_ssid"))
-                DetailRow(label:"SSID ‏5 GHz",value:report?.text("wifi_chip2_ssid1_ssid"))
+            DisclosureGroup("الواي فاي Wi-Fi") {
+                DetailRow(label:"اسم شبكة الواي فاي SSID ‏2.4 GHz",value:report?.text("wifi_chip1_ssid1_ssid"))
+                DetailRow(label:"اسم شبكة الواي فاي SSID ‏5 GHz",value:report?.text("wifi_chip2_ssid1_ssid"))
                 DetailRow(label:"عملاء 2.4 GHz",value:report?.count("wifi_chip1_ssid1_access_sta_num"))
                 DetailRow(label:"عملاء 5 GHz",value:report?.count("wifi_chip2_ssid1_access_sta_num"))
                 DetailRow(label:"حد الاتصالات المبلّغ لـ 2.4 GHz",value:report?.count("wifi_chip1_ssid1_max_access_num"))
@@ -356,7 +368,7 @@ enum AdvancedSection: String {
     var title: String {
         switch self {
         case .dns: return "تغيير DNS"
-        case .apn: return "APN (قراءة فقط)"
+        case .apn: return "نقطة الوصول APN (قراءة فقط)"
         case .mode: return "وضع الشبكة"
         case .cellLock: return "قفل الخلية"
         case .controls: return "التحكم بالراوتر"
@@ -444,7 +456,8 @@ struct AdvancedView: View {
                     if !controlsFirst { controls }
                 }
             }.padding()
-        }.background(MessiDesign.canvas).navigationTitle(section?.title ?? "التحكم المتقدم")
+        }.accessibilityIdentifier("main-scroll-advanced")
+        .background(MessiDesign.canvas).navigationTitle(section?.title ?? "التحكم المتقدم")
         .onAppear {
             guard let section else { return }
             // Land on the requested section, not the top of the page.
@@ -472,17 +485,17 @@ struct AdvancedView: View {
             DetailRow(label:"المشغل",value:RouterFieldText.provider(field))
             DetailRow(label:"معرّف الخلية (LTE)",value:field["cell_id"])
             let tower = TowerIdentity(hex:field["cell_id"])
-            DetailRow(label:"eNodeB",value:tower.map{String($0.eNodeB)})
+            DetailRow(label:"المحطة eNodeB",value:tower.map{String($0.eNodeB)})
             DetailRow(label:"القطاع",value:tower.map{String($0.sector)})
-            DetailRow(label:"PCI 4G",value:RouterProtocol.pci(field["lte_pci"],nr:false))
-            DetailRow(label:"EARFCN",value:lteChannelText)
+            DetailRow(label:"معرّف الخلية PCI 4G",value:RouterProtocol.pci(field["lte_pci"],nr:false))
+            DetailRow(label:"القناة EARFCN",value:lteChannelText)
             DetailRow(label:"معرّف الخلية 5G",value:[field["nr5g_cell_id"],field["Z5g_CELL_ID"]].compactMap{$0}.first(where:{!$0.isEmpty}))
-            DetailRow(label:"PCI 5G",value:RouterProtocol.pci(field["nr5g_pci"],nr:true))
-            DetailRow(label:"NR-ARFCN",value:nrChannelText)
+            DetailRow(label:"معرّف الخلية PCI 5G",value:RouterProtocol.pci(field["nr5g_pci"],nr:true))
+            DetailRow(label:"القناة NR-ARFCN",value:nrChannelText)
             ForEach(snapshot.secondary) { cell in
                 Divider()
                 DetailRow(label:secondaryLabel(cell),value:secondaryChannelText(cell))
-                DetailRow(label:"RSRP / SINR",value:secondarySignalText(cell))
+                DetailRow(label:"الإشارة RSRP / نسبة الإشارة SINR",value:secondarySignalText(cell),spokenValue:secondarySignalSpoken(cell))
             }
             Text("هوية eNodeB مشتقة من معرّف الخلية المبلّغ بصيغة Hex؛ معرّفات خلايا 5G قد لا تتوفر في NSA.").font(.caption).foregroundStyle(.secondary)
         }.surface(tint:MessiDesign.lte)
@@ -495,6 +508,10 @@ struct AdvancedView: View {
     }
     private func secondarySignalText(_ cell:RadioSnapshot.Secondary) -> String {
         metricNumber(cell.rsrp) + " dBm / " + metricNumber(cell.sinr) + " dB"
+    }
+    private func secondarySignalSpoken(_ cell:RadioSnapshot.Secondary) -> String {
+        messiBidiIsolate(metricNumber(cell.rsrp)) + " ديسيبل ميلي واط، " +
+            messiBidiIsolate(metricNumber(cell.sinr)) + " ديسيبل"
     }
     private var lteChannelText: String? {
         guard snapshot.liveLTE else { return nil }
@@ -526,7 +543,11 @@ struct AdvancedView: View {
                             } else if cell.pciRadixAmbiguous {
                                 Text("صيغة PCI غير مؤكدة؛ القفل غير متاح").font(.caption).foregroundStyle(.secondary)
                             }
-                        }
+                        }.accessibilityElement(children:.combine)
+                            .accessibilityLabel("خلية مجاورة، معرّف الخلية PCI \(cell.pci)، القناة EARFCN \(cell.channel)، الإشارة RSRP " +
+                                messiBidiIsolate(metricNumber(cell.rsrp)) +
+                                " ديسيبل ميلي واط، الجودة RSRQ " +
+                                messiBidiIsolate(metricNumber(cell.rsrq)) + " ديسيبل")
                         Spacer()
                         Button("قفل") {
                             guard let id = store.connected?.id, store.canLockNeighbor(cell.id) else { return }
@@ -537,6 +558,11 @@ struct AdvancedView: View {
                             .accessibilityIdentifier("neighbor-lock-\(cell.id)")
                             .accessibilityHint(neighborLockHint(cell.id))
                             .disabled(!store.canLockNeighbor(cell.id) || !cap.lteCell)
+                    }
+                    if !store.canLockNeighbor(cell.id) || !cap.lteCell {
+                        Text(neighborLockHint(cell.id))
+                            .font(.caption).foregroundStyle(MessiDesign.warning)
+                            .fixedSize(horizontal:false,vertical:true)
                     }
                     Divider()
                 }
@@ -609,13 +635,13 @@ struct AdvancedView: View {
     }
     private var dnsControls: some View {
         VStack(alignment:.leading,spacing:8) {
-            MessiSectionHeader(title:"DNS",icon:"server.rack",tint:MessiDesign.nr)
+            MessiSectionHeader(title:"عناوين DNS",icon:"server.rack",tint:MessiDesign.nr)
             DetailRow(label:"الوضع الحالي",value:RouterFieldText.dnsMode(field["dns_mode"]))
             DetailRow(label:"الأساسي",value:field["prefer_dns_manual"])
             DetailRow(label:"الثانوي",value:field["standby_dns_manual"])
-            DetailRow(label:"DNS IPv6",value:RouterFieldText.dnsMode(field["ipv6_dns_mode"]))
-            entry("DNS الأساسي، مثال 1.1.1.1",value:$dns1).accessibilityIdentifier("dns-primary")
-            entry("DNS الثانوي اختياري، مثال 8.8.8.8",value:$dns2).accessibilityIdentifier("dns-secondary")
+            DetailRow(label:"عناوين DNS لـ IPv6",value:RouterFieldText.dnsMode(field["ipv6_dns_mode"]))
+            entry("عنوان DNS الأساسي، مثال 1.1.1.1",value:$dns1).accessibilityIdentifier("dns-primary")
+            entry("عنوان DNS الثانوي اختياري، مثال 8.8.8.8",value:$dns2).accessibilityIdentifier("dns-secondary")
             HStack {
                 Button("تعبئة Cloudflare") { dns1 = "1.1.1.1"; dns2 = "1.0.0.1" }
                     .frame(minHeight:44).accessibilityIdentifier("dns-fill-cloudflare")
@@ -651,8 +677,8 @@ struct AdvancedView: View {
                     channel = cell.channel.map { String($0) } ?? ""
                 }.buttonStyle(.bordered).controlSize(.large).accessibilityIdentifier("lte-lock-prefill")
             }
-            entry("PCI",value:$pci).accessibilityIdentifier("lte-lock-pci")
-            entry("EARFCN",value:$channel).accessibilityIdentifier("lte-lock-earfcn")
+            entry("معرّف الخلية PCI",value:$pci).accessibilityIdentifier("lte-lock-pci")
+            entry("القناة EARFCN",value:$channel).accessibilityIdentifier("lte-lock-earfcn")
             if !validLTE {
                 Text("PCI من 0 إلى 503 وEARFCN من 0 إلى 262143، ولا يكونان صفرين معًا.").font(.caption).foregroundStyle(.orange)
             }
@@ -664,6 +690,11 @@ struct AdvancedView: View {
                 Spacer()
                 Button("إلغاء قفل 4G") { stage(.lteCell(0,0,true)) }.disabled(!store.canApply || !cap.lteCell).accessibilityIdentifier("lte-lock-unlock").accessibilityHint(disabledHint([applyHintText,cap.lteCell ? "" : "لم يتأكد أمر قفل خلية 4G أو إلغاء القفل في هذا الفيرموير"]))
             }.buttonStyle(.bordered).controlSize(.large)
+            if !store.canApply || !cap.lteCell {
+                Text(disabledHint([applyHintText,cap.lteCell ? "" : "لم يتأكد أمر قفل خلية 4G أو إلغاء القفل في هذا الفيرموير"]))
+                    .font(.caption).foregroundStyle(MessiDesign.warning)
+                    .fixedSize(horizontal:false,vertical:true)
+            }
             if cap.nrCell {
                 Divider()
                 MessiSectionHeader(title:"قفل الخلية 5G",icon:"lock",tint:MessiDesign.nr)
@@ -713,6 +744,8 @@ struct AdvancedView: View {
         let target = NRLockTarget(field)
         let attached = nrDraft.observed != nil
         let changed = !nrDraft.matches(field)
+        let nrFieldHint: String = attached
+            ? "الحقل مقفل لأنه معبأ من الخلية الحالية؛ اختر الإدخال اليدوي لتعديله" : ""
         return VStack(alignment:.leading,spacing:10) {
             Button("تعبئة الخلية الحالية") { nrDraft.fill(from:field) }
                 .buttonStyle(.bordered).controlSize(.large).disabled(target == nil || store.lastUpdate == nil)
@@ -746,11 +779,11 @@ struct AdvancedView: View {
                 Text("إدخال يدوي · قد تختلف الخلية عن الخلية المتصلة.").font(.footnote)
             }
             Group {
-                entry("PCI 5G",value:$nrDraft.pci).accessibilityIdentifier("nr-lock-pci")
-                entry("NR-ARFCN",value:$nrDraft.channel).accessibilityIdentifier("nr-lock-channel")
-                entry("تردد NR (مثل 78)",value:$nrDraft.band).accessibilityIdentifier("nr-lock-band")
+                entry("معرّف الخلية PCI 5G",value:$nrDraft.pci,hint:nrFieldHint).accessibilityIdentifier("nr-lock-pci")
+                entry("القناة NR-ARFCN",value:$nrDraft.channel,hint:nrFieldHint).accessibilityIdentifier("nr-lock-channel")
+                entry("تردد NR (مثل 78)",value:$nrDraft.band,hint:nrFieldHint).accessibilityIdentifier("nr-lock-band")
             }.disabled(attached)
-            entry("SCS (kHz) المبلّغ",value:$nrDraft.scs).disabled(changed)
+            entry("SCS (kHz) المبلّغ",value:$nrDraft.scs,hint:changed ? "الحقل مقفل: تغيّرت خلية 5G أو اختفت؛ أعد التعبئة قبل القفل" : "").disabled(changed)
                 .accessibilityIdentifier("nr-lock-scs")
             if nrDraft.command == nil {
                 Text("أكمل PCI وNR-ARFCN وتردد NR وSCS ضمن النطاقات الصحيحة قبل قفل 5G.").font(.caption).foregroundStyle(.orange)
@@ -775,7 +808,7 @@ struct AdvancedView: View {
             if !nrDraft.matches(store.fields) { nrDraft.scs = "" }
         }
     }
-    private func entry(_ hint:String,value:Binding<String>) -> some View {
+    private func entry(_ hint:String,value:Binding<String>,hint disabledHint:String = "") -> some View {
         // Short spoken label without the example: the placeholder
         // keeps the full hint, VoiceOver hears just the field name.
         let shortLabel = hint.split(separator:"،").first.map(String.init)?
@@ -791,6 +824,7 @@ struct AdvancedView: View {
                 .textFieldStyle(.roundedBorder)
                 .environment(\.layoutDirection,hintIsArabic ? .rightToLeft : .leftToRight)
                 .frame(minHeight:44).accessibilityLabel(shortLabel)
+                .accessibilityHint(disabledHint)
                 // Reject over-long pastes whole; truncating could turn
                 // one PCI/address into a different valid-looking one.
                 .onChange(of:value.wrappedValue) { [old=value.wrappedValue] new in

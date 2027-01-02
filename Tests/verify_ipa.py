@@ -2,11 +2,33 @@ if not __debug__:
     raise SystemExit('verify gates must not run under PYTHONOPTIMIZE/-O: asserts would be stripped')
 import zipfile, sys, os, hashlib, struct, plistlib, json, re, stat
 from pathlib import Path
-from artifact_path import artifact_path
+from artifact_path import artifact_path, assert_no_duplicate_plist_keys
+if len(sys.argv) != 2:
+    print('usage: verify_ipa.py <ipa>', file=sys.stderr)
+    sys.exit(2)
+
+
+def _strict_json_loads(text):
+    """Bundle JSON with duplicate keys rejected, not last-wins."""
+    def _no_duplicates(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError(f'duplicate JSON key {key!r}')
+            result[key] = value
+        return result
+    def _reject_constant(constant):
+        raise ValueError(f'non-finite JSON constant {constant}')
+    return json.loads(text, object_pairs_hook=_no_duplicates,
+                      parse_constant=_reject_constant)
+
+
 path = Path(sys.argv[1])
 assert path.name == Path(artifact_path()).name
 source_root = Path(__file__).resolve().parents[1]
-source_plist = plistlib.loads((source_root/"ZTEControl/Info.plist").read_bytes())
+_source_plist_raw = (source_root/"ZTEControl/Info.plist").read_bytes()
+assert_no_duplicate_plist_keys(_source_plist_raw, 'source Info.plist')
+source_plist = plistlib.loads(_source_plist_raw)
 version = source_plist["CFBundleShortVersionString"]
 build = source_plist["CFBundleVersion"]
 root = "Payload/ZTEControl.app/"
@@ -37,7 +59,16 @@ with zipfile.ZipFile(path) as archive:
             assert n in allowed_files, f"unexpected bundle file {n}"
     assert {root + name for name in (
         "ZTEControl", "Info.plist", "Assets.car", "GameServers.json",
-        "PrivacyInfo.xcprivacy")} <= set(names), "bundle file missing"
+        "PrivacyInfo.xcprivacy", "PkgInfo")} <= set(names), \
+        "bundle file missing"
+    # Assets.car and PkgInfo must carry content, not just exist.
+    # PkgInfo's exact bytes are not pinned: nothing in the gates
+    # or docs records the creator code of the real IPA, so only
+    # presence + non-empty is asserted (no APPL???? guess).
+    assert archive.getinfo(root+"Assets.car").file_size > 0, \
+        "Assets.car is empty"
+    assert archive.getinfo(root+"PkgInfo").file_size > 0, \
+        "PkgInfo is empty"
     assert all(n == "Payload/" or (n.startswith(root) and ".." not in n.split("/")) for n in names)
     # Unsigned review IPA: no signature, provisioning profile or
     # entitlements anywhere, including inside _CodeSignature/.
@@ -46,7 +77,9 @@ with zipfile.ZipFile(path) as archive:
     assert not any("embedded.mobileprovision" in n or n.endswith(".mobileprovision") for n in lowered)
     assert not any("entitlement" in n for n in lowered)
     assert not any(n.endswith((".p12",".cer",".key",".swift",".pem")) for n in lowered)
-    plist = plistlib.loads(archive.read(root+"Info.plist"))
+    _plist_raw = archive.read(root+"Info.plist")
+    assert_no_duplicate_plist_keys(_plist_raw, 'bundled Info.plist')
+    plist = plistlib.loads(_plist_raw)
     assert plist["CFBundleIdentifier"] == "com.nasser.ztecontrol"
     assert plist["CFBundleDisplayName"] == "zte Messi"
     assert plist["CFBundleShortVersionString"] == version and plist["CFBundleVersion"] == build
@@ -56,23 +89,29 @@ with zipfile.ZipFile(path) as archive:
     # The gaming catalog is loaded from the bundle at runtime; an
     # IPA without it would silently fall back to the mirrored table.
     assert root+"GameServers.json" in names, "GameServers.json missing from IPA"
-    _game_db = json.loads(archive.read(root+"GameServers.json"))
+    _game_db = _strict_json_loads(
+        archive.read(root+"GameServers.json").decode('utf-8'))
     assert _game_db["schemaVersion"] == 1 and len(_game_db["entries"]) == 13
     # The bundled catalog is the source catalog, byte-for-byte
     # after parsing: a stale or edited copy must not ship.
-    _source_db = json.loads(
-        (source_root/"ZTEControl/GameServers.json").read_text())
+    _source_db = _strict_json_loads(
+        (source_root/"ZTEControl/GameServers.json").read_text(encoding='utf-8'))
     assert _game_db == _source_db, "bundled GameServers.json != source"
     # Privacy manifest must ship inside the app, not only exist in
     # the project: App Store rejection is about the bundle.
     assert root+"PrivacyInfo.xcprivacy" in names, "PrivacyInfo.xcprivacy missing from IPA"
-    _priv = plistlib.loads(archive.read(root+"PrivacyInfo.xcprivacy"))
+    _priv_raw = archive.read(root+"PrivacyInfo.xcprivacy")
+    assert_no_duplicate_plist_keys(_priv_raw, 'bundled PrivacyInfo.xcprivacy')
+    _priv = plistlib.loads(_priv_raw)
     assert _priv["NSPrivacyTracking"] is False
     assert any(e["NSPrivacyAccessedAPIType"]=="NSPrivacyAccessedAPICategoryUserDefaults"
                and "CA92.1" in e["NSPrivacyAccessedAPITypeReasons"]
                for e in _priv["NSPrivacyAccessedAPITypes"])
-    _source_priv = plistlib.loads(
-        (source_root/"ZTEControl/PrivacyInfo.xcprivacy").read_bytes())
+    _source_priv_raw = \
+        (source_root/"ZTEControl/PrivacyInfo.xcprivacy").read_bytes()
+    assert_no_duplicate_plist_keys(
+        _source_priv_raw, 'source PrivacyInfo.xcprivacy')
+    _source_priv = plistlib.loads(_source_priv_raw)
     assert _priv == _source_priv, "bundled privacy manifest != source"
     ats = plist.get("NSAppTransportSecurity", {})
     assert ats.get("NSAllowsArbitraryLoads") is not True, "ATS must not allow arbitrary loads"
@@ -109,7 +148,7 @@ with zipfile.ZipFile(path) as archive:
         fixture_args |= set(re.findall(
             r'(?:CommandLine\.arguments|\bargs|\barguments)'
             r'\.contains\("(-[a-z][a-z0-9-]+)"\)',
-            swift_path.read_text()))
+            swift_path.read_text(encoding='utf-8')))
     assert len(fixture_args) >= 15, fixture_args
     for argument in (b"-offline-radio", b"-dashboard-fixture",
                      b"-wide-fixture", b"-sa-with-stale-lte",
@@ -170,11 +209,25 @@ with zipfile.ZipFile(path) as archive:
     pos = 32
     platforms = []
     min_versions = []
+    text_segments = []
+    entry_offsets = []
     for _ in range(ncmds):
         cmd, size = struct.unpack_from("<II", code, pos)
         assert cmd != 0x1d, "LC_CODE_SIGNATURE present in unsigned review IPA"
         assert cmd in allowed_load_commands, \
             f"unreviewed Mach-O load command {cmd:#x}"
+        assert size >= 8 and pos + size <= len(code)
+        if cmd == 0x19:  # LC_SEGMENT_64
+            assert size >= 72, "truncated LC_SEGMENT_64"
+            segname = code[pos + 8:pos + 24].split(b"\0")[0]
+            fileoff, filesize = struct.unpack_from(
+                "<QQ", code, pos + 40)
+            if segname == b"__TEXT":
+                text_segments.append((fileoff, filesize))
+        if cmd == 0x80000028:  # LC_MAIN: entryoff, stacksize
+            assert size >= 24, "truncated LC_MAIN"
+            entry_offsets.append(
+                struct.unpack_from("<Q", code, pos + 8)[0])
         if cmd == 0x32:  # LC_BUILD_VERSION: platform, minos, sdk
             platform, minos, _sdk = struct.unpack_from(
                 "<III", code, pos + 8)
@@ -183,8 +236,22 @@ with zipfile.ZipFile(path) as archive:
         if cmd == 0x25:  # LC_VERSION_MIN_IPHONEOS: version, sdk
             min_versions.append(
                 struct.unpack_from("<I", code, pos + 8)[0])
-        assert size >= 8 and pos + size <= len(code)
         pos += size
+    # Exactly one __TEXT segment whose file range lies inside
+    # the executable, and the LC_MAIN entry point inside that
+    # range: a header-only or out-of-file segment/entry is not
+    # a runnable app binary, whatever the magic says.
+    assert len(text_segments) == 1, \
+        f"__TEXT segments: {text_segments}"
+    _text_off, _text_size = text_segments[0]
+    assert _text_size > 0 and _text_off <= len(code) \
+        and _text_size <= len(code) - _text_off, \
+        f"__TEXT file range {_text_off}+{_text_size} outside " \
+        f"{len(code)}-byte executable"
+    assert len(entry_offsets) == 1, f"LC_MAIN entries: {entry_offsets}"
+    assert _text_off <= entry_offsets[0] < _text_off + _text_size, \
+        f"entryoff {entry_offsets[0]} outside __TEXT filesize " \
+        f"range {_text_off}..{_text_off + _text_size}"
     assert platforms == [2]
     # Minimum OS in the binary itself is 16.0, matching
     # MinimumOSVersion and the deployment target.
@@ -195,7 +262,7 @@ report = f"""### zte Messi {version} ({build}) — IPA file inspection only
 - Checked: filename matches the expected review artifact name; archive integrity (`testzip`), no duplicate or case-duplicate entries, entries confined to the whitelisted `Payload/ZTEControl.app/` tree with no `..` path components, no symlinks, and no `_CodeSignature/`, provisioning profile, entitlements, certificate, key or Swift-source entries anywhere in the archive
 - Checked ATS in `Info.plist`: arbitrary loads not allowed, local networking explicitly allowed, no ATS exception domains
 - Checked `Info.plist`: bundle identifier, display name, version/build matching the source plist, `iPhoneOS` platform, iPhone device family, minimum OS 16.0, local-network usage description, executable name, and presence of `Assets.car`, a `GameServers.json` identical to the source catalog, and a privacy manifest identical to the source
-- Checked the executable: execute permission bit, arm64 Mach-O executable header, whitelisted load commands with iOS as the sole build-version platform and minimum OS 16.0 in the binary, no other Mach-O binary in the bundle, and absence of the simulator fixture arguments (derived from the app code) and `DO-NOT-SAVE` marker in every bundle file
+- Checked the executable: execute permission bit, arm64 Mach-O executable header, whitelisted load commands with iOS as the sole build-version platform and minimum OS 16.0 in the binary, exactly one `__TEXT` segment whose file range lies inside the executable with the `LC_MAIN` entry offset inside it, non-empty `Assets.car` and `PkgInfo` (PkgInfo content not pinned), no duplicate plist keys (entity-decoded, XML or binary) or duplicate JSON keys in the bundle catalog, no other Mach-O binary in the bundle, and absence of the simulator fixture arguments (derived from the app code) and `DO-NOT-SAVE` marker in every bundle file
 - No live device or router test was performed by this script
 - SHA-256 `{hashlib.sha256(path.read_bytes()).hexdigest()}`
 """

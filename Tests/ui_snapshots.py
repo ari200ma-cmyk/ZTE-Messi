@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import stat
 import struct
+import sys
 import tempfile
 import unicodedata
 import zlib
@@ -141,10 +142,16 @@ def validate_device(device, label="device"):
     return device
 
 
+# Xcode/iOS versions may carry a third segment (16.2.1, 18.2.1);
+# each segment and each whole line stay length-bounded so a
+# hostile environment capture cannot smuggle an unbounded token
+# into the baseline or the log.
+MAX_RUNNER_LINE_CHARS = 64
+_VERSION = r"\d{1,3}(?:\.\d{1,3}){1,2}"
 RUNNER_PATTERNS = (
-    re.compile(r"Xcode \d+\.\d+"),
-    re.compile(r"Build version [A-Za-z0-9][A-Za-z0-9._-]*"),
-    re.compile(r"-- iOS \d+\.\d+ --"),
+    re.compile(r"Xcode " + _VERSION),
+    re.compile(r"Build version [A-Za-z0-9][A-Za-z0-9._-]{0,31}"),
+    re.compile(r"-- iOS " + _VERSION + r" --"),
 )
 
 
@@ -209,8 +216,11 @@ def atomic_write_bytes(path, payload, before_replace=None):
     unlinked and the target is left untouched.
     """
     path = Path(path)
+    # Truncated prefix: a long target name must not push the temp
+    # name past the filesystem's component limit.
     fd, tmp_name = tempfile.mkstemp(
-        dir=str(path.parent), prefix=path.name + ".", suffix=".tmp")
+        dir=str(path.parent), prefix=path.name[:24] + ".",
+        suffix=".tmp")
     tmp = Path(tmp_name)
     try:
         with os.fdopen(fd, "wb") as handle:
@@ -221,7 +231,9 @@ def atomic_write_bytes(path, payload, before_replace=None):
             mode = stat.S_IMODE(os.stat(path).st_mode)
         except OSError:
             mode = 0o644
-        os.chmod(tmp, mode)
+        # Never propagate setuid/setgid/sticky (or group/other
+        # write) from a pre-existing target onto the replacement.
+        os.chmod(tmp, mode & 0o755)
         if before_replace is not None:
             before_replace()
         os.replace(tmp, path)
@@ -248,23 +260,28 @@ def atomic_write_bytes(path, payload, before_replace=None):
 
 def validate_runner(runner):
     if (not isinstance(runner, list) or len(runner) != 3
-            or not all(isinstance(line, str) for line in runner)
+            or not all(isinstance(line, str)
+                       and len(line) <= MAX_RUNNER_LINE_CHARS
+                       for line in runner)
             or not all(pattern.fullmatch(line)
                        for pattern, line in zip(RUNNER_PATTERNS, runner))):
         raise ValueError(
-            "runner must be exactly ['Xcode X.Y', "
-            "'Build version TOKEN', '-- iOS X.Y --'], "
-            f"got {_brief(runner)}")
+            "runner must be exactly ['Xcode X.Y[.Z]', "
+            "'Build version TOKEN', '-- iOS X.Y[.Z] --'] with "
+            f"bounded segments and line length, got {_brief(runner)}")
     return runner
 
 
 def parse_runner(lines):
     # Exactly one line of each kind, in Xcode/Build/iOS order,
-    # each in its strict format. A duplicate, a missing line, a
-    # reordering or a malformed variant (Xcode 16, Xcode 16.2.1,
-    # -- iOS 18 --) is a broken environment capture, not a runner
-    # identity to compare against the baseline.
-    candidates = [line.strip() for line in lines
+    # each in its strict format. Lines are stripped before
+    # matching, so capture indentation is not a format change.
+    # A duplicate, a missing line, a reordering or a malformed
+    # variant (Xcode 16, Xcode 16.2.1.4, -- iOS 18 --) is a
+    # broken environment capture, not a runner identity to
+    # compare against the baseline.
+    stripped = [line.strip() for line in lines]
+    candidates = [line for line in stripped
                   if line.startswith(("Xcode", "Build version", "-- iOS"))
                   or re.match(r"--\s*iOS\b", line)]
     if len(candidates) != 3:
@@ -334,6 +351,11 @@ def validate_baseline(reference):
     if not isinstance(snapshots, dict):
         raise ValueError("baseline snapshots must be an object")
     if pending:
+        if not snapshots:
+            # An empty pending baseline compares nothing and
+            # would downgrade every screen to a warning.
+            raise ValueError(
+                "pending baseline snapshots must not be empty")
         extra = set(snapshots) - set(NAMES)
         if extra:
             raise ValueError(
@@ -343,8 +365,17 @@ def validate_baseline(reference):
         raise ValueError(
             "strict baseline snapshots must be exactly the pinned "
             f"names, got {_brief_names(sorted(snapshots))}")
+    rgb_seen = {}
     for name, entry in snapshots.items():
         validate_snapshot_entry(name, entry)
+        # Two screens sharing one signature means captures were
+        # mixed up, exactly like a duplicated decoded screenshot
+        # at load time; it must not enter (or stay in) a baseline.
+        if entry["rgb"] in rgb_seen:
+            raise ValueError(
+                f"duplicate rgb signature for {rgb_seen[entry['rgb']]} "
+                f"and {name}")
+        rgb_seen[entry["rgb"]] = name
     return pending
 
 
@@ -756,6 +787,26 @@ def _signature_and_digest(png):
     return entry, digest.hexdigest()
 
 
+def normalize_manifest_path(name):
+    """Normalise an exportedFileName before any comparison.
+
+    "./shot.png" and "sub//shot.png" name the same exported
+    file as "shot.png"/"sub/shot.png"; comparing the raw
+    spelling against the scanned tree (or the duplicate guard)
+    would let one file masquerade as two manifest entries.
+    Absolute paths and any ".." component are refused outright,
+    never normalised away.
+    """
+    if not isinstance(name, str) or name.startswith("/"):
+        raise ValueError(
+            f"Attachment path escapes results directory: {_brief(name)}")
+    parts = [part for part in name.split("/") if part not in ("", ".")]
+    if not parts or ".." in parts:
+        raise ValueError(
+            f"Attachment path escapes results directory: {_brief(name)}")
+    return "/".join(parts)
+
+
 def load_snapshots(results):
     attachments = results / "attachments"
     if not stat.S_ISDIR(os.lstat(attachments).st_mode):
@@ -809,8 +860,9 @@ def load_snapshots(results):
     # extra file is a foreign capture mixed into the export, a
     # missing one is a broken export, and neither may pass by
     # only looking at the entries the manifest chooses to list.
-    expected_files = {"manifest.json"} | {
-        item["exportedFileName"] for item in files}
+    exported_names = [normalize_manifest_path(item["exportedFileName"])
+                      for item in files]
+    expected_files = {"manifest.json"} | set(exported_names)
     actual_files = set()
     entry_count = 0
     stack = [(attachments, "", 0)]
@@ -853,18 +905,16 @@ def load_snapshots(results):
         # would also accept "<name>_0_retry.png" or another screen
         # whose name merely starts with this one.
         pattern = re.compile(re.escape(name) + r"_\d+(?:\.png)?")
-        matches = [item for item in files
+        matches = [index for index, item in enumerate(files)
                    if pattern.fullmatch(item["suggestedHumanReadableName"])]
         if len(matches) != 1:
             raise ValueError(f"Expected one attachment for {name}, found {len(matches)}")
-        item = matches[0]
-        exported_name = item["exportedFileName"]
+        item = files[matches[0]]
+        # Already normalised (and escape-checked) above, so
+        # "./shot.png" and "shot.png" collide in the duplicate
+        # guard below instead of naming one file twice.
+        exported_name = exported_names[matches[0]]
         parts = Path(exported_name).parts
-        if Path(exported_name).is_absolute() or ".." in parts \
-                or not parts:
-            raise ValueError(
-                "Attachment path escapes results directory: "
-                f"{_brief(exported_name)}")
         # Reject any symlink component by lstat before resolve():
         # a symlink loop makes resolve() raise RuntimeError, and
         # a link to elsewhere is not an exported capture anyway.
@@ -992,7 +1042,28 @@ def compare(actual, reference, names=NAMES, fail=True):
     return failures
 
 
+CI_ENV_VARS = ("CI", "GITHUB_ACTIONS", "GITLAB_CI", "JENKINS_URL")
+
+
+def ci_record_blocked(environ):
+    """Any CI marker set to a non-empty, non-"false" value.
+
+    Providers spell it differently (true/1/yes/a URL), so only
+    an absent, empty or case-insensitive "false" value counts
+    as not-CI; everything else blocks record without the
+    explicit allowance.
+    """
+    return [name for name in CI_ENV_VARS
+            if environ.get(name, "").strip().lower() not in ("", "false")]
+
+
 def main():
+    # A non-UTF-8 stdout (device names are free text) must not
+    # crash the gate while printing its verdict.
+    try:
+        sys.stdout.reconfigure(errors="backslashreplace")
+    except (AttributeError, ValueError, OSError):
+        pass
     parser = argparse.ArgumentParser()
     parser.add_argument("mode", choices=("record", "verify"))
     parser.add_argument("results", type=Path)
@@ -1004,9 +1075,10 @@ def main():
     parser.add_argument("--i-reviewed-the-screenshots", action="store_true",
                         help="required for record: confirms the PNGs were visually reviewed")
     parser.add_argument("--expected-candidate-sha256", metavar="HEX",
-                        help="record only: refuse unless the candidate "
-                             "baseline hashes to this sha256 (printed by "
-                             "the pending-baseline verify run)")
+                        help="required for every record: refuse unless "
+                             "the candidate baseline hashes to this "
+                             "sha256 (printed by the pending-baseline "
+                             "verify run)")
     args = parser.parse_args()
     if args.mode != "record" and (args.expected_candidate_sha256
                                   or args.replace_pending_baseline
@@ -1021,9 +1093,13 @@ def main():
         if not args.i_reviewed_the_screenshots:
             parser.exit(2, "record requires --i-reviewed-the-screenshots "
                            "after visually reviewing every PNG\n")
-        if os.environ.get("GITHUB_ACTIONS") == "true" and \
+        ci_markers = ci_record_blocked(os.environ)
+        if ci_markers and \
                 os.environ.get("UI_SNAPSHOTS_ALLOW_RECORD") != "1":
-            parser.exit(2, "record refused in CI without UI_SNAPSHOTS_ALLOW_RECORD=1\n")
+            parser.exit(2, "record refused in CI ("
+                           + "/".join(ci_markers)
+                           + " set) without "
+                           "UI_SNAPSHOTS_ALLOW_RECORD=1\n")
         # A missing or corrupt baseline must not silently skip the
         # pending guard or create a stray file at a mistyped path.
         try:
@@ -1056,13 +1132,13 @@ def main():
                      else "approved")
             parser.exit(2, f"baseline is {state}; pass "
                            "--replace-pending-baseline after visual review\n")
-        # Replacing a pending baseline is the moment the reviewed
-        # candidate becomes approved, so pinning its hash (printed
-        # by the pending verify run) is mandatory there; replacing
-        # an approved baseline keeps the pin optional.
-        if existing_pending and not args.expected_candidate_sha256:
-            parser.exit(2, "record refused: replacing a pending "
-                           "baseline requires "
+        # Every record pins the reviewed candidate's hash
+        # (printed by the pending verify run), pending or
+        # approved alike: an unpinned record would approve
+        # whatever screenshots happen to be in the results
+        # directory, reviewed or not.
+        if not args.expected_candidate_sha256:
+            parser.exit(2, "record refused: every record requires "
                            "--expected-candidate-sha256 from the "
                            "pending verify run\n")
     try:
@@ -1134,13 +1210,59 @@ def main():
                             if name in reference["snapshots"]]
                 missing = [name for name in NAMES
                            if name not in reference["snapshots"]]
+                if not missing:
+                    # A complete pending baseline has no excuse
+                    # for the warning downgrade: the full
+                    # comparison is possible, so verify fails
+                    # until pending_rerecord is removed (or the
+                    # candidate is adopted through record).
+                    raise ValueError(
+                        "pending baseline is complete "
+                        f"({len(NAMES)}/{len(NAMES)} entries); "
+                        "remove pending_rerecord for the full "
+                        "comparison or adopt the candidate "
+                        "through record")
+                candidate = args.results / "recorded-baseline.json"
+                # The candidate must never be the baseline
+                # itself (same resolved path, or a hard link to
+                # it): writing it would replace the pending
+                # baseline with an approved one, bypassing
+                # every record guard.
+                same_file = False
+                try:
+                    same_file = os.path.samefile(candidate,
+                                                 args.baseline)
+                except OSError:
+                    pass
+                if same_file or candidate.resolve() == \
+                        args.baseline.resolve():
+                    raise ValueError(
+                        "candidate path recorded-baseline.json is "
+                        "the baseline file itself; refusing to "
+                        "overwrite the pending baseline outside "
+                        "record")
                 drift = []
                 if existing:
                     drift = compare(actual, reference, names=existing, fail=False)
-                candidate = args.results / "recorded-baseline.json"
                 payload = candidate_payload(actual)
-                atomic_write_bytes(candidate, payload)
                 digest = hashlib.sha256(payload).hexdigest()
+                candidate_written = True
+                try:
+                    atomic_write_bytes(candidate, payload)
+                except (OSError, ValueError) as error:
+                    # The comparison already ran; a candidate
+                    # that cannot be written (read-only results
+                    # dir, a directory in its place) is an
+                    # explicit warning, not a verification
+                    # failure. The digest below still pins the
+                    # candidate for record.
+                    candidate_written = False
+                    print("::warning::candidate baseline could not "
+                          f"be written to {candidate}: {error}")
+                    print("warning: candidate baseline could not "
+                          f"be written to {candidate}: {error}; "
+                          "the pending comparison above still "
+                          "ran")
                 first = next(iter(actual["snapshots"].values()))
                 print("::warning::snapshot baseline pending re-record; "
                       f"compared {len(existing)}/{len(NAMES)} entries, "
@@ -1151,8 +1273,12 @@ def main():
                 print("warning: snapshot baseline pending re-record after redesign; "
                       f"device={first['device']} "
                       f"size={first['size'][0]}x{first['size'][1]}; "
-                      f"candidate written to {candidate} for visual review "
-                      f"(candidate-sha256={digest}; pin it with "
+                      + (f"candidate written to {candidate} for "
+                         "visual review "
+                         if candidate_written else
+                         f"candidate NOT written to {candidate} "
+                         "(see warning above) ")
+                      + f"(candidate-sha256={digest}; pin it with "
                       "--expected-candidate-sha256 when recording)")
             else:
                 compare(actual, reference)

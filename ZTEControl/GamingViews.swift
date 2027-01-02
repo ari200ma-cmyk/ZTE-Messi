@@ -12,6 +12,17 @@ private func gamingNumber(_ value: Double?) -> String {
     value.map(technicalNumber) ?? "—"
 }
 
+/// Arabic spoken form of a visible unit, so VoiceOver never
+/// hears a bare Latin abbreviation; the visible unit is unchanged.
+private func gamingSpokenUnit(_ unit: String) -> String {
+    switch unit {
+    case "ms": return "مللي ثانية"
+    case "Mbps": return "ميغابت في الثانية"
+    case "%": return "بالمئة"
+    default: return unit
+    }
+}
+
 private extension View {
     /// Inner tile inside a glowing card, matching the services rows.
     func gamingTile(tint: Color, selected: Bool = false) -> some View {
@@ -161,6 +172,25 @@ struct GamingHubView: View {
     }
 }
 
+/// Why a measurement is blocked right now, branch by branch;
+/// shared by the visible lock line and the disabled buttons'
+/// accessibility hints so both name the same actual reason.
+private func gamingLockReason(store: RouterStore, gaming: GamingStore) -> String? {
+    if gaming.busy { return gaming.activity.label + "؛ انتظر انتهاءه أو أوقفه." }
+    if store.probing { return "قياس آخر جارٍ الآن؛ انتظر انتهاءه." }
+    if store.ready { return nil }
+    if store.connected == nil { return "اتصل بالراوتر أولًا لبدء القياس." }
+    if !store.wifiAvailable { return "يلزم اتصال Wi-Fi بالراوتر لبدء القياس." }
+    if let reason = store.readOnlyReason {
+        return reason + "؛ يلزم تأكيد الجلسة لبدء القياس."
+    }
+    if !store.targetVerified {
+        return "لم يتأكد طراز الراوتر بعد؛ القياس مقفل حتى التأكيد."
+    }
+    if store.busy { return "عملية جارية الآن؛ انتظر انتهاءها لبدء القياس." }
+    return "بانتظار قراءة حديثة من الراوتر لبدء القياس."
+}
+
 /// Why a measurement button is disabled, in words, next to it:
 /// router gate, legacy probe, or the gaming activity in flight.
 private struct GamingLockReason: View {
@@ -175,21 +205,7 @@ private struct GamingLockReason: View {
                 .accessibilityIdentifier("gaming-lock-reason-" + suffix)
         }
     }
-    private var reason: String? {
-        if gaming.busy { return gaming.activity.label + "؛ انتظر انتهاءه أو أوقفه." }
-        if store.probing { return "قياس آخر جارٍ الآن؛ انتظر انتهاءه." }
-        if store.ready { return nil }
-        if store.connected == nil { return "اتصل بالراوتر أولًا لبدء القياس." }
-        if !store.wifiAvailable { return "يلزم اتصال Wi-Fi بالراوتر لبدء القياس." }
-        if let reason = store.readOnlyReason {
-            return reason + "؛ يلزم تأكيد الجلسة لبدء القياس."
-        }
-        if !store.targetVerified {
-            return "لم يتأكد طراز الراوتر بعد؛ القياس مقفل حتى التأكيد."
-        }
-        if store.busy { return "عملية جارية الآن؛ انتظر انتهاءها لبدء القياس." }
-        return "بانتظار قراءة حديثة من الراوتر لبدء القياس."
-    }
+    private var reason: String? { gamingLockReason(store: store, gaming: gaming) }
 }
 
 /// Scoped result message: success is green, information is blue,
@@ -276,7 +292,7 @@ private struct GamingStatsGrid: View {
             .overlay(RoundedRectangle(cornerRadius: 12)
                 .stroke(MessiDesign.cardBorder, lineWidth: 1))
             .accessibilityElement(children: .combine)
-            .accessibilityLabel("\(title): \(gamingNumber(value)) \(unit)")
+            .accessibilityLabel("\(title): \(messiBidiIsolate(gamingNumber(value))) \(gamingSpokenUnit(unit))")
             .accessibilityIdentifier(identifier + "-stat-" + slug)
     }
     private func countStat(_ slug: String, _ value: String, _ title: String) -> some View {
@@ -356,6 +372,8 @@ private struct GamingLivePing: View {
                     Text("البنق الآن: \(gamingNumber(value)) ms")
                         .font(.title3.bold().monospacedDigit())
                         .foregroundStyle(MessiDesign.accent)
+                        .accessibilityLabel("البنق الآن: " +
+                            messiBidiIsolate(gamingNumber(value)) + " مللي ثانية")
                 } else {
                     Text("آخر عينة: بلا رد (مهلة)")
                         .font(.title3.bold())
@@ -365,6 +383,8 @@ private struct GamingLivePing: View {
             Text(liveSummaryText(summary))
                 .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+                .accessibilityLabel(liveSummaryText(summary)
+                    .replacingOccurrences(of: " ms", with: " مللي ثانية"))
         }.accessibilityElement(children: .contain)
             .accessibilityIdentifier(identifier)
     }
@@ -395,6 +415,8 @@ private struct GamingDiagnosisCard: View {
                                      } ? .rightToLeft : .leftToRight)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityLabel(line.replacingOccurrences(
+                            of: " dBm", with: " ديسيبل ميلي واط"))
                 }
                 ForEach(Array(gaming.diagnosisLines.enumerated()), id: \.offset) { _, line in
                     Text("• " + line).font(.caption).foregroundStyle(.secondary)
@@ -440,6 +462,8 @@ private struct GamingDiscoverySection: View {
                     .frame(maxWidth: .infinity, minHeight: 50)
                     .buttonStyle(ApplyBandStyle(tint: MessiDesign.accent))
                     .disabled(!store.ready || store.probing || gaming.busy)
+                    .accessibilityHint(gamingLockReason(store: store, gaming: gaming)
+                        .map { "غير متاح الآن: " + $0 } ?? "")
                     .accessibilityIdentifier("gaming-discovery-start-\(suffix)")
                 if showLockReason {
                     GamingLockReason(store: store, gaming: gaming,
@@ -459,11 +483,28 @@ private struct GamingDiscoverySection: View {
                 Button { onSelect(row) } label: { discoveryRow(index, row) }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("gaming-discovery-row-\(suffix)-\(row.id)")
+                    .accessibilityLabel(discoverySpokenLabel(index, row))
                     .accessibilityHint("يفتح هذه اللعبة في قسم بنق الألعاب")
             }
             GamingDiagnosisCard(gaming: gaming, origins: [.discovery],
                                 suffix: "discovery-\(suffix)")
         }
+    }
+
+    /// Concise spoken label for the long discovery card: name,
+    /// destination type, and median only; the visible card and
+    /// its full statistics are unchanged.
+    private func discoverySpokenLabel(_ index: Int, _ row: DiscoveryResult) -> String {
+        var parts: [String] = [row.targetTitle, row.kindLabel]
+        if gaming.discoveryBestID == row.id { parts.append("الأفضل في هذا الاكتشاف") }
+        if row.measured {
+            parts.append(row.summary.median.map {
+                "الوسيط " + messiBidiIsolate(gamingNumber($0)) + " مللي ثانية"
+            } ?? "لا ردود")
+        } else {
+            parts.append("غير قابل للقياس")
+        }
+        return parts.joined(separator: "، ")
     }
 
     private func discoveryRow(_ index: Int, _ row: DiscoveryResult) -> some View {
@@ -475,7 +516,7 @@ private struct GamingDiscoverySection: View {
             } else {
                 HStack(spacing: 8) { rowHead(index, row, horizontal: true) }
             }
-            Text(row.kindLabel).font(.caption2).foregroundStyle(.secondary)
+            Text(messiBidiIsolate(row.kindLabel)).font(.caption2).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             if row.measured {
                 Text(discoveryStatsText(row))
@@ -503,14 +544,14 @@ private struct GamingDiscoverySection: View {
             Text(row.measured ? "\(index + 1)." : "—")
                 .font(.subheadline.bold().monospacedDigit())
                 .foregroundStyle(MessiDesign.accent)
-            Text(row.targetTitle).font(.subheadline.weight(.semibold))
+            Text(messiBidiIsolate(row.targetTitle)).font(.subheadline.weight(.semibold))
                 .fixedSize(horizontal: false, vertical: true)
         }
         if gaming.discoveryBestID == row.id {
             MessiStatusPill(text: "الأفضل في هذا الاكتشاف", tint: MessiDesign.accent)
         }
         if horizontal { Spacer(minLength: 0) }
-        MessiStatusPill(text: row.methodLabel, tint: MessiDesign.blue)
+        MessiStatusPill(text: messiBidiIsolate(row.methodLabel), tint: MessiDesign.blue)
     }
 }
 
@@ -637,6 +678,8 @@ struct GamingPingView: View {
             TextField("وصف التجربة، مثل: قرب النافذة", text: $label)
                 .textFieldStyle(.roundedBorder).disabled(gaming.busy)
                 .frame(minHeight: 44)
+                .accessibilityHint(gaming.busy
+                    ? gaming.activity.label + "؛ وصف التجربة مقفل حتى ينتهي" : "")
                 .accessibilityIdentifier("gaming-label")
                 .onChange(of: label) { [old = label] new in
                     if new.count > 40 { label = old }
@@ -649,6 +692,7 @@ struct GamingPingView: View {
             if gaming.activity == .ping, gaming.resultOrigin == .ping {
                 ProgressView(value: Double(gaming.samples.count),
                              total: Double(GamingCatalog.sampleCount))
+                    .environment(\.layoutDirection, .leftToRight)
                     .accessibilityLabel("تقدم قياس البنق")
                 GamingLivePing(samples: gaming.samples,
                                total: GamingCatalog.sampleCount,
@@ -666,6 +710,11 @@ struct GamingPingView: View {
                     .frame(maxWidth: .infinity, minHeight: 50)
                     .buttonStyle(ApplyBandStyle(tint: MessiDesign.accent))
                     .disabled(!canMeasure)
+                    .accessibilityHint(gamingLockReason(store: store, gaming: gaming)
+                        .map { "غير متاح الآن: " + $0 }
+                        ?? (target == nil
+                            ? "غير متاح: زر القياس مقفل حتى تُجلب عناوين الوسيط حيًا"
+                            : ""))
                     .accessibilityIdentifier("gaming-start")
                 if target == nil {
                     Text("زر القياس مقفل حتى تُجلب عناوين الوسيط حيًا.")
@@ -678,7 +727,7 @@ struct GamingPingView: View {
     @ViewBuilder private var resultSection: some View {
             if gaming.resultOrigin == .ping, !gaming.samples.isEmpty,
                let measured = gaming.resultTarget {
-                Text("نتيجة \(measured.title) — \(gaming.resultMethod.label)")
+                Text("نتيجة " + messiBidiIsolate(measured.title) + " — " + messiBidiIsolate(gaming.resultMethod.label))
                     .font(.subheadline.weight(.semibold))
                     .fixedSize(horizontal: false, vertical: true)
                 GamingStatsGrid(summary: gaming.summary,
@@ -711,6 +760,8 @@ struct GamingPingView: View {
             Button("تحديث عناوين الوسيط حيًا") { gaming.fetchRelays(for: game) }
                 .buttonStyle(.bordered).frame(minHeight: 44)
                 .disabled(gaming.busy || store.probing || !store.ready)
+                .accessibilityHint(gaming.busy || store.probing || !store.ready
+                    ? "غير متاح الآن: " + relayLockText : "")
                 .accessibilityIdentifier("gaming-fetch-relays")
             if gaming.busy || store.probing || !store.ready {
                 Text(relayLockText)
@@ -741,13 +792,13 @@ struct GamingPingView: View {
         if target.methods.count > 1 {
             Picker("نوع القياس", selection: $method) {
                 ForEach(target.methods, id: \.self) { Text($0.label).tag($0) }
-            }.pickerStyle(.segmented).frame(minHeight: 44)
+            }.pickerStyle(.segmented).controlSize(.large).frame(minHeight: 44)
                 .accessibilityIdentifier("gaming-method-picker")
         } else {
             // One possible method is a fact, not a choice.
             HStack(spacing: 8) {
                 Text("نوع القياس").font(.subheadline).foregroundStyle(.secondary)
-                MessiStatusPill(text: target.methods[0].label, tint: MessiDesign.blue)
+                MessiStatusPill(text: messiBidiIsolate(target.methods[0].label), tint: MessiDesign.blue)
                 Spacer(minLength: 0)
             }.frame(minHeight: 44)
                 .accessibilityElement(children: .contain)
@@ -757,7 +808,7 @@ struct GamingPingView: View {
 
     private func targetBadge(_ target: GamingTarget) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            MessiStatusPill(text: target.kind.label,
+            MessiStatusPill(text: messiBidiIsolate(target.kind.label),
                             tint: target.kind.isEstimate
                                 ? MessiDesign.warning : MessiDesign.accent)
             Text(target.endpointDescription(method: method)).font(.caption.monospacedDigit())
@@ -768,11 +819,11 @@ struct GamingPingView: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             if let region = target.region {
-                Text("المنطقة: \(region)").font(.caption).foregroundStyle(.secondary)
+                Text("المنطقة: " + messiBidiIsolate(region)).font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             if let type = target.serverTypeLabel {
-                Text("نوع الوجهة: \(type)").font(.caption2).foregroundStyle(.secondary)
+                Text("نوع الوجهة: " + messiBidiIsolate(type)).font(.caption2).foregroundStyle(.secondary)
             }
             if let source = target.sourceName {
                 Text(sourceText(target, source))
@@ -790,8 +841,8 @@ struct GamingPingView: View {
     }
 
     private func sourceText(_ target: GamingTarget, _ source: String) -> String {
-        let verified: String = target.verifiedAt.map { " · تحقق \($0)" } ?? ""
-        return "المصدر: " + source + verified
+        let verified: String = target.verifiedAt.map { " · تحقق " + messiBidiIsolate($0) } ?? ""
+        return "المصدر: " + messiBidiIsolate(source) + verified
     }
 
     private var currentRecord: GameRecord? {
@@ -869,6 +920,7 @@ struct GamingPingView: View {
                                         : Color.clear,
                                         in: RoundedRectangle(cornerRadius: 12))
                         }.buttonStyle(.plain)
+                            .accessibilityLabel(historySpokenLabel(row))
                             .accessibilityIdentifier("gaming-history-\(row.id.uuidString)")
                             .accessibilityAddTraits(row.id == current.id ? .isSelected : [])
                         Divider()
@@ -876,6 +928,8 @@ struct GamingPingView: View {
                     Button("حذف نتائج الجهاز", role: .destructive) {
                         showClear = true
                     }.frame(minHeight: 44).disabled(gaming.busy || store.probing)
+                        .accessibilityHint(gaming.busy || store.probing
+                            ? "غير متاح الآن: " + historyDeleteLockText : "")
                         .accessibilityIdentifier("gaming-history-delete")
                     if gaming.busy || store.probing {
                         Text(historyDeleteLockText)
@@ -903,9 +957,10 @@ struct GamingPingView: View {
         return "الوسيط \(gamingNumber(s.median)) · المتوسط \(gamingNumber(s.average)) · المئوي 95 \(gamingNumber(s.p95)) · التذبذب \(gamingNumber(s.jitter)) مللي ثانية · فقد الحزم \(gamingNumber(s.packetLossPercent))%"
     }
     private func recordName(_ record: GameRecord) -> String {
-        (record.label.isEmpty ? (record.serverTitle ?? record.kind.label)
-                              : record.label)
-            + " · " + record.date.formatted(date: .abbreviated, time: .shortened)
+        messiBidiIsolate(record.label.isEmpty
+            ? (record.serverTitle ?? record.kind.label) : record.label)
+            + " · " + messiBidiIsolate(
+                record.date.formatted(date: .abbreviated, time: .shortened))
     }
     private func recordTitle(_ record: GameRecord) -> String {
         var parts = [record.gameTitle, record.serverTitle,
@@ -913,7 +968,19 @@ struct GamingPingView: View {
                      ArabicCount.samples(record.samples.count)].compactMap { $0 }
         if let kind = record.targetKind { parts.append(kind.label) }
         if let city = record.cityTitle { parts.append(city) }
-        return parts.joined(separator: " · ")
+        return parts.map(messiBidiIsolate).joined(separator: " · ")
+    }
+    /// Concise spoken label for the long history card: name,
+    /// destination type, and median only; visible card unchanged.
+    private func historySpokenLabel(_ record: GameRecord) -> String {
+        let name: String = record.label.isEmpty
+            ? (record.serverTitle ?? record.gameTitle ?? record.kind.label)
+            : record.label
+        let median: String = record.summary.median.map {
+            "الوسيط " + messiBidiIsolate(gamingNumber($0)) + " مللي ثانية"
+        } ?? "لا ردود"
+        return [name, record.targetKind?.label ?? record.kind.label, median]
+            .joined(separator: "، ")
     }
 }
 
@@ -951,7 +1018,7 @@ struct GamingServersView: View {
                 ForEach(GamingCatalog.cloudflareNearest.methods, id: \.self) {
                     Text($0.label).tag($0)
                 }
-            }.pickerStyle(.segmented).frame(minHeight: 44)
+            }.pickerStyle(.segmented).controlSize(.large).frame(minHeight: 44)
                 .accessibilityIdentifier("servers-method-picker")
             Text(endpointText)
                 .font(.caption).foregroundStyle(.secondary)
@@ -976,6 +1043,7 @@ struct GamingServersView: View {
                 Button { selectedCity = city } label: { cityRow(city) }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("servers-city-" + city.rawValue)
+                    .accessibilityLabel(citySpokenLabel(city))
                     .accessibilityAddTraits(selectedCity == city ? .isSelected : [])
                     .accessibilityHint("يعرض تفاصيل نقطة هذه المدينة")
             }
@@ -994,13 +1062,15 @@ struct GamingServersView: View {
                 Button { onSelectEntry(entry) } label: { entryRow(entry) }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("servers-entry-" + entry.id)
+                    .accessibilityLabel(entrySpokenLabel(entry))
                     .accessibilityHint("يفتح هذه اللعبة في قسم بنق الألعاب")
             }
     }
 
     private var endpointText: String {
         method.explanation + " الوجهة: "
-            + GamingCatalog.cloudflareNearest.endpointDescription(method: method)
+            + messiBidiIsolate(
+                GamingCatalog.cloudflareNearest.endpointDescription(method: method))
     }
 
     private func fetchCS2IfNeeded() {
@@ -1014,6 +1084,7 @@ struct GamingServersView: View {
         if gaming.activity == .ping, gaming.resultOrigin == .servers {
             ProgressView(value: Double(gaming.samples.count),
                          total: Double(GamingCatalog.sampleCount))
+                .environment(\.layoutDirection, .leftToRight)
                 .accessibilityLabel("تقدم قياس الخادم")
             GamingLivePing(samples: gaming.samples,
                            total: GamingCatalog.sampleCount,
@@ -1025,7 +1096,7 @@ struct GamingServersView: View {
         GamingLockReason(store: store, gaming: gaming, suffix: "servers")
         if gaming.resultOrigin == .servers, !gaming.samples.isEmpty,
            let measured = gaming.resultTarget {
-            Text("نتيجة \(measured.title) — \(gaming.resultMethod.label)")
+            Text("نتيجة " + messiBidiIsolate(measured.title) + " — " + messiBidiIsolate(gaming.resultMethod.label))
                 .font(.subheadline.weight(.semibold))
                 .fixedSize(horizontal: false, vertical: true)
             GamingStatsGrid(summary: gaming.summary,
@@ -1037,6 +1108,19 @@ struct GamingServersView: View {
         GamingDiagnosisCard(gaming: gaming, origins: [.servers], suffix: "servers")
     }
 
+    /// Concise spoken labels for the long city/destination
+    /// cards: name and type only (no median exists before a
+    /// measurement); the visible cards are unchanged.
+    private func citySpokenLabel(_ city: GamingCity) -> String {
+        city.title + "، " + city.country + "، " +
+            (city.cloudflarePoP.map { "نقطة Cloudflare " + $0 }
+                ?? "لا نقطة Cloudflare")
+    }
+    private func entrySpokenLabel(_ entry: GameServerEntry) -> String {
+        (entry.gameValue?.title ?? entry.game) + "، " +
+            entry.serverTypeLabel + "، " + entryBadge(entry)
+    }
+
     private func cityRow(_ city: GamingCity) -> some View {
         HStack(alignment: .top, spacing: 10) {
             VStack(alignment: .leading, spacing: 3) {
@@ -1044,11 +1128,11 @@ struct GamingServersView: View {
                     .font(.subheadline.weight(.semibold))
                     .fixedSize(horizontal: false, vertical: true)
                 if let pop = city.cloudflarePoP {
-                    Text("توجد نقطة Cloudflare (\(pop))، وتُقاس فقط إن كانت الأقرب إليك")
+                    Text("توجد نقطة " + messiBidiIsolate("Cloudflare") + " (" + messiBidiIsolate(pop) + ")، وتُقاس فقط إن كانت الأقرب إليك")
                         .font(.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 } else {
-                    Text("لا نقطة Cloudflare في أبوظبي؛ الأقرب غالبًا دبي، ولا يُدّعى قياس أبوظبي")
+                    Text("لا نقطة " + messiBidiIsolate("Cloudflare") + " في أبوظبي؛ الأقرب غالبًا دبي، ولا يُدّعى قياس أبوظبي")
                         .font(.caption).foregroundStyle(MessiDesign.warning)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -1077,9 +1161,12 @@ struct GamingServersView: View {
 
     private func cityDetailText(_ city: GamingCity) -> String {
         guard let pop = city.cloudflarePoP else {
-            return "\(city.title): لا نقطة Cloudflare فيها، فأي قياس يذهب لأقرب نقطة أخرى ولا يمثل \(city.title)."
+            return "\(city.title): لا نقطة " + messiBidiIsolate("Cloudflare") +
+                " فيها، فأي قياس يذهب لأقرب نقطة أخرى ولا يمثل \(city.title)."
         }
-        return "\(city.title): توجد نقطة Cloudflare (\(pop))، لكن القياس يذهب دائمًا لأقرب نقطة إليك فعليًا وقد لا تكون \(city.title)."
+        return "\(city.title): توجد نقطة " + messiBidiIsolate("Cloudflare") +
+            " (" + messiBidiIsolate(pop) +
+            ")، لكن القياس يذهب دائمًا لأقرب نقطة إليك فعليًا وقد لا تكون \(city.title)."
     }
 
     private func entryRow(_ entry: GameServerEntry) -> some View {
@@ -1100,7 +1187,7 @@ struct GamingServersView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .textSelection(.enabled)
             }
-            Text("المصدر: \(entry.source) · تحقق \(entry.verifiedAt)")
+            Text("المصدر: " + messiBidiIsolate(entry.source) + " · تحقق " + messiBidiIsolate(entry.verifiedAt))
                 .font(.caption2).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             if !entry.note.isEmpty {
@@ -1118,12 +1205,14 @@ struct GamingServersView: View {
         } ?? ""
         let proto: String = entry.protocolName.map { " · \($0)" } ?? ""
         let port: String = entry.port.map { ":\($0)" } ?? ""
-        return entry.region + city + " · " + entry.serverTypeLabel + proto + port
+        return messiBidiIsolate(entry.region) + city + " · " +
+            messiBidiIsolate(entry.serverTypeLabel) +
+            messiBidiIsolate(proto + port)
     }
 
     @ViewBuilder private func entryHead(_ entry: GameServerEntry,
                                         horizontal: Bool) -> some View {
-        Text(entry.gameValue?.title ?? entry.game)
+        Text(messiBidiIsolate(entry.gameValue?.title ?? entry.game))
             .font(.subheadline.weight(.semibold))
             .fixedSize(horizontal: false, vertical: true)
         if horizontal { Spacer(minLength: 0) }
@@ -1156,6 +1245,8 @@ struct GamingServersView: View {
         }.buttonStyle(.bordered).controlSize(.large)
             .frame(maxWidth: .infinity, minHeight: 48)
             .disabled(!store.ready || store.probing || gaming.busy)
+            .accessibilityHint(gamingLockReason(store: store, gaming: gaming)
+                .map { "غير متاح الآن: " + $0 } ?? "")
             .accessibilityIdentifier(identifier ?? "servers-measure-\(target.id)")
     }
 }
@@ -1169,7 +1260,7 @@ struct GamingSpeedtestView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            MessiStatusPill(text: "المصدر: " + CloudflareSpeed.sourceLabel,
+            MessiStatusPill(text: "المصدر: " + messiBidiIsolate(CloudflareSpeed.sourceLabel),
                             tint: MessiDesign.orange)
             Text(CloudflareSpeed.disclaimer).font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -1178,6 +1269,7 @@ struct GamingSpeedtestView: View {
                 .fixedSize(horizontal: false, vertical: true)
             if gaming.activity == .speedtest {
                 ProgressView(value: gaming.speedProgress)
+                    .environment(\.layoutDirection, .leftToRight)
                     .accessibilityLabel("تقدم قياس السرعة")
                 Text(gaming.speedPhase).font(.caption)
                     .fixedSize(horizontal: false, vertical: true)
@@ -1191,6 +1283,8 @@ struct GamingSpeedtestView: View {
                     .frame(maxWidth: .infinity, minHeight: 50)
                     .buttonStyle(ApplyBandStyle(tint: MessiDesign.orange))
                     .disabled(!store.ready || store.probing || gaming.busy)
+                    .accessibilityHint(gamingLockReason(store: store, gaming: gaming)
+                        .map { "غير متاح الآن: " + $0 } ?? "")
                     .accessibilityIdentifier("speedtest-start")
                 GamingLockReason(store: store, gaming: gaming, suffix: "speed")
             }
@@ -1212,6 +1306,8 @@ struct GamingSpeedtestView: View {
                 }
                 Button("حذف سجل السرعة", role: .destructive) { showClear = true }
                     .frame(minHeight: 44).disabled(gaming.busy)
+                    .accessibilityHint(gaming.busy
+                        ? "غير متاح الآن: " + gaming.activity.label + "؛ الحذف مقفل حتى ينتهي" : "")
                     .accessibilityIdentifier("speedtest-clear")
                 if gaming.busy {
                     Text(gaming.activity.label + "؛ الحذف مقفل حتى ينتهي.")
@@ -1274,6 +1370,11 @@ struct GamingSpeedtestView: View {
             }
         }.frame(minHeight: 44)
             .accessibilityElement(children: .combine)
+            .accessibilityLabel("قياس سرعة " +
+                messiBidiIsolate(record.date.formatted(date: .abbreviated, time: .shortened)) +
+                "، تحميل " + messiBidiIsolate(gamingNumber(record.downloadMbps)) +
+                " ميغابت في الثانية، رفع " +
+                messiBidiIsolate(gamingNumber(record.uploadMbps)) + " ميغابت في الثانية")
             .accessibilityIdentifier("speedtest-record-\(record.id.uuidString)")
     }
 
@@ -1317,10 +1418,10 @@ struct GamingSpeedtestView: View {
 
     private func coloText(_ record: SpeedRecord) -> String {
         let city: String = record.cityTitle ?? "غير معروفة"
-        let colo: String = record.colo.map { " (\($0))" } ?? ""
+        let colo: String = record.colo.map { " (" + messiBidiIsolate($0) + ")" } ?? ""
         let date: String = record.date.formatted(date: .abbreviated,
                                                  time: .shortened)
-        return "نقطة Cloudflare الفعلية: " + city + colo + " · " + date
+        return "نقطة " + messiBidiIsolate("Cloudflare") + " الفعلية: " + city + colo + " · " + messiBidiIsolate(date)
     }
 
     @ViewBuilder private func statPair(
@@ -1355,7 +1456,7 @@ struct GamingSpeedtestView: View {
             .overlay(RoundedRectangle(cornerRadius: 12)
                 .stroke(MessiDesign.cardBorder, lineWidth: 1))
             .accessibilityElement(children: .combine)
-            .accessibilityLabel("\(title): \(gamingNumber(value)) \(unit)")
+            .accessibilityLabel("\(title): \(messiBidiIsolate(gamingNumber(value))) \(gamingSpokenUnit(unit))")
             .accessibilityIdentifier("speedtest-stat-" + slug)
     }
 }

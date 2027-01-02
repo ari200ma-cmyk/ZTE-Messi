@@ -1,5 +1,8 @@
 if not __debug__:
     raise SystemExit('verify gates must not run under PYTHONOPTIMIZE/-O: asserts would be stripped')
+import sys as _sys_argv
+if len(_sys_argv.argv) != 1:
+    raise SystemExit('usage: verify_project.py (no arguments)')
 """Structural check only; run Swift checks and xcodebuild on macOS."""
 from pathlib import Path
 import re, plistlib, json, xml.etree.ElementTree as ET, hashlib
@@ -7,21 +10,21 @@ root=Path(__file__).resolve().parents[1]
 # Fail early if the README headline drifts from the shipped version.
 with (root/'ZTEControl/Info.plist').open('rb') as f:
     _info=plistlib.load(f)
-_readme_head=(root/'README.md').read_text().splitlines()[0]
+_readme_head=(root/'README.md').read_text(encoding='utf-8').splitlines()[0]
 assert _readme_head.startswith(f"# ZTE Messi {_info['CFBundleShortVersionString']} ({_info['CFBundleVersion']})"),_readme_head
 # Dashboard UI version must match Info.plist everywhere it is written
 # literally: the design-token comment and the review IPA name in README.
 _version=_info['CFBundleShortVersionString']; _build=_info['CFBundleVersion']
-_design_head=(root/'ZTEControl/MessiDesign.swift').read_text().splitlines()[:60]
+_design_head=(root/'ZTEControl/MessiDesign.swift').read_text(encoding='utf-8').splitlines()[:60]
 assert any(f"{_version} dashboard" in line for line in _design_head),(
     f"Dashboard UI version mismatch: expected {_version}, found design comment {_design_head}")
-_readme=(root/'README.md').read_text()
+_readme=(root/'README.md').read_text(encoding='utf-8')
 assert f"zte-Messi-{_version}-build{_build}-review.ipa" in _readme,(
     f"Dashboard UI version mismatch: expected {_version} build {_build} IPA name in README")
-api=(root/'ZTEControl/RouterAPI.swift').read_text()
-ui=(root/'ZTEControl/ZTEControlApp.swift').read_text()
-profile=(root/'ZTEControl/Profiles.swift').read_text()
-pbx=(root/'ZTEControl.xcodeproj/project.pbxproj').read_text()
+api=(root/'ZTEControl/RouterAPI.swift').read_text(encoding='utf-8')
+ui=(root/'ZTEControl/ZTEControlApp.swift').read_text(encoding='utf-8')
+profile=(root/'ZTEControl/Profiles.swift').read_text(encoding='utf-8')
+pbx=(root/'ZTEControl.xcodeproj/project.pbxproj').read_text(encoding='utf-8')
 definitions=set(re.findall(r'^\s*([A-F0-9]{24}) =',pbx,re.M))
 references=set(re.findall(r'\b[A-F0-9]{24}\b',pbx))
 assert references==definitions,(references-definitions,definitions-references)
@@ -75,7 +78,7 @@ with (root/'ZTEControl/Info.plist').open('rb') as f:
     info=plistlib.load(f)
 assert 'NSLocalNetworkUsageDescription' in info and info['CFBundleDisplayName']=='zte Messi'
 ET.parse(root/'ZTEControl.xcodeproj/xcshareddata/xcschemes/ZTEControl.xcscheme')
-for asset in root.rglob('Contents.json'): json.loads(asset.read_text())
+for asset in root.rglob('Contents.json'): json.loads(asset.read_text(encoding='utf-8'))
 for field in ['BAND_SELECT','WAN_PERFORM_NR5G_BAND_LOCK','lte_band_mask','nr5g_band_mask','LD','SHA256','stok','AD']:
     assert field in api,field
 mask=int(re.search(r'lteAutoMask: UInt64 = (0x[0-9A-F]+)',api).group(1),16)
@@ -101,12 +104,12 @@ assert '3.3–4.2 GHz' in api and '3.3–3.8 GHz' in api
 assert 'kSecAttrAccessibleWhenUnlockedThisDeviceOnly' in profile
 assert 'config.allowsCellularAccess = false' in api
 assert 'completionHandler(nil)' in api
-assert all('WKWebView' not in p.read_text() for p in (root/'ZTEControl').glob('*.swift'))
+assert all('WKWebView' not in p.read_text(encoding='utf-8') for p in (root/'ZTEControl').glob('*.swift'))
 assert 'struct RadioSnapshot' in api and 'case active, waiting, single, unknown' in api
 assert 'net_select' in api and 'Z5g_rsrq' in api
 assert 'loginViaGET' not in api and '"goformId":"LOGIN"' in api and 'isLogin: true' in api
-assert 'NSAllowsLocalNetworking' in (root/'ZTEControl/Info.plist').read_text()
-assert 'NSAllowsArbitraryLoads' not in (root/'ZTEControl/Info.plist').read_text()
+assert 'NSAllowsLocalNetworking' in (root/'ZTEControl/Info.plist').read_text(encoding='utf-8')
+assert 'NSAllowsArbitraryLoads' not in (root/'ZTEControl/Info.plist').read_text(encoding='utf-8')
 assert 'loginfo' in api.split('static let statusFields',1)[1].split('\n',1)[0]
 assert 'md5(md5(inner + firmware) + rd)' in api and 'tokenAlgorithm' not in api
 assert 'read("RD",multiData:false)' in api
@@ -125,28 +128,28 @@ assert 'await recoverAndRefresh(current,original:original)' in _nosession
 assert _nosession.index('recoverAndRefresh') < _nosession.index('await endSession(current,expired:true)')
 assert readback.count('await recoverAndRefresh(current,original:original)') == 2
 assert 'interruptReading()' in readback and 'await refreshStatus(current)' in profile.split('func changeCombined',1)[1].split('private func recordTelemetry',1)[0]
-assert 'try await verifyRecoveryBoundary()' in (root/'Tests/ProtocolChecks.swift').read_text()
+assert 'try await verifyRecoveryBoundary()' in (root/'Tests/ProtocolChecks.swift').read_text(encoding='utf-8')
 section=profile.split('func changeCombined',1)[1]
 assert section.index('RouterProtocol.lteMask') < section.index('current.setLTE')
 assert section.index('RouterProtocol.nrMask') < section.index('current.setLTE') < section.index('current.setNR')
 assert 'modeBlocksDual' in section
-diag=(root/'Diagnostics/Router_ReadOnly_Diagnostic.js').read_text()
+diag=(root/'Diagnostics/Router_ReadOnly_Diagnostic.js').read_text(encoding='utf-8')
 assert 'method:"GET"' in diag and 'redirect:"error"' in diag
 assert 'goform_set_cmd_process' not in diag
 assert 'https://' not in diag
 
-swift_checks=(root/'Tests/ProtocolChecks.swift').read_text()
+swift_checks=(root/'Tests/ProtocolChecks.swift').read_text(encoding='utf-8')
 expected_hash=hashlib.sha256((hashlib.sha256(b'test-password').hexdigest().upper()+'TEST-CHALLENGE').encode()).hexdigest().upper()
 expected_ad=hashlib.md5((hashlib.md5(b'AB').hexdigest()+'C').encode()).hexdigest()
 assert expected_hash in swift_checks and expected_ad in swift_checks
 # iOS 16.0 target: presentationBackground (16.4) only behind availability.
-_design=(root/'ZTEControl/MessiDesign.swift').read_text()
+_design=(root/'ZTEControl/MessiDesign.swift').read_text(encoding='utf-8')
 assert '#available(iOS 16.4, *)' in _design and _design.count('presentationBackground(.clear)') == 1
 assert 'clearPresentationBackground()' in _design
 # Drafts are not seeded; cells open on neighbors; fixture Wi-Fi is on.
-_dashboard=(root/'ZTEControl/DashboardView.swift').read_text()
+_dashboard=(root/'ZTEControl/DashboardView.swift').read_text(encoding='utf-8')
 assert 'seedDraft' not in _dashboard and 'seedDraftFromConfigured' not in ui
-assert 'initialSection:Int = 1' in (root/'ZTEControl/RadioViews.swift').read_text()
+assert 'initialSection:Int = 1' in (root/'ZTEControl/RadioViews.swift').read_text(encoding='utf-8')
 assert 'wifiAvailable = true' in profile
 # --- Scheme, assets, target-phase and group-path pins ---
 # Parse pbx objects once: id -> fields (quoted values unquoted,
@@ -196,7 +199,7 @@ for _entry in _build_entries:
 # Every filename named in a Contents.json exists beside it, and
 # the 1024 app icon really is 1024x1024 (PNG IHDR).
 for _contents_path in sorted(root.rglob('Contents.json')):
-    _contents = json.loads(_contents_path.read_text())
+    _contents = json.loads(_contents_path.read_text(encoding='utf-8'))
     for _image in _contents.get('images', []):
         _filename = _image.get('filename')
         if not _filename:
@@ -343,9 +346,9 @@ def _strip_swift(text, blank_strings):
             out.append(text[i]); i += 1
     return ''.join(out)
 def _nc(name):
-    return _strip_swift((root/'ZTEControl'/name).read_text(), False)
+    return _strip_swift((root/'ZTEControl'/name).read_text(encoding='utf-8'), False)
 def _code_only(name):
-    return _strip_swift((root/'ZTEControl'/name).read_text(), True)
+    return _strip_swift((root/'ZTEControl'/name).read_text(encoding='utf-8'), True)
 _api_nc, _ui_nc, _profile_nc = (_nc('RouterAPI.swift'),
                                _nc('ZTEControlApp.swift'),
                                _nc('Profiles.swift'))
@@ -392,7 +395,7 @@ assert _api_code.count('config.allowsCellularAccess = false') == 1
 assert _api_code.count('completionHandler(nil)') >= 1
 for _swift_path in sorted((root/'ZTEControl').glob('*.swift')):
     assert 'WKWebView' not in _strip_swift(
-        _swift_path.read_text(), True), _swift_path.name
+        _swift_path.read_text(encoding='utf-8'), True), _swift_path.name
 assert _api_code.count('struct RadioSnapshot') == 1
 assert _api_code.count('case active, waiting, single, unknown') == 1
 assert _api_nc.count('net_select') >= 1 and _api_nc.count('Z5g_rsrq') >= 1
@@ -482,7 +485,7 @@ assert _readback_nc.count('interruptReading()') >= 1
 assert 'await refreshStatus(current)' in _profile_nc.split(
     'func changeCombined', 1)[1].split('private func recordTelemetry', 1)[0]
 _checks_nc = _strip_swift(
-    (root/'Tests/ProtocolChecks.swift').read_text(), False)
+    (root/'Tests/ProtocolChecks.swift').read_text(encoding='utf-8'), False)
 assert _checks_nc.count('try await verifyRecoveryBoundary()') >= 1
 _section_nc = _profile_nc.split('func changeCombined', 1)[1]
 assert _section_nc.index('RouterProtocol.lteMask') < \
@@ -724,7 +727,7 @@ assert _action_configs == {
     'ProfileAction': 'Release', 'AnalyzeAction': 'Debug',
     'ArchiveAction': 'Release'}, _action_configs
 _scheme_text = (root/'ZTEControl.xcodeproj/xcshareddata/xcschemes/'
-                'ZTEControl.xcscheme').read_text()
+                'ZTEControl.xcscheme').read_text(encoding='utf-8')
 for _forbidden in ('SkippedTests', 'SelectedTests', 'TestPlanReference',
                    'CommandLineArguments', 'EnvironmentVariables',
                    'AdditionalOptions', 'MacroExpansion'):
@@ -736,7 +739,7 @@ print('PASS: project, scheme and disk whitelists; no escaping paths')
 # its content, so a secret reaching only the file is caught.
 # The mock's own assertion count has a floor so it cannot be
 # hollowed out.
-_mock = (root/'Tests/diagnostic_mock_test.cjs').read_text()
+_mock = (root/'Tests/diagnostic_mock_test.cjs').read_text(encoding='utf-8')
 assert len(re.findall(r'\bassert(?:\.\w+)?\s*\(', _mock)) >= 11, \
     'diagnostic mock assertions hollowed out'
 import subprocess as _subprocess
