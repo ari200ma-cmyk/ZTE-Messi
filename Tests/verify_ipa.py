@@ -148,14 +148,34 @@ with zipfile.ZipFile(path) as archive:
         {k for k in source_plist if k.startswith("NS")}, sorted(plist)
     assert plist["NSLocalNetworkUsageDescription"] == \
         source_plist["NSLocalNetworkUsageDescription"]
-    # Bundle Info.plist keys: source keys plus the generated keys
-    # Xcode adds, nothing else.
-    assert set(plist) <= set(source_plist) | {
-        "BuildMachineOSBuild", "CFBundleIconName", "CFBundleIcons",
-        "CFBundleSupportedPlatforms", "DTCompiler", "DTPlatformBuild",
-        "DTPlatformName", "DTPlatformVersion", "DTSDKBuild",
-        "DTSDKName", "DTXcode", "DTXcodeBuild", "MinimumOSVersion",
-        "UIDeviceFamily"}, sorted(set(plist) - set(source_plist))
+    # Bundle Info.plist keys: source keys plus exactly the
+    # generated keys Xcode/actool add, nothing else and none
+    # missing. The generated set is pinned from every shipped
+    # IPA (0.7.8-0.8.8): CFBundleIcons~ipad and
+    # UIRequiredDeviceCapabilities are generated on every build
+    # (omitting them failed build 66 at this gate), while
+    # CFBundleIconName exists only nested inside CFBundleIcons,
+    # never at top level.
+    generated_keys = {
+        "BuildMachineOSBuild", "CFBundleIcons",
+        "CFBundleIcons~ipad", "CFBundleSupportedPlatforms",
+        "DTCompiler", "DTPlatformBuild", "DTPlatformName",
+        "DTPlatformVersion", "DTSDKBuild", "DTSDKName",
+        "DTXcode", "DTXcodeBuild", "MinimumOSVersion",
+        "UIDeviceFamily", "UIRequiredDeviceCapabilities"}
+    assert set(plist) == set(source_plist) | generated_keys, \
+        sorted(set(plist) ^ (set(source_plist) | generated_keys))
+    # Generated icon/capability values are pinned, not merely
+    # allowed: they name the loose icons checked above and the
+    # arm64-only binary checked below.
+    assert plist["CFBundleIcons"] == {"CFBundlePrimaryIcon": {
+        "CFBundleIconFiles": ["AppIcon60x60"],
+        "CFBundleIconName": "AppIcon"}}, plist["CFBundleIcons"]
+    assert plist["CFBundleIcons~ipad"] == {"CFBundlePrimaryIcon": {
+        "CFBundleIconFiles": ["AppIcon60x60", "AppIcon76x76"]}}, \
+        plist["CFBundleIcons~ipad"]
+    assert plist["UIRequiredDeviceCapabilities"] == ["arm64"], \
+        plist["UIRequiredDeviceCapabilities"]
     for key, value in source_plist.items():
         if isinstance(value, str) and value.startswith("$("):
             continue
@@ -284,7 +304,7 @@ report = f"""### zte Messi {version} ({build}) — IPA file inspection only
 - This script inspected only the IPA file passed to it; it did not run project, protocol, transport, model, command-fixture or UI tests, and it does not report their results
 - Checked: filename matches the expected review artifact name; archive integrity (`testzip`), no duplicate or case-duplicate entries, entries confined to the whitelisted `Payload/ZTEControl.app/` tree with no `..` path components, no symlinks, and no `_CodeSignature/`, provisioning profile, entitlements, certificate, key or Swift-source entries anywhere in the archive
 - Checked ATS in `Info.plist`: arbitrary loads not allowed, local networking explicitly allowed, no ATS exception domains
-- Checked `Info.plist`: bundle identifier, display name, version/build matching the source plist, `iPhoneOS` platform, iPhone device family, minimum OS 16.0, local-network usage description, executable name, and presence of `Assets.car`, a `GameServers.json` identical to the source catalog, and a privacy manifest identical to the source
+- Checked `Info.plist`: bundle identifier, display name, version/build matching the source plist, `iPhoneOS` platform, iPhone device family, minimum OS 16.0, local-network usage description, executable name, exactly the source keys plus the pinned Xcode/actool generated keys (`CFBundleIcons`/`CFBundleIcons~ipad` naming the loose icons, `UIRequiredDeviceCapabilities` arm64-only, DT/build stamps present), and presence of `Assets.car`, a `GameServers.json` identical to the source catalog, and a privacy manifest identical to the source
 - Checked the executable: execute permission bit, arm64 Mach-O executable header, whitelisted load commands with iOS as the sole build-version platform and minimum OS 16.0 in the binary, exactly one `__TEXT` segment whose file range lies inside the executable with the `LC_MAIN` entry offset inside it, non-empty `Assets.car` and `PkgInfo` (PkgInfo content not pinned), loose `AppIcon60x60@2x.png`/`AppIcon76x76@2x~ipad.png` present as PNGs at 120x120/152x152, no duplicate plist keys (entity-decoded, XML or binary) or duplicate JSON keys in the bundle catalog, no other Mach-O binary in the bundle, and absence of the simulator fixture arguments (derived from the app code) and `DO-NOT-SAVE` marker in every bundle file
 - No live device or router test was performed by this script
 - SHA-256 `{hashlib.sha256(path.read_bytes()).hexdigest()}`

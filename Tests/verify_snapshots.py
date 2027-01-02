@@ -1829,12 +1829,32 @@ with tempfile.TemporaryDirectory() as tmp:
     tmp = Path(tmp)
     _source_plist = _plistlib.loads(
         (root / "ZTEControl/Info.plist").read_bytes())
+    # Mirror the real bundled plist exactly: source keys plus
+    # every generated key Xcode/actool add (values as in the
+    # shipped 0.8.8 IPA), so verify_ipa's generated-key gate is
+    # exercised here instead of first failing on macOS (build
+    # 66: CFBundleIcons~ipad/UIRequiredDeviceCapabilities were
+    # absent from this fixture and from the gate's allowlist).
     _bundle_plist = dict(
         _source_plist,
         CFBundleExecutable="ZTEControl",
         CFBundleIdentifier="com.nasser.ztecontrol",
+        CFBundleName="ZTEControl",
+        BuildMachineOSBuild="25A000",
+        CFBundleIcons={"CFBundlePrimaryIcon": {
+            "CFBundleIconFiles": ["AppIcon60x60"],
+            "CFBundleIconName": "AppIcon"}},
+        **{"CFBundleIcons~ipad": {"CFBundlePrimaryIcon": {
+            "CFBundleIconFiles": ["AppIcon60x60",
+                                  "AppIcon76x76"]}}},
         CFBundleSupportedPlatforms=["iPhoneOS"],
-        UIDeviceFamily=[1], MinimumOSVersion="16.0")
+        DTCompiler="com.apple.compilers.llvm.clang.1_0",
+        DTPlatformBuild="25A000", DTPlatformName="iphoneos",
+        DTPlatformVersion="26.0", DTSDKBuild="25A000",
+        DTSDKName="iphoneos26.0", DTXcode="2600",
+        DTXcodeBuild="17A000",
+        UIDeviceFamily=[1], MinimumOSVersion="16.0",
+        UIRequiredDeviceCapabilities=["arm64"])
 
     def _macho(text_off=0, text_size=None, entryoff=100,
                segname=b"__TEXT"):
@@ -1908,6 +1928,12 @@ with tempfile.TemporaryDirectory() as tmp:
     _run = _verify_ipa(_ipa("good"))
     assert _run.returncode == 0, (_run.returncode, _run.stderr)
     _app = "Payload/ZTEControl.app/"
+
+    def _plist_variant(drop=(), **changes):
+        variant = dict(_bundle_plist, **changes)
+        for key in drop:
+            variant.pop(key, None)
+        return _plistlib.dumps(variant, fmt=_plistlib.FMT_BINARY)
     _bad_ipas = {
         "no-text": {_app + "ZTEControl": _macho(segname=b"__DATA")},
         "text-outside": {_app + "ZTEControl":
@@ -1925,6 +1951,18 @@ with tempfile.TemporaryDirectory() as tmp:
         "dup-plist-key": {_app + "Info.plist": _xml_dup},
         "dup-json-key": {_app + "GameServers.json":
                          b'{"schemaVersion": 1, "schemaVersion": 1}'},
+        "missing-generated-key": {_app + "Info.plist":
+            _plist_variant(drop=("CFBundleIcons~ipad",))},
+        "missing-capabilities": {_app + "Info.plist":
+            _plist_variant(drop=("UIRequiredDeviceCapabilities",))},
+        "extra-plist-key": {_app + "Info.plist":
+            _plist_variant(CFBundleIconName="AppIcon")},
+        "wrong-icon-dict": {_app + "Info.plist":
+            _plist_variant(CFBundleIcons={"CFBundlePrimaryIcon": {
+                "CFBundleIconFiles": ["AppIcon60x60"]}})},
+        "wrong-capabilities": {_app + "Info.plist":
+            _plist_variant(
+                UIRequiredDeviceCapabilities=["arm64", "telephony"])},
     }
     for _label, _overrides in _bad_ipas.items():
         _run = _verify_ipa(_ipa(_label, **_overrides))
