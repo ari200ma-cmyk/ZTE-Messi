@@ -41,7 +41,7 @@ struct DiagnosticReportView: View {
                         Label("مشاركة تقرير منقّح",systemImage:"square.and.arrow.up").frame(minHeight:44)
                     }.accessibilityIdentifier("share-diagnostic-report")
                     Text("يتضمن التقرير نوع العملية والوقت والنتيجة فقط.").font(.caption).foregroundStyle(.secondary)
-                }.frame(minHeight:44).font(.subheadline)
+                }.frame(minHeight:44).font(.subheadline).accessibilityIdentifier("diagnostic-history-disclosure")
             }
         }.surface(tint:MessiDesign.accent)
     }
@@ -88,7 +88,7 @@ struct GamingCenterView: View {
     var body: some View {
         ScrollView {
             VStack(spacing:14) {
-                TrafficCard(meter:store.traffic,fresh:store.readingFresh,measuring:store.gamingBusy || store.probing,titleIdentifier:"gaming-traffic-title",lockedIdentifier:"gaming-traffic-fast-locked",reset:store.resetPeaks)
+                TrafficCard(meter:store.traffic,fresh:store.readingFresh,measuring:store.gamingBusy || store.probing,titleIdentifier:"gaming-traffic-title",lockedIdentifier:"gaming-traffic-fast-locked",resetIdentifier:"gaming-traffic-reset",fastIdentifier:"gaming-traffic-fast",reset:store.resetPeaks)
                 GamingHubView(store:store,initialSection:initialSection)
             }.padding(.horizontal,16).padding(.top,8).padding(.bottom,32)
         }.navigationTitle("السرعة والألعاب").background(MessiDesign.canvas)
@@ -203,7 +203,9 @@ struct AimingView: View {
                     ForEach([10,30,60],id:\.self) { Text("\($0) ث").tag($0) }
                 }.pickerStyle(.segmented).frame(minHeight:44)
                     .accessibilityLabel("نافذة القياس")
+                    .accessibilityIdentifier("aim-window-picker")
                 Toggle("إظهار الحوامل الثانوية",isOn:$secondaries).frame(minHeight:44)
+                    .accessibilityIdentifier("aim-secondaries-toggle")
                 if DashboardFixture.enabled {
                     Text("معاينة محلية · بيانات تجريبية").font(.caption).foregroundStyle(.secondary)
                 }
@@ -450,7 +452,7 @@ struct NeighborControls: View {
                     Spacer()
                     Button { store.finishScan() } label: {
                         Text("إيقاف").frame(minWidth:44,minHeight:44).contentShape(Rectangle())
-                    }
+                    }.accessibilityIdentifier("neighbor-scan-stop")
                 }
             } else {
                 Button("قراءة الجوار (18 ثانية)") { store.startScan() }
@@ -535,6 +537,7 @@ struct CellsView: View {
                     Text("السجل").tag(2).accessibilityIdentifier("cells-list-history")
                 }.pickerStyle(.segmented).frame(minHeight:44)
                     .accessibilityLabel("القائمة")
+                    .accessibilityIdentifier("cells-list-picker")
                 if section == 2 || section == 3 {
                     Text("نوع السجل").font(.subheadline.weight(.semibold))
                         .accessibilityAddTraits(.isHeader)
@@ -550,12 +553,12 @@ struct CellsView: View {
                         ForEach(metricOptions,id:\.self) {
                             Text($0.rawValue).tag($0)
                         }
-                    }.pickerStyle(.menu).frame(minHeight:44).accessibilityLabel("الإشارة")
+                    }.pickerStyle(.menu).frame(minHeight:44).accessibilityLabel("الإشارة").accessibilityIdentifier("cells-metric-picker")
                     if section > 0 {
                         Picker("الترتيب",selection:$recentFirst) {
                             Text("أقوى إشارة").tag(false)
                             Text("الأحدث").tag(true)
-                        }.pickerStyle(.menu).frame(minHeight:44).accessibilityLabel("الترتيب")
+                        }.pickerStyle(.menu).frame(minHeight:44).accessibilityLabel("الترتيب").accessibilityIdentifier("cells-sort-picker")
                     }
                 }.onChange(of:section) { value in
                     if (value == 1 || value == 3) && metric != .rsrp && metric != .rsrq { metric = .rsrp }
@@ -564,7 +567,7 @@ struct CellsView: View {
                     // with no visible way to clear it.
                     if value == 1 && generation == 5 { generation = 0 }
                 }
-                Toggle("إخفاء الخلايا دون " + metric.rawValue,isOn:$onlyMeasured).font(.subheadline).frame(minHeight:44)
+                Toggle("إخفاء الخلايا دون " + metric.rawValue,isOn:$onlyMeasured).font(.subheadline).frame(minHeight:44).accessibilityIdentifier("cells-only-measured-toggle")
                 if section == 1 {
                     NeighborControls(store:store).surface(tint:MessiDesign.nr)
                     if store.scanUntil != nil || store.scanEvidenceFresh {
@@ -579,7 +582,7 @@ struct CellsView: View {
                         pending = AdvancedRequest(router:id,epoch:store.epoch,command:.lteCell(0,0,true))
                     } label: {
                         Text("إلغاء قفل 4G").frame(minHeight:44).contentShape(Rectangle())
-                    }.disabled(!store.canApply)
+                    }.disabled(!store.canApply).accessibilityIdentifier("cells-unlock-4g")
                     if !store.advancedResult.isEmpty { Text(store.advancedResult).font(.footnote) }
                     if let command = store.lastAdvancedCommand { Text(command.readback(store.fields)).font(.caption) }
                 }
@@ -659,17 +662,17 @@ struct CellsView: View {
     private var filterChips: some View {
         ScrollView(.horizontal,showsIndicators:false) {
             HStack(spacing:8) {
-                chip("الكل",generation == 0,spoken:"تصفية الجيل: الكل") { generation = 0 }
-                if section != 1 { chip("5G",generation == 5,spoken:"تصفية الجيل: 5G") { generation = 5 } }
-                chip("4G",generation == 4,spoken:"تصفية الجيل: 4G") { generation = 4 }
-                chip("أفضل تغطية",metric == .rsrp && !recentFirst,spoken:"الترتيب: أفضل تغطية") { metric = .rsrp; recentFirst = false }
-                chip("أقل تشويش",(metric == .sinr || metric == .rsrq) && !recentFirst,spoken:"الترتيب: أقل تشويش") {
+                chip("الكل",generation == 0,spoken:"تصفية الجيل: الكل",identifier:"cells-filter-all") { generation = 0 }
+                if section != 1 { chip("5G",generation == 5,spoken:"تصفية الجيل: 5G",identifier:"cells-filter-5g") { generation = 5 } }
+                chip("4G",generation == 4,spoken:"تصفية الجيل: 4G",identifier:"cells-filter-4g") { generation = 4 }
+                chip("أفضل تغطية",metric == .rsrp && !recentFirst,spoken:"الترتيب: أفضل تغطية",identifier:"cells-filter-best-coverage") { metric = .rsrp; recentFirst = false }
+                chip("أقل تشويش",(metric == .sinr || metric == .rsrq) && !recentFirst,spoken:"الترتيب: أقل تشويش",identifier:"cells-filter-least-noise") {
                     metric = (section == 1 || section == 3) ? .rsrq : .sinr; recentFirst = false
                 }
             }.padding(.vertical,2)
         }
     }
-    private func chip(_ title:String,_ selected:Bool,spoken:String,_ action:@escaping () -> Void) -> some View {
+    private func chip(_ title:String,_ selected:Bool,spoken:String,identifier:String,_ action:@escaping () -> Void) -> some View {
         Button(action:action) {
             HStack(spacing:4) {
                 if selected { Image(systemName:"checkmark").font(.caption.bold()).accessibilityHidden(true) }
@@ -679,6 +682,7 @@ struct CellsView: View {
                 .background(selected ? MessiDesign.accent : MessiDesign.tile,in:Capsule())
                 .overlay(Capsule().stroke(selected ? Color.white.opacity(0.6) : MessiDesign.cardBorder,lineWidth:1))
         }.buttonStyle(.plain).accessibilityLabel(spoken)
+            .accessibilityIdentifier(identifier)
             .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
@@ -788,6 +792,7 @@ struct CellsView: View {
                         .frame(maxWidth:.infinity,minHeight:46)
                 }.buttonStyle(.bordered).tint(tint)
                     .accessibilityLabel("قفل الخلية PCI \(p) قناة \(ch)")
+                    .accessibilityIdentifier("cell-lock-\(row.id)")
                     .disabled(!store.canApply || (p == 0 && ch == 0) || (section == 1 && !store.canLockNeighbor(row.id)))
             } else if row.generation == 5 {
                 Text(store.capabilities.nrCell ? "قفل 5G من خدمات ← قفل الخلية"

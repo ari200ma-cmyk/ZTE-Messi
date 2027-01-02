@@ -252,9 +252,11 @@ struct DashboardView: View {
                     Button("اتصال بـ " + profile.name) { Task { await store.connect(profile) } }
                         .buttonStyle(.borderedProminent).controlSize(.large).tint(MessiDesign.accent).foregroundStyle(.black)
                         .frame(minHeight:44)
+                        .accessibilityIdentifier("home-connect-\(profile.id.uuidString)")
                 }
                 Button("الأجهزة والإعدادات") { store.tab = MessiTab.settings.rawValue }
                     .buttonStyle(.bordered).frame(minHeight:44)
+                    .accessibilityIdentifier("home-devices-settings")
             }
         }.glowCard(tint:fresh ? MessiDesign.accent : MessiDesign.warning)
     }
@@ -359,7 +361,7 @@ struct DashboardView: View {
         } label: {
             HStack(spacing:4) {
                 if selected { Image(systemName:"checkmark").font(.caption.bold()).accessibilityHidden(true) }
-                Text(title).font(.subheadline.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.7)
+                Text(title).font(.subheadline.weight(.semibold)).lineLimit(2).multilineTextAlignment(.center).minimumScaleFactor(0.7)
             }.foregroundStyle(selected ? Color.black : Color.white)
                 .frame(maxWidth:.infinity,minHeight:46)
                 .background {
@@ -409,6 +411,7 @@ struct DashboardView: View {
                 bandGrid(nr:false,extras:true).padding(.top,10)
                 bandGrid(nr:true,extras:true).padding(.top,10)
             }.frame(minHeight:44).font(.subheadline.weight(.medium)).tint(MessiDesign.accent)
+                .accessibilityIdentifier("home-extra-bands")
             if draft.nr.values.contains(40) {
                 Label("اخترت n40 ودعم الفيرموير لقفلها غير مؤكد.",systemImage:"exclamationmark.triangle")
                     .font(.caption.weight(.semibold)).foregroundStyle(MessiDesign.warning)
@@ -429,6 +432,9 @@ struct DashboardView: View {
             }
             if let readiness = bandReadiness {
                 Text(readiness).font(.caption).foregroundStyle(Color.orange)
+            }
+            if !(draft.lte.valid || draft.nr.valid) {
+                Text("اختر ترددًا أو أكثر، أو اضغط تلقائي").font(.caption).foregroundStyle(.secondary)
             }
             Button { stageApply() } label: {
                 Label("تطبيق",systemImage:store.ready ? "checkmark" : "lock.fill")
@@ -665,7 +671,7 @@ struct DashboardView: View {
                 NavigationLink { CarrierList(store:store) } label: {
                     Text("كل الحوامل وقياساتها").frame(maxWidth:.infinity,minHeight:44,alignment:.leading)
                         .contentShape(Rectangle())
-                }
+                }.accessibilityIdentifier("home-all-carriers")
             }
         }.surface(tint:MessiDesign.nr)
     }
@@ -677,7 +683,7 @@ struct DashboardView: View {
             NavigationLink { AimingView(store:store) } label: {
                 Text("قارن من شاشة التوجيه").frame(maxWidth:.infinity,minHeight:44,alignment:.leading)
                     .contentShape(Rectangle())
-            }
+            }.accessibilityIdentifier("home-recommendation-aim")
         }.surface(tint:MessiDesign.warning)
     }
 

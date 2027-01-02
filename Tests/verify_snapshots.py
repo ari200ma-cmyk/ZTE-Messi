@@ -6,8 +6,10 @@ and record guards on any platform, so a broken gate cannot hide
 behind a pending baseline.
 """
 import base64
+import contextlib
 import hashlib
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -35,8 +37,28 @@ def bundle(value):
             "snapshots": {name: entry(value) for name in snap.NAMES}}
 
 
+# Strict JSON: duplicate keys and non-finite constants/numbers
+# are malformed gate input, never last-one-wins or a float inf.
+for _bad_json in ('{"a": 1, "a": 2}', '{"a": {"b": 1, "b": 2}}',
+                  '{"a": NaN}', '{"a": Infinity}',
+                  '{"a": -Infinity}', '{"a": 1e999}'):
+    try:
+        snap.strict_json_loads(_bad_json)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError(f"strict_json_loads accepted {_bad_json}")
+assert snap.strict_json_loads('{"a": [1, 2.5, true, null]}') == \
+    {"a": [1, 2.5, True, None]}
+
 # Identical signatures pass; a full-contrast flip fails loudly.
-snap.compare(bundle(10), bundle(10))
+# Metrics print at 6 decimals with both thresholds beside them.
+_printed = io.StringIO()
+with contextlib.redirect_stdout(_printed):
+    snap.compare(bundle(10), bundle(10))
+assert "mean 0.000000 (threshold 0.025000)" in _printed.getvalue()
+assert "largest horizontal band 0.000000 (threshold 0.060000)" \
+    in _printed.getvalue()
 try:
     snap.compare(bundle(255), bundle(0))
 except ValueError:
@@ -279,6 +301,32 @@ with tempfile.TemporaryDirectory() as tmp:
                 + _chunk(b"IDAT", compressed) + tail,
         "trns": head + _chunk(b"tRNS", b"\x00\x00" * 3)
                 + _chunk(b"IDAT", compressed) + tail,
+        # Colour-management / metadata chunks are rejected like
+        # iCCP/gAMA: they change rendering or smuggle metadata.
+        "srgb": head + _chunk(b"sRGB", b"\x00")
+                + _chunk(b"IDAT", compressed) + tail,
+        "chrm": head + _chunk(b"cHRM", b"\x00" * 32)
+                + _chunk(b"IDAT", compressed) + tail,
+        "exif": head + _chunk(b"eXIf", b"MM\x00*")
+                + _chunk(b"IDAT", compressed) + tail,
+        # Known-chunk payload lengths are validated (RGB = type 2:
+        # sBIT 3 bytes, bKGD 6 bytes; tIME 7; pHYs 9; PLTE RGB
+        # triples; hIST needs a preceding PLTE).
+        "plte-not-triples": head + _chunk(b"PLTE", b"\x00\x00")
+                            + _chunk(b"IDAT", compressed) + tail,
+        "sbit-wrong-length": head + _chunk(b"sBIT", b"\x08\x08")
+                             + _chunk(b"IDAT", compressed) + tail,
+        "bkgd-wrong-length": head + _chunk(b"bKGD", b"\x00\x00")
+                             + _chunk(b"IDAT", compressed) + tail,
+        "hist-without-plte": head + _chunk(b"hIST", b"\x00\x01")
+                             + _chunk(b"IDAT", compressed) + tail,
+        "hist-wrong-length": head + _chunk(b"PLTE", b"\x00\x00\x00")
+                             + _chunk(b"hIST", b"\x00\x01\x00\x02")
+                             + _chunk(b"IDAT", compressed) + tail,
+        "time-wrong-length": head + _chunk(b"IDAT", compressed)
+                             + _chunk(b"tIME", b"\x07\xe9\x01") + tail,
+        "phys-wrong-length": head + _chunk(b"pHYs", b"\x00" * 8)
+                             + _chunk(b"IDAT", compressed) + tail,
         "ihdr-not-first": b"\x89PNG\r\n\x1a\n" + _chunk(b"tEXt", b"k\x00v")
                           + head[8:] + _chunk(b"IDAT", compressed) + tail,
         "duplicate-ihdr": head + _chunk(b"IHDR", ihdr)
@@ -366,6 +414,81 @@ with tempfile.TemporaryDirectory() as tmp:
     _rejected("mixed-size",
               lambda e: e[3].__setitem__(
                   3, png_bytes(96, 320, (200, 30, 30))))
+    # An attachment that is not a pinned snapshot name (a foreign
+    # capture mixed into the export) is rejected, not ignored.
+    _rejected("extra-attachment",
+              lambda e: e.append(
+                  ["extra_0.png", "extra.png", "iPhone",
+                   png_bytes(192, 320, (1, 2, 3))]))
+
+    # BOM-prefixed manifest/environment load via utf-8-sig; a
+    # duplicate-key manifest is rejected by the strict loader.
+    bom = _manifest_results(tmp, "bom", _manifest_entries())
+    for _name in ("attachments/manifest.json", "environment.txt"):
+        _path = bom / _name
+        _path.write_bytes(b"\xef\xbb\xbf" + _path.read_bytes())
+    assert len(snap.load_snapshots(bom)["snapshots"]) == len(snap.NAMES)
+    dup = _manifest_results(tmp, "dup-keys", _manifest_entries())
+    (dup / "attachments/manifest.json").write_text(
+        '{"attachments": [], "attachments": []}')
+    try:
+        snap.load_snapshots(dup)
+    except ValueError as error:
+        assert "duplicate" in str(error), error
+    else:
+        raise AssertionError("load_snapshots accepted duplicate keys")
+
+    # pending_rerecord must be a literal boolean: a truthy string
+    # or number must not downgrade verify to a warning, in either
+    # mode, and record flags are refused in verify mode.
+    _env = {k: v for k, v in os.environ.items()
+            if k not in ("GITHUB_ACTIONS", "UI_SNAPSHOTS_ALLOW_RECORD")}
+    for _pending in ('"yes"', '1'):
+        _baseline = tmp / "pending-nonbool.json"
+        _baseline.write_text(
+            '{"pending_rerecord": ' + _pending + ', "snapshots": {}}')
+        for _mode, _extra in (("verify", []),
+                              ("record", ["--i-reviewed-the-screenshots",
+                                          "--replace-pending-baseline"])):
+            run = subprocess.run(
+                [sys.executable, str(root / "Tests/ui_snapshots.py"),
+                 _mode, str(good), str(_baseline)] + _extra,
+                capture_output=True, text=True, env=_env)
+            assert run.returncode in (1, 2), (_mode, run.returncode,
+                                              run.stderr)
+            assert "pending_rerecord must be a boolean" in run.stderr, \
+                (_mode, run.stderr)
+            assert "Traceback" not in run.stderr
+    for _flag in ("--replace-pending-baseline",
+                  "--i-reviewed-the-screenshots",
+                  "--expected-candidate-sha256=" + "0" * 64):
+        run = subprocess.run(
+            [sys.executable, str(root / "Tests/ui_snapshots.py"),
+             "verify", str(good), str(tmp / "pending-nonbool.json"),
+             _flag], capture_output=True, text=True, env=_env)
+        assert run.returncode == 2, (_flag, run.returncode, run.stderr)
+        assert "only valid for record" in run.stderr, run.stderr
+    # Record guard with a BOM baseline reaches the pending refusal
+    # (utf-8-sig), and invalid UTF-8 / duplicate keys are a clean
+    # refusal, never a traceback.
+    _bom_baseline = tmp / "bom-baseline.json"
+    _bom_baseline.write_bytes(
+        b'\xef\xbb\xbf{"pending_rerecord": true, "snapshots": {}}')
+    _bad_baseline = tmp / "bad-utf8.json"
+    _bad_baseline.write_bytes(b"\xff\xfe{not utf-8")
+    _dup_baseline = tmp / "dup-baseline.json"
+    _dup_baseline.write_text('{"snapshots": {}, "snapshots": {}}')
+    for _baseline, _needle in ((_bom_baseline, "pending"),
+                               (_bad_baseline, "unreadable"),
+                               (_dup_baseline, "unreadable")):
+        run = subprocess.run(
+            [sys.executable, str(root / "Tests/ui_snapshots.py"),
+             "record", str(good), str(_baseline),
+             "--i-reviewed-the-screenshots"],
+            capture_output=True, text=True, env=_env)
+        assert run.returncode == 2, (_baseline, run.returncode, run.stderr)
+        assert _needle in run.stderr, (_needle, run.stderr)
+        assert "Traceback" not in run.stderr
 
     # Record over an approved baseline: replace flag required,
     # candidate hash pinned when given, drift printed on success.

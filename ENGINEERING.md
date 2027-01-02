@@ -42,5 +42,5 @@
 
 ## ما لا نستخدمه ولماذا
 - SwiftFormat/Periphery/CodeQL/Codemagic/TestFlight: لا فجوة مثبتة
-  تبررها حاليًا؛ التفاصيل في تقييم 2027-01-01 و`KNOWN_ISSUES.md`.
+  تبررها حاليًا؛ لا ملف تقييم منفصل في المستودع.
 - Dependabot للأكشنز فقط؛ لا تبعيات Swift/CocoaPods في المشروع.

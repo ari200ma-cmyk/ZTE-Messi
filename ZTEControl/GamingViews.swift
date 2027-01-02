@@ -635,6 +635,9 @@ struct GamingPingView: View {
                 .textFieldStyle(.roundedBorder).disabled(gaming.busy)
                 .frame(minHeight: 44)
                 .accessibilityIdentifier("gaming-label")
+                .onChange(of: label) { [old = label] new in
+                    if new.count > 40 { label = old }
+                }
             if gaming.activity == .ping, gaming.resultOrigin == .ping {
                 ProgressView(value: Double(gaming.samples.count),
                              total: Double(GamingCatalog.sampleCount))
@@ -851,11 +854,12 @@ struct GamingPingView: View {
                     Button("حذف نتائج الجهاز", role: .destructive) {
                         showClear = true
                     }.frame(minHeight: 44).disabled(gaming.busy || store.probing)
+                        .accessibilityIdentifier("gaming-history-delete")
                     if gaming.busy || store.probing {
                         Text(historyDeleteLockText)
                             .font(.caption).foregroundStyle(MessiDesign.warning)
                     }
-                }.frame(minHeight:44).font(.subheadline)
+                }.frame(minHeight:44).font(.subheadline).accessibilityIdentifier("gaming-history-disclosure")
             }
         }
     }

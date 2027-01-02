@@ -247,7 +247,7 @@ struct ContentView: View {
         return Button { store.tab = tab.rawValue } label: {
             VStack(spacing:3) {
                 Image(systemName:icon).font(.body.weight(.semibold))
-                Text(title).font(.caption2.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.7)
+                Text(title).font(.caption2.weight(.semibold)).lineLimit(2).multilineTextAlignment(.center).minimumScaleFactor(0.7)
             }.foregroundStyle(Color.white)
                 .frame(maxWidth:.infinity,minHeight:52)
                 .background {
@@ -279,10 +279,10 @@ struct ContentView: View {
                         Text("هذه معلومات محلية للتشخيص، ولا تؤكد وحدها الوصول للراوتر أو سرعة الإنترنت.")
                             .font(.caption).foregroundStyle(.secondary)
                     }.padding(.top,8)
-                }.frame(minHeight:44).surface(tint:MessiDesign.nr)
+                }.frame(minHeight:44).surface(tint:MessiDesign.nr).accessibilityIdentifier("settings-connection-diagnostics")
                 NavigationLink { RouterPrivacyView() } label: {
                     Label("الخصوصية",systemImage:"hand.raised").frame(minHeight:44)
-                }.surface(tint:MessiDesign.violet)
+                }.surface(tint:MessiDesign.violet).accessibilityIdentifier("settings-privacy")
                 if !store.message.isEmpty { Text(store.message).font(.footnote).foregroundStyle(.secondary) }
             }.padding(.horizontal,16).padding(.top,8).padding(.bottom,32)
         }.background(MessiDesign.canvas)
@@ -371,15 +371,15 @@ struct ContentView: View {
             infoRow("الراوتر",p.name)
             infoRow("الطراز",store.details["model_name"] ?? store.details["product_name"])
             infoRow("المشغل",RouterFieldText.provider(store.fields))
-            infoRow("الشبكة",store.fields["network_type"])
+            infoRow("الشبكة",RouterFieldText.networkType(store.fields["network_type"]))
             infoRow("وضع الشبكة",RadioSnapshot(fields:store.fields).configuredModeLabel)
-            DisclosureGroup("عنوان WAN") { infoRow("عنوان WAN",store.fields["wan_ipaddr"]) }.frame(minHeight:44)
+            DisclosureGroup("عنوان WAN") { infoRow("عنوان WAN",store.fields["wan_ipaddr"]) }.frame(minHeight:44).accessibilityIdentifier("device-wan-address")
             infoRow("حرارة 4G",RouterFieldText.temperature(store.fields["pm_sensor_mdm"]))
             infoRow("حرارة 5G",RouterFieldText.temperature(store.fields["pm_modem_5g"]))
             Text("لا يعرض التطبيق معرّفات الشريحة أو الجهاز هنا حفاظًا على الخصوصية.")
                 .font(.caption).foregroundStyle(.secondary)
             Button("قطع الاتصال بالتطبيق",role:.destructive) { Task { await store.disconnect() } }
-                .disabled(store.busy).frame(minHeight:44)
+                .disabled(store.busy).frame(minHeight:44).accessibilityIdentifier("device-disconnect")
         }.surface(tint:MessiDesign.lte)
     }
 
@@ -393,6 +393,7 @@ struct ContentView: View {
                 Text("محترف").tag(true)
             }.pickerStyle(.segmented).frame(minHeight:44)
                 .accessibilityLabel("عرض الرئيسية")
+                .accessibilityIdentifier("settings-home-display-picker")
             NavigationLink { AdvancedView(store:store,controlsFirst:true,fromDeviceList:true) } label: {
                 Label("إدارة الراوتر",systemImage:MessiDesign.Symbol.settings).frame(minHeight:44)
             }.accessibilityIdentifier("router-management")
@@ -427,13 +428,14 @@ struct ContentView: View {
                                 .frame(maxWidth:.infinity)
                         }.buttonStyle(.borderedProminent).controlSize(.large).tint(MessiDesign.accent).foregroundStyle(.black)
                             .disabled(store.busy || store.connected?.id == p.id)
+                            .accessibilityIdentifier("router-connect-\(p.id.uuidString)")
                             .accessibilityLabel((store.connected?.id == p.id ? "متصل بـ " : "اتصال بـ ") + p.name)
                         Button { editing = p; showEditor = true } label: {
                             Image(systemName:"pencil").frame(width:44,height:44)
-                        }.buttonStyle(.bordered).frame(minWidth:44,minHeight:44).accessibilityLabel("تعديل " + p.name).disabled(store.busy)
+                        }.buttonStyle(.bordered).frame(minWidth:44,minHeight:44).accessibilityLabel("تعديل " + p.name).accessibilityIdentifier("router-edit-\(p.id.uuidString)").disabled(store.busy)
                         Button(role:.destructive) { deleteTarget = p; showDelete = true } label: {
                             Image(systemName:"trash").frame(width:44,height:44)
-                        }.buttonStyle(.bordered).frame(minWidth:44,minHeight:44).accessibilityLabel("حذف " + p.name).disabled(store.busy)
+                        }.buttonStyle(.bordered).frame(minWidth:44,minHeight:44).accessibilityLabel("حذف " + p.name).accessibilityIdentifier("router-delete-\(p.id.uuidString)").disabled(store.busy)
                     }
                 }.padding(12).background(MessiDesign.tile,in:RoundedRectangle(cornerRadius:16))
                     .overlay(RoundedRectangle(cornerRadius:16).stroke(MessiDesign.cardBorder,lineWidth:1))
@@ -818,10 +820,12 @@ struct BandView: View {
                     DisclosureGroup("باقي الترددات",isExpanded:$more) {
                         grid(draft.extras).padding(.top,12)
                     }.frame(minHeight:44).font(.subheadline.weight(.medium)).tint(tint)
+                        .accessibilityIdentifier("band-extra-bands")
                     bandMeasurements
                     Divider()
                     DisclosureGroup("خيارات الدمج",isExpanded:$joint) { jointOptions.padding(.top,12) }.frame(minHeight:44)
                         .font(.subheadline.weight(.medium)).tint(Color.secondary)
+                        .accessibilityIdentifier("band-joint-options")
                     #if DEBUG && targetEnvironment(simulator)
                     // Snapshot fixtures pin a section to the top; the
                     // grid section needs scroll room below it that the
@@ -864,16 +868,16 @@ struct BandView: View {
             ToolbarItem(placement:.navigationBarTrailing) {
                 NavigationLink { CarrierList(store:store) } label: {
                     Image(systemName:MessiDesign.Symbol.signal).accessibilityHidden(true)
-                }.accessibilityLabel("تفاصيل الإشارة")
+                }.accessibilityLabel("تفاصيل الإشارة").accessibilityIdentifier("band-carriers-toolbar")
             }
             ToolbarItem(placement:.navigationBarLeading) {
                 Menu {
-                    Button { showNetworkMode = true } label: { Label("وضع الشبكة",systemImage:"switch.2") }
-                    Button { store.tab = MessiTab.cells.rawValue } label: { Label("الخلايا",systemImage:MessiDesign.Symbol.cells) }
+                    Button { showNetworkMode = true } label: { Label("وضع الشبكة",systemImage:"switch.2") }.accessibilityIdentifier("band-tools-network-mode")
+                    Button { store.tab = MessiTab.cells.rawValue } label: { Label("الخلايا",systemImage:MessiDesign.Symbol.cells) }.accessibilityIdentifier("band-tools-cells")
                 } label: {
                     Image(systemName:"ellipsis.circle").frame(minWidth:44,minHeight:44)
                         .accessibilityHidden(true)
-                }.accessibilityLabel("أدوات الراوتر")
+                }.accessibilityLabel("أدوات الراوتر").accessibilityIdentifier("band-tools-menu")
             }
         }
         .navigationDestination(isPresented:$showNetworkMode) { AdvancedView(store:store,controlsFirst:true,section:.mode) }
@@ -902,10 +906,10 @@ struct BandView: View {
             else if store.connected != nil {
                 Button { Task { await store.refresh() } } label: {
                     Image(systemName:"arrow.clockwise").frame(width:44,height:44)
-                }.disabled(store.refreshing).accessibilityLabel("تحديث")
+                }.disabled(store.refreshing).accessibilityLabel("تحديث").accessibilityIdentifier("band-refresh")
                 if store.failedReads >= 3, let router = store.connected {
                     Button("إعادة الاتصال") { Task { await store.connect(router) } }.font(.footnote)
-                        .frame(minHeight:44).contentShape(Rectangle())
+                        .frame(minHeight:44).contentShape(Rectangle()).accessibilityIdentifier("band-reconnect")
                 }
             } else {
                 Button(store.profiles.isEmpty ? "إضافة راوتر" : "اتصال") {
@@ -987,7 +991,7 @@ struct BandView: View {
                     select(BandChoice(values:previous,restoreSource:source))
                 } label: {
                     Text("استعادة الاختيار السابق للمراجعة").frame(minHeight:44).contentShape(Rectangle())
-                }
+                }.accessibilityIdentifier("band-restore-previous")
             }
             Text("المجموعات مقترحات. لن يتغير القناع حتى تؤكد التطبيق.").font(.caption2).foregroundStyle(.secondary)
         }.font(.footnote)
@@ -1035,6 +1039,7 @@ struct BandView: View {
         Button { select(BandChoice()) } label: {
             shortcutLabel("مسح","xmark.circle")
         }.disabled(!draft.current.valid)
+            .accessibilityIdentifier("band-clear")
             .accessibilityLabel("مسح اختيار ترددات " + generationLabel)
     }
 
@@ -1050,18 +1055,20 @@ struct BandView: View {
             ForEach(draft.presets.keys.sorted(),id:\.self) { name in
                 let choice = BandChoice(values:draft.presets[name] ?? [])
                 Button(name + "  ·  " + choice.title(draft.isNR)) { select(choice) }
+                    .accessibilityIdentifier("band-preset-\(name)")
                     .accessibilityAddTraits(draft.current.values == choice.values &&
                         draft.current.automatic == choice.automatic ? .isSelected : [])
             }
             if saved.valid {
                 Button("المفضلة  ·  " + saved.title(draft.isNR)) { select(saved) }
+                    .accessibilityIdentifier("band-preset-favorite")
                     .accessibilityAddTraits(draft.current.values == saved.values &&
                         draft.current.automatic == saved.automatic ? .isSelected : [])
             }
             Button("حفظ واستبدال المفضلة") {
                 if draft.isNR { favoriteNR = draft.current.encoded } else { favoriteLTE = draft.current.encoded }
                 notice = "حُفظت المفضلة على الجهاز"
-            }.disabled(!draft.current.valid)
+            }.disabled(!draft.current.valid).accessibilityIdentifier("band-preset-save-favorite")
         } label: { shortcutLabel("مجموعات","star") }
             .accessibilityIdentifier("band-presets")
             .accessibilityLabel("مجموعات ترددات " + generationLabel)
@@ -1090,8 +1097,8 @@ struct BandView: View {
             NavigationLink { CarrierList(store:store) } label: {
                 Label("كل الحوامل",systemImage:MessiDesign.Symbol.signal)
                     .frame(maxWidth:.infinity,minHeight:44,alignment:.leading).contentShape(Rectangle())
-            }
-        }.frame(minHeight:44).surface()
+            }.accessibilityIdentifier("band-all-carriers")
+        }.frame(minHeight:44).surface().accessibilityIdentifier("band-active-readings")
     }
 
     private struct LegendItem: Identifiable {
@@ -1195,12 +1202,15 @@ struct BandView: View {
             Text("5G   " + (draft.nr.valid ? draft.nr.title(true) : "—"))
                 .foregroundStyle(MessiDesign.nr)
             HStack {
-                Button("حفظ واستبدال المجموعة") {
+                Button {
                     jointLTE = draft.lte.encoded; jointNR = draft.nr.encoded
                     notice = "حُفظت المجموعة"
+                } label: {
+                    Text("حفظ واستبدال المجموعة").frame(minHeight:44).contentShape(Rectangle())
                 }.disabled(!draft.bothReady)
+                    .accessibilityIdentifier("band-joint-save")
                 Spacer()
-                Button("استعادة المجموعة") {
+                Button {
                     let lte = BandChoice.saved(jointLTE,nr:false)
                     let nr = BandChoice.saved(jointNR,nr:true)
                     guard lte.valid && nr.valid else {
@@ -1209,8 +1219,14 @@ struct BandView: View {
                     }
                     draft.lte = lte; draft.nr = nr
                     select(draft.current)
+                } label: {
+                    Text("استعادة المجموعة").frame(minHeight:44).contentShape(Rectangle())
                 }.disabled(jointLTE.isEmpty || jointNR.isEmpty)
-            }.frame(minHeight:44).tint(MessiDesign.accent)
+                    .accessibilityIdentifier("band-joint-restore")
+            }.tint(MessiDesign.accent)
+            if jointLTE.isEmpty || jointNR.isEmpty {
+                Text("لا مجموعة محفوظة بعد").font(.caption).foregroundStyle(.secondary)
+            }
             if snapshot.modeBlocksDual {
                 Text("وضع الشبكة الحالي يمنع الدمج.").foregroundStyle(.orange)
             }
@@ -1224,6 +1240,7 @@ struct BandView: View {
                 Label("تطبيق الجيلين معًا",systemImage:"link").frame(maxWidth:.infinity,minHeight:44)
             }.buttonStyle(.bordered).tint(MessiDesign.nr)
                 .disabled(!store.ready || !draft.bothReady || snapshot.modeBlocksDual)
+                .accessibilityIdentifier("band-joint-apply")
         }.surface()
     }
     private var result: String {
@@ -1257,7 +1274,7 @@ struct BandView: View {
             Text(result).font(.footnote).frame(maxWidth:.infinity,alignment:.leading)
             if !store.busy {
                 Button { clearResult() } label: { Image(systemName:"xmark.circle.fill").frame(width:44,height:44) }
-                    .accessibilityLabel("إغلاق")
+                    .accessibilityLabel("إغلاق").accessibilityIdentifier("band-clear-result")
             }
         }
     }
@@ -1413,7 +1430,7 @@ struct DualStatusCard: View {
             }.padding(12).background(MessiDesign.canvas,in:RoundedRectangle(cornerRadius:13))
             Text("الوضع المضبوط: " + snapshot.configuredModeLabel).font(.caption).foregroundStyle(.secondary)
             if !snapshot.mode.isEmpty {
-                Text("نوع الاتصال: " + snapshot.mode).font(.caption).foregroundStyle(.secondary)
+                Text("نوع الاتصال: " + (RouterFieldText.networkType(snapshot.mode) ?? "غير معروف")).font(.caption).foregroundStyle(.secondary)
             }
             Divider()
             HStack {
@@ -1468,21 +1485,28 @@ struct ProfileEditor: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("الراوتر") {
-                    TextField("الاسم",text:$name)
-                    TextField("عنوان الراوتر",text:$address).keyboardType(.numbersAndPunctuation).textInputAutocapitalization(.never).autocorrectionDisabled()
+                Section {
+                    TextField("الاسم",text:$name).accessibilityIdentifier("editor-name")
+                    TextField("عنوان الراوتر",text:$address).keyboardType(.numbersAndPunctuation).textInputAutocapitalization(.never).autocorrectionDisabled().accessibilityIdentifier("editor-address")
                     LabeledContent("المستخدم", value:"admin")
                     HStack {
                         if showPassword {
-                            TextField(profile == nil ? "كلمة مرور الإدارة" : "كلمة مرور جديدة (اختياري)",text:$password)
+                            TextField(profile == nil ? "كلمة مرور الإدارة" : "كلمة مرور جديدة (اختياري)",text:$password).accessibilityIdentifier("editor-password")
                         } else {
-                            SecureField(profile == nil ? "كلمة مرور الإدارة" : "كلمة مرور جديدة (اختياري)",text:$password)
+                            SecureField(profile == nil ? "كلمة مرور الإدارة" : "كلمة مرور جديدة (اختياري)",text:$password).accessibilityIdentifier("editor-password")
                         }
                         Button { showPassword.toggle() } label: {
                             Image(systemName:showPassword ? "eye.slash" : "eye").frame(width:44,height:44)
                         }.buttonStyle(.plain)
                             .accessibilityLabel(showPassword ? "إخفاء كلمة المرور" : "إظهار كلمة المرور")
+                            .accessibilityIdentifier("editor-password-visibility")
                     }.textInputAutocapitalization(.never).autocorrectionDisabled()
+                } header: {
+                    Text("الراوتر")
+                } footer: {
+                    if profile == nil {
+                        Text("كلمة مرور الإدارة مطلوبة عند إضافة راوتر جديد")
+                    }
                 }
                 Section { Text("تُحفظ كلمة المرور في Keychain على هذا الجهاز فقط. اتصل بشبكة راوترك الموثوقة فقط. واجهة الراوتر تستخدم HTTP محليًا دون تشفير.").font(.footnote) }
                 if !error.isEmpty { Text(error).foregroundStyle(.orange) }
@@ -1493,12 +1517,14 @@ struct ProfileEditor: View {
                             password = ""; dismiss(); Task { await store.connect(saved) }
                         } catch { self.error = error.localizedDescription }
                     }.disabled(store.busy || (profile == nil && password.isEmpty))
+                        .accessibilityIdentifier("editor-save-connect")
                     Button("حفظ فقط") {
                         do {
                             _ = try store.save(name:name,address:address,password:password,existing:profile)
                             password = ""; dismiss()
                         } catch { self.error = error.localizedDescription }
                     }.disabled(store.busy || (profile == nil && password.isEmpty))
+                        .accessibilityIdentifier("editor-save")
                 }
             }.announceChanges(of:error)
             .navigationTitle(profile == nil ? "إضافة راوتر" : "تعديل الراوتر")

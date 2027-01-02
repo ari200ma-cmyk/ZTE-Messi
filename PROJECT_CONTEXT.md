@@ -16,7 +16,7 @@
 - الإصدار الحالي في `main`: **0.8.8 (Build 33)** — في `ZTEControl/Info.plist`
   (`CFBundleShortVersionString` / `CFBundleVersion`). فرع
   `feature/gaming-ping` (PR مسودة #4) يضيف بنق الألعاب والخوادم والمدن وقياس السرعة
-  دون رفع رقم الإصدار بعد؛ لا بناء ولا merge ولا Release قبل تجربة المستخدم.
+  دون رفع رقم الإصدار بعد؛ لا merge ولا Release قبل تجربة المستخدم، والبناء بأمره فقط.
 - iOS 16 فأحدث، iPhone فقط (`TARGETED_DEVICE_FAMILY = 1`)، عمودي فقط،
   واجهة عربية RTL داكنة مفروضة (`preferredColorScheme(.dark)` +
   `layoutDirection .rightToLeft` في `ZTEControlApp`).
@@ -26,23 +26,23 @@
 
 ## خريطة الملفات (51 ملفًا متعقَّبًا على فرع gaming-ping)
 
-### التطبيق — `ZTEControl/` (15 ملف Swift، ~13,283 سطر)
+### التطبيق — `ZTEControl/` (15 ملف Swift، ~13,463 سطر)
 
 | الملف | الأسطر | الدور |
 |---|---|---|
-| `ZTEControlApp.swift` | 1505 | نقطة الدخول `@main`، `WiFiPathObserver`، `ContentView` (4 تبويبات + شريط عائم)، `ServicesView`، `BandView`، `ProfileEditor` |
-| `Profiles.swift` | 1773 | `RouterStore` (حالة التطبيق كلها)، `Credentials` (Keychain)، `RouterProfile`، `WiFiObservation`، منطق الاتصال/الاستطلاع/الاسترداد/القياس |
+| `ZTEControlApp.swift` | 1538 | نقطة الدخول `@main`، `WiFiPathObserver`، `ContentView` (4 تبويبات + شريط عائم)، `ServicesView`، `BandView`، `ProfileEditor` |
+| `Profiles.swift` | 1780 | `RouterStore` (حالة التطبيق كلها)، `Credentials` (Keychain)، `RouterProfile`، `WiFiObservation`، منطق الاتصال/الاستطلاع/الاسترداد/القياس |
 | `RouterAPI.swift` | 1222 | `actor RouterAPI` (النقل والجلسة)، `RouterProtocol` (الأقنعة والتوقيع)، `RadioSnapshot` (تفسير القراءة)، `LocalOnlyDelegate` |
-| `AdvancedModels.swift` | 1528 | نماذج الراديو/الجوار/القدرات (`RouterCapabilities` ومحلّل واجهة الفيرموير)، `NetworkMode`، `DNSSetting`، `ProbeSummary`، `AdvancedCommand`، التشخيص |
-| `AdvancedView.swift` | 718 | شاشات DNS/APN/الوضع/قفل الخلية/التحكم/السجل، `TrafficCard` |
-| `DashboardView.swift` | 767 | الرئيسية: حالة، وضع شبكة، شبكتا قفل 4G/5G، نشطة، عدّادات، روابط سريعة |
+| `AdvancedModels.swift` | 1611 | نماذج الراديو/الجوار/القدرات (`RouterCapabilities` ومحلّل واجهة الفيرموير)، `NetworkMode`، `DNSSetting`، `ProbeSummary`، `AdvancedCommand`، التشخيص |
+| `AdvancedView.swift` | 735 | شاشات DNS/APN/الوضع/قفل الخلية/التحكم/السجل، `TrafficCard` |
+| `DashboardView.swift` | 768 | الرئيسية: حالة، وضع شبكة، شبكتا قفل 4G/5G، نشطة، عدّادات، روابط سريعة |
 | `MessiDesign.swift` | 491 | رموز التصميم (ألوان/بطاقات/عدّادات/شرائح/نافذة تأكيد التطبيق) — طبقة بصرية فقط |
-| `RadioViews.swift` | 817 | الخلايا/المجاورة، توجيه الأنتينا، `GamingCenterView` (يضم `GamingHubView`) |
+| `RadioViews.swift` | 844 | الخلايا/المجاورة، توجيه الأنتينا، `GamingCenterView` (يضم `GamingHubView`) |
 | `Measurements.swift` | 436 | `MeasuredCell`، `CellLog`، `GameContext`، `GameRecord`، `PreviousSettings` |
 | `NetworkProbe.swift` | 543 | محرك القياس: ICMP echo وTCP handshake وUDP DNS وUDP Beacon إلى وجهة كتالوج، حلّ DNS موقوت مع حارس عنوان عام، إلغاء يقاطع الانتظار |
 | `GamingModels.swift` | 1095 | كتالوج الألعاب العشر والمدن الثماني من `GameServers.json`، أنواع الوجهات ووسم التقدير، محلّل Valve SDR، حزم Beacon، ترتيب الاكتشاف، التشخيص، حارس IPv4 العام، مساعدات Cloudflare، `SpeedRecord` بـIdle/Loaded |
 | `GamingEngine.swift` | 979 | `GamingStore`: قياس 30 عينة، اكتشاف سيرفرات مرتّب، جلب Relay حيًا، Speedtest Cloudflare بـIdle/Loaded قابل للإلغاء، سجل سرعة لكل راوتر |
-| `GamingViews.swift` | 1308 | واجهات بنق الألعاب والخوادم والمدن وقياس السرعة بتصميم 0.8.8: إحصاءات كاملة، رسوم عينات وسجل، إفصاح مصدر |
+| `GamingViews.swift` | 1320 | واجهات بنق الألعاب والخوادم والمدن وقياس السرعة بتصميم 0.8.8: إحصاءات كاملة، رسوم عينات وسجل، إفصاح مصدر |
 | `DashboardEvidence.swift` | 42 | `MessiTab` + تجميع أدلة الرئيسية (منها آخر قياس Ping) |
 | `UIToolkitPreviews.swift` | 59 | معاينات SwiftUI فقط |
 
@@ -54,7 +54,7 @@
   (`ProtocolChecks` 143، `TransportChecks` 1533، `AdvancedChecks` 1737 سطرًا؛
   ~740 `precondition`)، وبوابات Python ثابتة (`verify_project`,
   `verify_review`, `verify_ui_toolkit`, `verify_advanced`,
-  `verify_quality_tools`, `verify_ipa`, `ui_snapshots`, `artifact_path`)،
+  `verify_quality_tools`, `verify_ipa`, `verify_snapshots`, `ui_snapshots`, `artifact_path`)،
   و`diagnostic_mock_test.cjs`، و`ui-snapshot-baseline.json` (7 مدخلات من 10 أسماء، `pending_rerecord`).
 - `UITests/RouterUITests.swift` — 26 اختبار واجهة على محاكي بفيكسشرز
   دون راوتر حي. العدد مثبّت في `verify_review.py`؛ أي اختبار جديد
@@ -123,7 +123,7 @@
 - الأوامر المنفّذة: `BAND_SELECT` (4G)، `WAN_PERFORM_NR5G_BAND_LOCK` (5G)،
   `SET_BEARER_PREFERENCE` (وضع الشبكة)، `LTE_LOCK_CELL_SET`،
   `NR5G_LOCK_CELL_SET`، `ROUTER_DNS_SETTING`، `CONNECT/DISCONNECT_NETWORK`،
-  `OPERATION_MODE` (الجسر)، `REBOOT_DEVICE`، `LOGOUT` (أفضل جهد).
+  `OPERATION_MODE` (الجسر؛ مسار كود موجود لكنه محجوب دائمًا في محلّل القدرات)، `REBOOT_DEVICE`، `LOGOUT` (أفضل جهد).
 - **بوابة القدرات**: قبل تفعيل أي كتابة متقدمة يقرأ التطبيق نصوص
   واجهة الفيرموير نفسه (`service.js` ووحداته و`config.js`) قراءة فقط
   ويحلّلها (`RouterCapabilities.from`)؛ الأمر غير المُعلن بصيغته
@@ -176,7 +176,7 @@
   اختبار لا خادم مباراة بالضرورة، واللعب UDP.
 - CS2: عناوين Valve Relay تُجلب حيًا من `GetSDRConfig` (appid 730)،
   دبي (`dxb`) والفجيرة (`fuj`) حتى عنوانين لكل موقع (4 عناوين)،
-  موسومة «Relay — ليس خادم مباراة» ولا تُخزَّن. القياس ICMP إلى
+  موسومة «وسيط Valve (ليس خادم مباراة)» ولا تُخزَّن. القياس ICMP إلى
   عنوان الـRelay؛ قد لا يردّ، فتظهر النتيجة فقدًا صادقًا.
 - Apex: ‏UDP Beacon من Amazon GameLift (المصدر يثبت المنارة والمنطقة، ولا يثبت أن Apex تستخدم هذا المضيف بعينه) في البحرين
   `gamelift-ping.me-south-1.api.aws:7770`؛ صدى حرفي للحمولة
@@ -223,7 +223,7 @@
 - **الواجهات**: لا تبويب خامس. مركز واحد `GamingCenterView`
   يضم `GamingHubView` بثلاثة أقسام عربية (بنق الألعاب، الخوادم
   والمدن، قياس السرعة) من «قياس السرعة» و«بنق الألعاب» في خدمات
-  و«السرعة» في الرئيسية، وكل مدخل يفتح قسمه؛ التحكم المتقدم
+  و«السرعة» في شاشة الترددات، وكل مدخل يفتح قسمه؛ التحكم المتقدم
   يربط إليه ولا يضم نسخة ثانية. مخزن `GamingStore` واحد يملكه
   `ContentView` ويُحقن بالبيئة، فلا قياسان متزامنان ولا حالة
   منفصلة لكل مدخل؛ حالة الاختيار في المركز فلا يدمّرها تبديل
@@ -272,7 +272,7 @@
   وجزئي موسوم، تصنيف فشل موحد، حل DNS مرة واحدة، سرعة بأكبر
   حمولة وذيل Loaded مستبعد، سياق دوري) منفّذة في الكود
   ومفحوصة محليًا فقط.
-- محاولات بناء #48 و#50 و#51 و#52 و#53 فشلت؛ لا بناء ناجح ولا تجربة جهاز بعد.
+- محاولات بناء #48 و#50 و#51 و#52 و#53 فشلت في التجميع/الفحوص، و#55 و#56 و#57 بُني فيها التطبيق وفشلت اختبارات واجهة (23/26 ثم 23/26 ثم 25/26)؛ لا workflow مكتمل النجاح ولا IPA مُسلَّم ولا تجربة جهاز بعد.
 
 ## قواعد عمل ملزمة في هذا المشروع
 

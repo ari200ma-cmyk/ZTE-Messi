@@ -12,6 +12,13 @@ final class RouterUITests: XCTestCase {
         // outranks writes), so reset through a separate fixture flag.
         app.launchArguments = ["-AppleLanguages","(ar)","-AppleLocale","ar_SA","-reset-dashboard-professional","-reset-saved-routers","-reset-gaming-last-game"] + arguments
         app.launch()
+        // Wide-fixture tests name their screenshots 430pt; prove
+        // the window really is that wide instead of labelling a
+        // narrower simulator's layout as the wide presentation.
+        if arguments.contains("-wide-fixture") {
+            XCTAssertGreaterThanOrEqual(app.frame.width,430,
+                                        "wide fixture launched in a window narrower than 430pt")
+        }
         return app
     }
 
@@ -211,7 +218,10 @@ final class RouterUITests: XCTestCase {
                 if current == previous { return inSafeBand() }
                 previous = current
             }
-            return inSafeBand() && element.frame == previous
+            // Ten samples never repeated: comparing against the
+            // last one immediately would be near-instantaneous,
+            // not proof the element rested in the band.
+            return false
         }
         // Resting below the bottom margin is accepted only with
         // end-of-content proof: two consecutive drags that move
@@ -282,7 +292,10 @@ final class RouterUITests: XCTestCase {
                 if current == previous { return substantiallyVisible(app,element) }
                 previous = current
             }
-            return substantiallyVisible(app,element) && element.frame == previous
+            // Ten samples never repeated: comparing against the
+            // last one immediately would be near-instantaneous,
+            // not proof the element rested visible.
+            return false
         }
         for searchingUp in [false,true] {
             var unchangedDrags = 0
@@ -319,6 +332,7 @@ final class RouterUITests: XCTestCase {
                                             file:StaticString = #filePath,line:UInt = #line) {
         for down in [true,false] {
             var unchangedDrags = 0
+            var reachedEnd = false
             var lastFingerprint = contentFingerprint(app)
             for _ in 0..<40 {
                 XCTAssertFalse(element.exists,
@@ -332,8 +346,15 @@ final class RouterUITests: XCTestCase {
                     unchangedDrags += 1
                 }
                 lastFingerprint = fingerprint
-                if unchangedDrags >= 2 { break }
+                if unchangedDrags >= 2 { reachedEnd = true; break }
             }
+            // Exhausting the drag budget without two drags that
+            // move nothing never proved this end of the list was
+            // reached, so absence over the traversed part alone
+            // is not evidence about the whole list.
+            XCTAssertTrue(reachedEnd,
+                          "list traversal never reached its \(down ? "top" : "bottom") end",
+                          file:file,line:line)
             XCTAssertFalse(element.exists,
                            "element present at list end: \(element)",
                            file:file,line:line)
@@ -491,6 +512,11 @@ final class RouterUITests: XCTestCase {
         showExists(app,app.staticTexts["home-status"])
         chooseDisplayMode(app,professional:false)
         showExists(app,app.staticTexts["home-fixture-note"])
+        // The probe line and the unavailable line are mutually
+        // exclusive branches; showing the probe first proves the
+        // card built that branch, so the absence below is not
+        // just a lazy view that was never scrolled into being.
+        showExists(app,app.staticTexts["home-probe"])
         wait(app.staticTexts["home-delay-unavailable"],"exists == false")
         wait(app.buttons["nav-cells"],"exists == true AND isHittable == true")
         wait(app.buttons["nav-services"],"exists == true AND isHittable == true")
@@ -604,23 +630,27 @@ final class RouterUITests: XCTestCase {
         }
         let auto = app.buttons["band-auto"]
         let presets = app.buttons["band-presets"]
-        func scrollShortDistance() {
+        func scrollShortDistance(_ elements:[XCUIElement]) {
             let start = scroll.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.59))
             start.press(forDuration:0.05,thenDragTo:scroll.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.44)))
             // Let momentum die before measuring: frames read mid-
             // scroll describe a position the cards never rest at.
-            // A fixed delay is not proof; wait for the auto card's
-            // frame to repeat unchanged.
-            var previous = auto.frame
+            // A fixed delay is not proof, and one card resting
+            // does not prove the others did; wait for every
+            // measured element's frame to repeat unchanged.
+            var previous = elements.map { $0.frame }
+            var stable = false
             for _ in 0..<10 {
                 settle(0.3)
-                if auto.frame == previous { break }
-                previous = auto.frame
+                let current = elements.map { $0.frame }
+                if current == previous { stable = true; break }
+                previous = current
             }
+            XCTAssertTrue(stable,"frames never stabilized after short scroll")
         }
         for _ in 0..<9 {
             if fullyVisible(auto) && fullyVisible(presets) { break }
-            scrollShortDistance()
+            scrollShortDistance([auto,presets])
         }
         XCTAssertTrue(fullyVisible(auto) && fullyVisible(presets))
         XCTAssertGreaterThan(presets.frame.minY,auto.frame.maxY)
@@ -630,7 +660,7 @@ final class RouterUITests: XCTestCase {
         let cards = [first,second,third,fourth]
         for _ in 0..<9 {
             if cards.allSatisfy(fullyVisible) { break }
-            scrollShortDistance()
+            scrollShortDistance(cards)
         }
         XCTAssertTrue(cards.allSatisfy(fullyVisible))
         let topRight = first.frame
@@ -911,17 +941,21 @@ final class RouterUITests: XCTestCase {
         XCTAssertFalse(first.exists)
         XCTAssertFalse(second.exists)
         show(app,app.buttons["read-neighbors"])
+        // The scan evidence expires 78s after the tap, so the
+        // absence traversal below must finish by tap+70s while
+        // the rows it is checked against are still live. The
+        // clock starts just before the tap, making the deadline
+        // conservative rather than later than the real tap+70s.
+        let scanTappedAt = Date()
         tapWhenHittable(app.buttons["read-neighbors"])
         showExists(app,first)
         // Lazy rows below the fold are not built until scrolled
         // near; existence cannot be awaited in place.
         showExists(app,second)
-        // The first row may have left the lazy build window by now;
-        // scroll back to it instead of assuming it stayed built.
-        showExists(app,first)
-        showExists(app,app.staticTexts["neighbor-scan-results"])
-        showExists(app,second)
         assertAbsentThroughoutList(app,app.descendants(matching:.any)["cell-row-1300-30"].firstMatch)
+        XCTAssertLessThan(Date().timeIntervalSince(scanTappedAt),70,
+                          "absence traversal finished after scan tap + 70s; evidence expires at +78s")
+        showExists(app,app.staticTexts["neighbor-scan-results"])
     }
 
     func testLTEWithoutBandShowsMeasuredSignal() {

@@ -459,11 +459,11 @@ enum GamingCatalog {
     static let fallbackEntries: [GameServerEntry] = [
         entry("valorant-none", .valorant, "الشرق الأوسط (تقدير منطقة فقط)", nil, nil, nil, nil,
               "بحث موثق 2027-01-01: لا اسم مضيف منشور لخادم Valorant", nil, "none", false, "none"),
-        entry("cs2-dxb-relay", .cs2, "الخليج — dxb", "دبي", nil, nil, "ICMP",
+        entry("cs2-dxb-relay", .cs2, "الخليج", "دبي", nil, nil, "ICMP",
               "خدمة Valve GetSDRConfig — العنوان يُجلب حيًا ولا يُخزَّن",
               "https://api.steampowered.com/ISteamApps/GetSDRConfig/v1/?appid=730",
               "valveRelay", true, "live"),
-        entry("cs2-fuj-relay", .cs2, "الخليج — fuj", "الفجيرة", nil, nil, "ICMP",
+        entry("cs2-fuj-relay", .cs2, "الخليج", "الفجيرة", nil, nil, "ICMP",
               "خدمة Valve GetSDRConfig — العنوان يُجلب حيًا ولا يُخزَّن",
               "https://api.steampowered.com/ISteamApps/GetSDRConfig/v1/?appid=730",
               "valveRelay", true, "live"),
@@ -795,7 +795,7 @@ struct ValveRelay: Identifiable, Equatable {
                      title: "وسيط Valve — \(cityTitle) (\(ipv4))",
                      host: ipv4, port: nil, kind: .valveRelay,
                      game: game, city: pop == "dxb" ? .dubai : nil,
-                     methods: [.icmp], region: "الخليج — \(pop)",
+                     methods: [.icmp], region: "الخليج — " + cityTitle,
                      sourceName: "خدمة Valve GetSDRConfig — عنوان حي لا يُخزَّن",
                      sourceURL: "https://api.steampowered.com/ISteamApps/GetSDRConfig/v1/?appid=730",
                      verifiedAt: GamingCatalog.verifiedAt, serverType: "valveRelay")
