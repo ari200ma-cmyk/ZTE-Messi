@@ -6,7 +6,7 @@
 ## البناء والاختبار — منظومة مرحلتين
 - **المرحلة 1 (Linux، تحليل فقط):** بوابات ثابتة، SwiftLint،
   `swiftc -parse`، وفحص أنواع لملفات المنطق بوحدات بديلة لإطارات
-  آبل (`~/workspace/tools/swift-typecheck/typecheck.sh`).
+  آبل (`~/workspace/tools/swift-typecheck/typecheck.sh <repo-root>`).
   Linux لا يبني iOS ولا يترجم SwiftUI؛ لا يُدّعى غير ذلك أبدًا،
   ونجاح هذه المرحلة لا يثبت بناء التطبيق ولا سلوك الجهاز.
 - **المرحلة 2 (macOS/Xcode عبر GitHub Actions، المرجع النهائي):**

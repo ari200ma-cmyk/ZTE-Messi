@@ -1304,7 +1304,7 @@ private actor IdentityWire {
                  .overwatch2, .leagueOfLegends, .rocketLeague] {
         let targets = GamingCatalog.targets(for: game)
         precondition(targets.count == 1 && targets[0].kind == .regionEstimate, game.rawValue)
-        precondition(targets[0].kind.label.contains("ليس سيرفر اللعبة"))
+        precondition(targets[0].kind.label.contains("ليس خادم مباراة"))
     }
     // Raw server-type codes never reach the screen.
     precondition(GamingServerType.label("pingHost").contains("نقطة"))
@@ -1701,7 +1701,8 @@ private actor IdentityWire {
     let invalidStability = ProbeSummary(samples: [20, -5, 20, 999_999])
     precondition(invalidStability.sent == 4 && invalidStability.received == 2)
     precondition(invalidStability.stabilityPercent == 50)
-    precondition(ProbeSummary.stabilityDefinition.contains("حتى 50"))
+    precondition(ProbeSummary.stabilityDefinition.contains("30 عينة"))
+    precondition(ProbeSummary.stabilityDefinition.contains("10 عينات لكل وجهة"))
     // Honest source naming: no official-Epic claim, beacon link
     // to a specific game is stated as unproven.
     precondition(!GamingGame.fortnite.evidenceNote.contains("رسمية من Epic"))

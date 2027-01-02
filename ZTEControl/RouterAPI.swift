@@ -13,7 +13,11 @@ enum RouterError: LocalizedError {
         case .loginRejected: return "رفض الراوتر تسجيل الدخول. تحقق من كلمة المرور وأغلق جلسات الإدارة الأخرى."
         case .duplicateSession: return "توجد جلسة إدارة أخرى مفتوحة على الراوتر. أغلقها ثم اتصل يدويًا؛ لن يُعاد تسجيل الدخول تلقائيًا."
         case .wrongPassword: return "كلمة مرور الإدارة غير صحيحة. لن يُعاد تسجيل الدخول تلقائيًا حتى لا يُقفل الدخول."
-        case .loginLocked(let detail): return "دخول الإدارة مقفل مؤقتًا بعد محاولات فاشلة. \(detail) انتظر انتهاء القفل ثم اتصل يدويًا."
+        case .loginLocked(let detail):
+            let trimmed = detail.trimmingCharacters(in:.whitespacesAndNewlines)
+            return "دخول الإدارة مقفل مؤقتًا بعد محاولات فاشلة."
+                + (trimmed.isEmpty ? "" : " " + trimmed)
+                + " انتظر انتهاء القفل ثم اتصل يدويًا."
         case .noSession: return "لا توجد جلسة إدارة مؤكدة. أعد الاتصال."
         case .activationInterrupted: return "انقطع الاتصال أثناء تغيير DNS. تحقّق من القراءة قبل أي محاولة أخرى."
         case .dispatchedUnconfirmed: return "أُرسل الطلب ولم يتأكد تنفيذه. تحقّق من حالة الراوتر قبل تكراره؛ لم يُعاد إرساله تلقائيًا."
@@ -25,6 +29,85 @@ enum RouterError: LocalizedError {
         case .invalidConfiguration: return "البيانات المطلوبة غير مكتملة أو غير صالحة؛ لم تُرسل تعديلات."
         case .tokenUnavailable: return "لم يرسل الراوتر رمز توقيع الأمر RD. لم يُرسل الطلب؛ حدّث القراءة وأعد التأكيد."
         case .invalidBands: return "حدد ترددًا واحدًا على الأقل أو استخدم الوضع التلقائي."
+        }
+    }
+}
+
+
+/// User-facing Arabic text for any error that can reach the screen.
+/// Raw `localizedDescription` leaks English for CancellationError and
+/// URLError, so every display site goes through here instead:
+/// RouterError keeps its own Arabic description, cancellation and
+/// transport failures get Arabic wording by code, and anything else
+/// collapses to one honest generic sentence (never the raw text).
+func arabicErrorText(_ error: Error) -> String {
+    if let routerError = error as? RouterError {
+        return routerError.errorDescription
+            ?? "حدث خطأ غير متوقع أثناء الاتصال بالراوتر. راجع الحالة قبل إعادة المحاولة."
+    }
+    if error is CancellationError {
+        return "أُلغي الطلب قبل تأكيده. راجع الحالة قبل إعادة المحاولة."
+    }
+    if let failure = error as? RestartDispatchFailure {
+        return arabicErrorText(failure.cause)
+    }
+    if let urlError = error as? URLError {
+        switch urlError.code {
+        case .cancelled:
+            return "أُلغي الطلب قبل تأكيده. راجع الحالة قبل إعادة المحاولة."
+        case .timedOut:
+            return "انتهت مهلة انتظار رد الراوتر. تأكد من اتصال Wi-Fi ثم أعد المحاولة."
+        case .notConnectedToInternet, .networkConnectionLost,
+             .dataNotAllowed, .internationalRoamingOff:
+            return "انقطع اتصال الشبكة بالراوتر. تأكد من اتصال Wi-Fi وإذن الشبكة المحلية."
+        case .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed:
+            return "تعذّر الوصول إلى عنوان الراوتر. تأكد من العنوان ومن اتصال Wi-Fi بالراوتر نفسه."
+        case .secureConnectionFailed, .serverCertificateUntrusted,
+             .serverCertificateHasBadDate, .serverCertificateHasUnknownRoot,
+             .serverCertificateNotYetValid, .clientCertificateRejected,
+             .clientCertificateRequired:
+            return "تعذّر تأمين الاتصال بالراوتر. راجع الحالة قبل إعادة المحاولة."
+        default:
+            return "تعذّر إتمام الاتصال بالراوتر. تأكد من اتصال Wi-Fi ثم أعد المحاولة."
+        }
+    }
+    return "حدث خطأ غير متوقع. راجع الحالة قبل إعادة المحاولة."
+}
+
+/// Arabic counted phrases (عدد وتمييز): one and two take their word
+/// forms, 3–10 the plural, 11+ the singular. One shared helper so
+/// «2 ثوانٍ» / «1 عينات» style mismatches cannot creep back per site.
+enum ArabicCount {
+    static func phrase(_ count: Int, one: String, two: String,
+                       few: String, many: String) -> String {
+        switch count {
+        case 1: return one
+        case 2: return two
+        case 3...10: return "\(count) \(few)"
+        default: return "\(count) \(many)"
+        }
+    }
+    static func seconds(_ count: Int) -> String {
+        phrase(count, one: "ثانية واحدة", two: "ثانيتان",
+               few: "ثوانٍ", many: "ثانية")
+    }
+    static func samples(_ count: Int) -> String {
+        phrase(count, one: "عينة واحدة", two: "عينتان",
+               few: "عينات", many: "عينة")
+    }
+    static func addresses(_ count: Int) -> String {
+        phrase(count, one: "عنوان واحد", two: "عنوانان",
+               few: "عناوين", many: "عنوانًا")
+    }
+    /// «وجهة واحدة من 9 وجهات» / «3 من 9 وجهات»: the done count
+    /// keeps its word form for one/two, the total carries the noun.
+    static func destinations(done: Int, total: Int) -> String {
+        let totalText = phrase(total, one: "وجهة واحدة", two: "وجهتان",
+                               few: "وجهات", many: "وجهة")
+        switch done {
+        case 1: return "وجهة واحدة من " + totalText
+        case 2: return "وجهتان من " + totalText
+        default: return "\(done) من " + totalText
         }
     }
 }
@@ -722,7 +805,7 @@ actor RouterAPI {
         var detail = ""
         if let failures, failures > 0 { detail += "عداد محاولات الدخول: \(failures). " }
         if lock <= 86400 {
-            detail += "المتبقي نحو \(lock) ثانية."
+            detail += "المتبقي نحو " + ArabicCount.seconds(lock) + "."
             return .locked(until:Date().addingTimeInterval(TimeInterval(lock)),detail:detail)
         }
         // No evidence this field is ever a Unix timestamp; an

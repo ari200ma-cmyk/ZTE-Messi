@@ -256,6 +256,9 @@ extension CarrierList {
 
 struct AimingView: View {
     @ObservedObject var store:RouterStore
+    // The hero gauge grows with Dynamic Type like MessiGauge
+    // instead of crushing its inner texts into a fixed 128pt ring.
+    @ScaledMetric(relativeTo:.title3) private var gaugeSize: CGFloat = 128
     @State private var seconds = 10
     @State private var secondaries = true
     @State private var aiming = false
@@ -425,7 +428,7 @@ struct AimingView: View {
                             .font(.title3.bold().monospacedDigit()).lineLimit(1).minimumScaleFactor(0.6)
                         Text("dBm").font(.caption2).foregroundStyle(.secondary)
                     }.environment(\.layoutDirection,.leftToRight)
-        }.frame(width:128,height:128).accessibilityHidden(true)
+        }.frame(width:min(gaugeSize,260),height:min(gaugeSize,260)).accessibilityHidden(true)
         return VStack(alignment:.leading,spacing:14) {
             // Side by side at the approved width; stacked on narrow
             // screens instead of crushing the summary column.
@@ -599,6 +602,8 @@ struct SignalPlot: View {
 
 struct NeighborControls: View {
     @ObservedObject var store: RouterStore
+    @State private var scanAnnouncement = ""
+    @State private var scanWasActive = false
 
     /// Actual reason neighbor scanning is blocked, over every
     /// component of `canScanNeighbors`; the inactive-app component
@@ -619,9 +624,15 @@ struct NeighborControls: View {
                     ProgressView()
                         .accessibilityLabel("جارٍ فحص الخلايا المجاورة")
                         .accessibilityIdentifier("neighbor-scan-progress")
-                    Text(until,style:.timer).monospacedDigit()
-                        .accessibilityLabel("الوقت المتبقي لفحص الخلايا المجاورة")
-                        .accessibilityIdentifier("neighbor-scan-timer")
+                    // Tick once a second so the spoken remaining
+                    // time stays current, not just the visual timer.
+                    TimelineView(.periodic(from:.now,by:1)) { context in
+                        Text(until,style:.timer).monospacedDigit()
+                            .accessibilityLabel("الوقت المتبقي لفحص الخلايا المجاورة")
+                            .accessibilityValue(secondsText(
+                                max(0,Int(until.timeIntervalSince(context.date).rounded(.up)))))
+                            .accessibilityIdentifier("neighbor-scan-timer")
+                    }
                     Spacer()
                     Button { store.finishScan() } label: {
                         Text("إيقاف").frame(minWidth:44,minHeight:44).contentShape(Rectangle())
@@ -651,6 +662,30 @@ struct NeighborControls: View {
             Text("تجمع القراءة ما يبلّغ عنه الراوتر عن LTE، دون تغيير الترددات أو قطع الاتصال.").font(.caption)
                 .fixedSize(horizontal:false,vertical:true)
                 .accessibilityIdentifier("neighbor-reading-note")
+        }.announceChanges(of:scanAnnouncement)
+            .onAppear { scanWasActive = store.scanUntil != nil }
+            .onChange(of:store.scanUntil) { until in
+                if until != nil { scanWasActive = true; return }
+                guard scanWasActive else { return }
+                scanWasActive = false
+                // VoiceOver hears the scan outcome instead of having
+                // to rediscover the result text after the timer ends.
+                scanAnnouncement = "انتهى فحص الخلايا المجاورة: " +
+                    cellCountText(store.neighbors.count) + ". " + status(at:Date())
+                Task {
+                    try? await Task.sleep(nanoseconds:1_000_000_000)
+                    scanAnnouncement = ""
+                }
+            }
+    }
+
+    private func secondsText(_ seconds:Int) -> String {
+        switch seconds {
+        case 0: return "انتهى الوقت"
+        case 1: return "ثانية واحدة متبقية"
+        case 2: return "ثانيتان متبقيتان"
+        case 3...10: return "\(seconds) ثوانٍ متبقية"
+        default: return "\(seconds) ثانية متبقية"
         }
     }
 
@@ -1014,7 +1049,10 @@ struct CellsView: View {
                         .font(.subheadline.bold().monospacedDigit())
                         .environment(\.layoutDirection,.leftToRight)
                 }
-            }.accessibilityElement(children:.contain)
+            // One combined element: the label already carries
+            // generation, band, channel, PCI, and best, so the inner
+            // texts must not be spoken again as separate stops.
+            }.accessibilityElement(children:.combine)
                 .accessibilityLabel(cellContext(row) + (best ? "، الأفضل" : ""))
                 .accessibilityIdentifier("cell-row-" + row.id)
             if section == 3, let entry = store.neighborLog.entry(for:row.id) {

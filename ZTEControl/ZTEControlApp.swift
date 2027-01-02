@@ -393,8 +393,10 @@ struct ContentView: View {
     private var connectionSettings: some View {
         VStack(alignment:.leading,spacing:12) {
             MessiSectionHeader(title:"إعدادات الاتصال",icon:"slider.horizontal.3",tint:MessiDesign.violet)
+            // Visual heading only: the picker below already speaks
+            // «عرض الرئيسية» as its label.
             Text("عرض الرئيسية").font(.subheadline.weight(.semibold))
-                .accessibilityAddTraits(.isHeader)
+                .accessibilityHidden(true)
             Picker("عرض الرئيسية",selection:$professional) {
                 Text("مبسّط").tag(false)
                 Text("محترف").tag(true)
@@ -501,7 +503,7 @@ struct ServicesView: View {
                 groupHeader("الشبكة",MessiDesign.nr,icon:"network",count:4)
                 serviceRow("DNS","عناوين DNS اليدوية أو التلقائية","globe",MessiDesign.nr,
                            badge:store.readingFresh ? RouterFieldText.dnsBadge(store.fields) : nil,
-                           blocked:store.capabilities.dns ? nil : (store.capabilities.inspected ? "غير مؤكد في هذا الفيرموير" : "بانتظار فحص التوافق"),identifier:"service-dns") {
+                           blocked:store.capabilities.dns ? "مذكور في ملفات الواجهة، غير مؤكد على الجهاز بعد" : (store.capabilities.inspected ? "غير مؤكد في هذا الفيرموير" : "بانتظار فحص التوافق"),identifier:"service-dns") {
                     AdvancedView(store:store,controlsFirst:true,section:.dns)
                 }
                 serviceRow("APN","نقطة الوصول المبلّغة من الراوتر","simcard",MessiDesign.violet,
@@ -523,18 +525,18 @@ struct ServicesView: View {
                 serviceRow("قياس السرعة","قياس داخلي عبر Cloudflare وحركة الشبكة الحالية","speedometer",MessiDesign.orange,
                            badge:speedBadge,
                            blocked:nil,identifier:"service-speed") { GamingCenterView(store:store,initialSection:.speed) }
-                serviceRow("بنق الألعاب","الخوادم والمدن واكتشاف سيرفرات الألعاب","waveform.path.ecg",MessiDesign.blue,
+                serviceRow("بنق الألعاب","الخوادم والمدن واكتشاف خوادم الألعاب","waveform.path.ecg",MessiDesign.blue,
                            badge:pingBadge,
                            blocked:nil,identifier:"service-gaming-ping") { GamingCenterView(store:store,initialSection:.ping) }
                 serviceRow("توجيه الأنتينا","مقارنة الإشارة أثناء تحريك الراوتر",MessiDesign.Symbol.antenna,MessiDesign.accent,
                            badge:nil,blocked:nil,identifier:"service-aiming") { AimingView(store:store) }
                 groupHeader("التحكم المتقدم",MessiDesign.violet,icon:"slider.horizontal.3",count:3)
-                serviceRow("قفل الخلية",store.capabilities.nrCell ? "قفل خلية 4G و5G عند إثبات الدعم" : "قفل خلية 4G عند إثبات الدعم؛ قفل 5G غير مؤكد في هذا الفيرموير","lock",MessiDesign.lte,
+                serviceRow("قفل الخلية",store.capabilities.nrCell ? "قفل خلية 4G و5G؛ قفل 5G مذكور في ملفات الواجهة، غير مؤكد على الجهاز بعد" : "قفل خلية 4G؛ قفل 5G غير مؤكد في هذا الفيرموير","lock",MessiDesign.lte,
                            badge:nil,
                            blocked:store.capabilities.lteCell ? nil : (store.capabilities.inspected ? "غير مؤكد في هذا الفيرموير" : "بانتظار فحص التوافق"),identifier:"service-cell-lock") {
                     AdvancedView(store:store,controlsFirst:true,section:.cellLock)
                 }
-                serviceRow("التحكم بالراوتر",store.capabilities.bridge ? "WAN واستعادة التلقائي وفحص التوافق والجسر" : "WAN واستعادة التلقائي وفحص التوافق؛ الجسر غير مؤكد","slider.horizontal.3",MessiDesign.violet,
+                serviceRow("التحكم بالراوتر",store.capabilities.bridge ? "WAN واستعادة التلقائي وفحص التوافق والجسر؛ الجسر مذكور في ملفات الواجهة، غير مؤكد على الجهاز بعد" : "WAN واستعادة التلقائي وفحص التوافق؛ الجسر غير مؤكد","slider.horizontal.3",MessiDesign.violet,
                            badge:nil,blocked:nil,identifier:"service-controls") { AdvancedView(store:store,controlsFirst:true,section:.controls) }
                 serviceRow("السجل والتشخيص","تاريخ الإشارة وتقرير منقّح قابل للمشاركة","stethoscope",MessiDesign.pink,
                            badge:nil,blocked:nil,identifier:"service-diagnostics") { AdvancedView(store:store,section:.history) }
@@ -608,12 +610,23 @@ struct ServicesView: View {
                 .background(tint.opacity(0.14),in:Capsule())
         }.padding(.top,4)
     }
+    /// Arabic cell-count grammar, same rules as RadioViews:
+    /// خلية واحدة / خليتان / خلايا / خلية.
+    private func cellCountText(_ count:Int) -> String {
+        switch count {
+        case 0: return "لا خلايا"
+        case 1: return "خلية واحدة"
+        case 2: return "خليتان"
+        case 3...10: return "\(count) خلايا"
+        default: return "\(count) خلية"
+        }
+    }
     private var neighborBadge: String? {
         guard !store.neighbors.isEmpty, let time = store.neighborReading?.time else { return nil }
         let stamp = FixtureClock.display(time).formatted(date:.omitted,time:.shortened)
         return store.neighborReading?.isFresh(at:Date()) == true
-            ? "\(store.neighbors.count) خلية · آخر قراءة \(stamp)"
-            : "\(store.neighbors.count) خلية · قراءة سابقة \(stamp)"
+            ? "\(cellCountText(store.neighbors.count)) · آخر قراءة \(stamp)"
+            : "\(cellCountText(store.neighbors.count)) · قراءة سابقة \(stamp)"
     }
 
     private func serviceRow<Destination:View>(_ title:String,_ subtitle:String,_ icon:String,
@@ -932,7 +945,9 @@ struct BandView: View {
             else if store.connected != nil {
                 Button { Task { await store.refresh() } } label: {
                     Image(systemName:"arrow.clockwise").frame(width:44,height:44)
-                }.disabled(store.refreshing).accessibilityLabel("تحديث").accessibilityIdentifier("band-refresh")
+                }.disabled(store.refreshing).accessibilityLabel("تحديث")
+                    .accessibilityHint(store.refreshing ? "جارٍ تحديث القراءة الآن؛ انتظر انتهاءه" : "يحدّث قراءة الراوتر")
+                    .accessibilityIdentifier("band-refresh")
                 if store.failedReads >= 3, let router = store.connected {
                     Button("إعادة الاتصال") { Task { await store.connect(router) } }.font(.footnote)
                         .frame(minHeight:44).contentShape(Rectangle()).accessibilityIdentifier("band-reconnect")
@@ -1054,9 +1069,10 @@ struct BandView: View {
             .accessibilityAddTraits(draft.current.automatic ? .isSelected : [])
     }
     private var allShortcut: some View {
-        Button { select(BandChoice(values:Set(draft.common + draft.extras))) } label: {
-            shortcutLabel("الكل","square.grid.2x2")
-        }.accessibilityIdentifier("select-all")
+        let allSelected = draft.current.values == Set(draft.common + draft.extras)
+        return Button { select(BandChoice(values:Set(draft.common + draft.extras))) } label: {
+            shortcutLabel("الكل",allSelected ? "checkmark.circle.fill" : "square.grid.2x2")
+        }.tint(allSelected ? tint : Color.white).accessibilityIdentifier("select-all")
             .accessibilityLabel("اختيار كل ترددات " + generationLabel)
             .accessibilityAddTraits(
                 draft.current.values == Set(draft.common + draft.extras) ? .isSelected : [])
@@ -1081,13 +1097,17 @@ struct BandView: View {
         Menu {
             ForEach(draft.presets.keys.sorted(),id:\.self) { name in
                 let choice = BandChoice(values:draft.presets[name] ?? [])
-                Button(name + "  ·  " + choice.title(draft.isNR)) { select(choice) }
+                let chosen = draft.current.values == choice.values &&
+                    draft.current.automatic == choice.automatic
+                Button((chosen ? "✓ " : "") + name + "  ·  " + choice.title(draft.isNR)) { select(choice) }
                     .accessibilityIdentifier("band-preset-\(name)")
                     .accessibilityAddTraits(draft.current.values == choice.values &&
                         draft.current.automatic == choice.automatic ? .isSelected : [])
             }
             if saved.valid {
-                Button("المفضلة  ·  " + saved.title(draft.isNR)) { select(saved) }
+                let favoriteChosen = draft.current.values == saved.values &&
+                    draft.current.automatic == saved.automatic
+                Button((favoriteChosen ? "✓ " : "") + "المفضلة  ·  " + saved.title(draft.isNR)) { select(saved) }
                     .accessibilityIdentifier("band-preset-favorite")
                     .accessibilityAddTraits(draft.current.values == saved.values &&
                         draft.current.automatic == saved.automatic ? .isSelected : [])
@@ -1120,6 +1140,8 @@ struct BandView: View {
                         Text(cell.bandwidth.map { technicalNumber($0) + " MHz" } ?? "— MHz").font(.caption.monospacedDigit())
                     }.environment(\.layoutDirection,.leftToRight)
                 }.padding(.vertical,6)
+                    .accessibilityElement(children:.combine)
+                    .accessibilityLabel(activeReadingSpoken(cell))
             }
             Text("— غير متاح").font(.caption).foregroundStyle(.secondary)
             NavigationLink { CarrierList(store:store) } label: {
@@ -1129,6 +1151,27 @@ struct BandView: View {
         }.frame(minHeight:44).surface().accessibilityIdentifier("band-active-readings")
     }
 
+    /// One spoken element per active carrier: context first, then
+    /// every metric with its spoken unit, instead of bare fragments.
+    private func activeReadingSpoken(_ cell:MeasuredCell) -> String {
+        var parts: [String] = ["حامل " + (cell.nr ? "5G" : "4G") +
+            (cell.secondary ? " ثانوي" : " أساسي") + " نشط",
+            "التردد " + (cell.band ?? "غير معروف")]
+        if let pci = cell.pci { parts.append("PCI " + String(pci)) }
+        if let channel = cell.channel {
+            parts.append("القناة " + (cell.nr ? "ARFCN " : "EARFCN ") + String(channel))
+        }
+        for metric in SignalMetric.allCases {
+            parts.append(metric.spokenName + " " +
+                (cell.metrics[metric].map {
+                    messiBidiIsolate(technicalNumber($0)) + " " + metric.spokenUnit
+                } ?? "غير متاح"))
+        }
+        parts.append("عرض النطاق " + (cell.bandwidth.map {
+            messiBidiIsolate(technicalNumber($0)) + " ميغاهرتز"
+        } ?? "غير متاح"))
+        return parts.joined(separator:"، ")
+    }
     private struct LegendItem: Identifiable {
         let icon: String
         let title: String
@@ -1314,7 +1357,10 @@ struct BandView: View {
             ScrollView(.horizontal,showsIndicators:false) {
                 Text(draft.current.title(draft.isNR)).font(.subheadline.weight(.semibold)).foregroundStyle(tint)
                     .accessibilityIdentifier("draft-bands")
-            }.environment(\.layoutDirection,.leftToRight)
+            }
+            // «تلقائي» is Arabic and must start from the right; only
+            // the Latin band list (B1 + B3) scrolls left-to-right.
+            .environment(\.layoutDirection,draft.current.automatic ? .rightToLeft : .leftToRight)
         }
     }
     private var actionBar: some View {
@@ -1522,6 +1568,13 @@ struct ProfileEditor: View {
     @State private var password = ""
     @State private var showPassword = false
     @State private var error = ""
+    private var editorSaveHint: String {
+        if store.busy { return "غير متاح الآن: عملية جارية؛ انتظر انتهاءها" }
+        if profile == nil && password.isEmpty {
+            return "غير متاح الآن: أدخل كلمة مرور الإدارة أولًا"
+        }
+        return ""
+    }
     var body: some View {
         NavigationStack {
             Form {
@@ -1576,19 +1629,26 @@ struct ProfileEditor: View {
                 Section { Text("تُحفظ كلمة المرور في Keychain على هذا الجهاز فقط. اتصل بشبكة راوترك الموثوقة فقط. واجهة الراوتر تستخدم HTTP محليًا دون تشفير.").font(.footnote) }
                 if !error.isEmpty { Text(error).foregroundStyle(.orange) }
                 Section {
+                    if store.busy {
+                        Text("عملية جارية الآن؛ الحفظ مقفل حتى تنتهي.")
+                            .font(.caption).foregroundStyle(.orange)
+                            .fixedSize(horizontal:false,vertical:true)
+                    }
                     Button("حفظ واتصال") {
                         do {
                             let saved = try store.save(name:name,address:address,password:password,existing:profile)
                             password = ""; dismiss(); Task { await store.connect(saved) }
-                        } catch { self.error = error.localizedDescription }
+                        } catch { self.error = arabicErrorText(error) }
                     }.disabled(store.busy || (profile == nil && password.isEmpty))
+                        .accessibilityHint(editorSaveHint)
                         .accessibilityIdentifier("editor-save-connect")
                     Button("حفظ فقط") {
                         do {
                             _ = try store.save(name:name,address:address,password:password,existing:profile)
                             password = ""; dismiss()
-                        } catch { self.error = error.localizedDescription }
+                        } catch { self.error = arabicErrorText(error) }
                     }.disabled(store.busy || (profile == nil && password.isEmpty))
+                        .accessibilityHint(editorSaveHint)
                         .accessibilityIdentifier("editor-save")
                 }
             }.announceChanges(of:error)

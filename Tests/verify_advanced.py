@@ -1,3 +1,5 @@
+if not __debug__:
+    raise SystemExit('verify gates must not run under PYTHONOPTIMIZE/-O: asserts would be stripped')
 from pathlib import Path
 import re as _re_top
 root=Path(__file__).resolve().parents[1]
@@ -289,3 +291,256 @@ assert '[String: Color]' not in _all_swift, 'dictionary color scale (build 53)'
 assert not _re.search(r'=\s*\[[^\]]*:\s*Color\.', _all_swift), 'inferred color dictionary (build 53)'
 assert 'KeyValuePairs<String, Color>' in _views
 print('PASS: charts scales use KeyValuePairs, not dictionaries')
+
+# --- Hardening: strings cannot satisfy wiring checks ---
+# _strip_comments keeps string contents, so a wiring name inside
+# a string literal satisfied the checks above. Re-check wiring
+# on comment-and-string-stripped code, parse field lists as
+# whole sets, and close the alias/brace/dictionary escapes.
+def _blank_strings(text):
+    """Blank string contents (quotes kept) in comment-stripped
+    Swift, so only real code remains."""
+    out = []
+    i, n = 0, len(text)
+    while i < n:
+        hashes = 0
+        while i + hashes < n and text[i + hashes] == '#':
+            hashes += 1
+        triple = text.startswith('"""', i + hashes)
+        if triple or (i + hashes < n and text[i + hashes] == '"'):
+            quote = '"""' if triple else '"'
+            terminator = quote + '#' * hashes
+            escape = '\\' + '#' * hashes
+            j = i + hashes + len(quote)
+            while j < n:
+                if text.startswith(terminator, j):
+                    j += len(terminator)
+                    break
+                if text.startswith(escape + '(', j):
+                    depth = 1
+                    j += len(escape) + 1
+                    while j < n and depth:
+                        if text[j] == '(':
+                            depth += 1
+                        elif text[j] == ')':
+                            depth -= 1
+                        j += 1
+                    continue
+                if text.startswith(escape, j):
+                    j += len(escape) + 1
+                    continue
+                if not triple and text[j] == '\n':
+                    break
+                j += 1
+            out.append('"' + ''.join(
+                c if c == '\n' else ' ' for c in text[i:j]) + '"')
+            i = j
+        else:
+            out.append(text[i]); i += 1
+    return ''.join(out)
+def _code(name):
+    return _blank_strings(_swift(name))
+_api_code = _code('RouterAPI.swift')
+_store_code = _code('Profiles.swift')
+_ui_code = _code('ZTEControlApp.swift')
+_models_code = _code('AdvancedModels.swift')
+for _name in ('TrafficMeter', 'BandAudit', 'NeighborCell',
+              'DNSSetting', 'NetworkMode', 'ProbeSummary'):
+    assert _re_top.search(r'\b' + _name + r'\b', _models_code), _name
+for _name in ('setNetworkMode', 'setDNS', 'setLTECell', 'setNRCell',
+              'setBridge', 'reboot', 'connectWAN',
+              'discoverCapabilities'):
+    assert _re_top.search(r'\bfunc\s+' + _name + r'\s*\(',
+                          _api_code), _name
+for _name in ('recordTelemetry', 'startScan', 'runProbe'):
+    assert _re_top.search(r'\b' + _name + r'\b', _store_code), _name
+assert 'AdvancedView(store:store,section:.history)' in _ui_code
+assert 'section:.dns' in _ui_code and 'section:.cellLock' in _ui_code
+assert 'ICMPEchoPacket' in _code('NetworkProbe.swift')
+assert 'IP_BOUND_IF' in _code('NetworkProbe.swift')
+assert 'wanTail' in _models_code and 'RouterFieldText' in _models_code
+assert 'dnsBadge' in _models_code
+# Field lists parsed whole, exactly one declaration each.
+_status = _re_top.findall(r'\bstatic let statusFields\s*=\s*"([^"]*)"', api)
+assert len(_status) == 1, 'statusFields declared more than once'
+_status_fields = _status[0].split(',')
+assert len(_status_fields) == len(set(_status_fields)) == 66
+assert 'loginfo' in _status_fields
+for _key in ('realtime_rx_bytes', 'realtime_tx_bytes', 'ngbr_cell_info',
+             'cell_id', 'nr5g_nsa_band_lock', 'lte_pci_lock', 'dns_mode',
+             'lte_multi_ca_scell_sig_info'):
+    assert _key in _status_fields, _key
+_identity = _re_top.findall(r'\bidentityFields\s*=\s*"([^"]*)"', api)
+assert len(_identity) == 1
+assert _identity[0].split(',') == [
+    'hardware_version', 'web_version', 'wa_inner_version', 'cr_version',
+    'software_version', 'model_name', 'product_name'], _identity
+_keys_match = _re_top.search(r'\bstatic let keys\s*=\s*\[(.*?)\]',
+                             _models_text, _re_top.S)
+assert _keys_match, 'AdvancedModels keys vanished'
+_keys = _re_top.findall(r'"([^"]*)"', _keys_match.group(1))
+assert _keys == [
+    'apn_mode', 'm_profile_name', 'Current_index', 'wan_apn',
+    'ipv6_wan_apn', 'pdp_type', 'pdp_type_roaming', 'ipv6_pdp_type',
+    'simcard_roam', 'modem_main_state', 'ConnectionMode',
+    'wifi_access_sta_num', 'wifi_chip1_ssid1_ssid',
+    'wifi_chip2_ssid1_ssid', 'wifi_chip1_ssid1_max_access_num',
+    'wifi_chip2_ssid1_max_access_num',
+    'wifi_chip1_ssid1_access_sta_num',
+    'wifi_chip2_ssid1_access_sta_num', 'wifi_chip1_ssid1_wifi_coverage'], \
+    _keys
+_fields_match = _re_top.findall(r'\bstatic let fields\s*=\s*"([^"]*)"',
+                                _models_text)
+assert len(_fields_match) == 1
+assert _fields_match[0].split(',') == [
+    'dns_mode', 'prefer_dns_manual', 'standby_dns_manual',
+    'ipv6_dns_mode', 'ipv6_prefer_dns_manual',
+    'ipv6_standby_dns_manual'], _fields_match
+# administration() must not read loginfo: inspect every string
+# literal in its body as a field list, not a first-line slice.
+_admin = api.split('func administration()', 1)[1].split('func info(', 1)[0]
+for _literal in _re_top.findall(r'"([^"]*)"', _admin):
+    assert 'loginfo' not in _literal.split(','), _literal
+print('PASS: wiring checks on code only, field lists whole')
+
+# --- Hardening: alias, brace-string, Charts dictionary forms ---
+_all_code = ''.join(_blank_strings(_strip_comments(p.read_text()))
+                    for p in (root/'ZTEControl').glob('*.swift'))
+# A typealias for GamingStore would let a second store be built
+# under another name, escaping the shared-store count.
+assert not _re_top.search(r'\btypealias\s+\w+\s*=\s*GamingStore\b',
+                          _all_code), 'typealias for GamingStore'
+assert not _re_top.search(r'\btypealias\s+GamingStore\b', _all_code)
+assert len(_re_top.findall(r'\bGamingStore\b', _all_code)) == 12, \
+    len(_re_top.findall(r'\bGamingStore\b', _all_code))
+# onAppear brace matching on code only: a "}" string inside the
+# closure must not end the scan before a section assignment.
+for _swift_path in sorted((root/'ZTEControl').glob('*.swift')):
+    _code_text = _blank_strings(_strip_comments(_swift_path.read_text()))
+    for _appear in _re_top.finditer(r'\.onAppear\s*\{', _code_text):
+        _depth, _index = 0, _appear.end() - 1
+        while _index < len(_code_text):
+            if _code_text[_index] == '{':
+                _depth += 1
+            elif _code_text[_index] == '}':
+                _depth -= 1
+                if _depth == 0:
+                    break
+            _index += 1
+        assert _depth == 0, f'{_swift_path.name}: unbalanced onAppear'
+        _body = _code_text[_appear.end():_index]
+        assert not _re_top.search(r'(?<![\w])_?section\s*=(?!=)', _body), \
+            f'{_swift_path.name}: section assignment in onAppear'
+# Charts scales: every dictionary spelling, not only [String: Color].
+for _pattern in (r'\[\s*String\s*:\s*Color\s*\]',
+                 r'\bDictionary\s*<\s*String\s*,\s*Color\s*>',
+                 r'=\s*\[[^\]]*:\s*Color\.',
+                 r'\bas\s+\[\s*String\s*:\s*Color\s*\]'):
+    assert not _re_top.search(_pattern, _all_code), _pattern
+for _scale in _re_top.findall(r'\.chart\w*Scale\(([^)]*)\)', _all_code):
+    assert not _re_top.search(r'\[\s*"[^"]*"\s*:', _scale), _scale
+# Forbidden raw labels anywhere in the app, not one file.
+for _raw in ('"Gaming Ping"', '"Servers"', '"Speedtest"',
+             'الوسيط Median', 'Timeout (مهلة', 'Idle خامل',
+             'Loaded تحت الحمل', 'dota2', 'Dota'):
+    assert _raw not in _all_swift, _raw
+print('PASS: no GamingStore alias, onAppear/Charts escapes closed')
+
+# --- Hardening: GameServers.json whitelist and freshness ---
+# serverType/combination whitelist per entry, sourceURL pinned
+# per id, source pinned by its distinguishing token (Arabic
+# label text is edited separately and deliberately not hashed),
+# verifiedAt inside a freshness window, and the Swift fallback
+# mirror pinned for note/verifiedAt derivation.
+import datetime as _datetime
+assert set(_db) == {'entries', 'note', 'schemaVersion', 'verifiedAt'}
+_expected_entries = {
+    'valorant-none': ('valorant', 'none', 'none', False, None, None,
+                      None, 'Valorant'),
+    'cs2-dxb-relay': ('cs2', 'valveRelay', 'live', True, 'ICMP', None,
+                      None,
+                      'https://api.steampowered.com/ISteamApps/'
+                      'GetSDRConfig/v1/?appid=730'),
+    'cs2-fuj-relay': ('cs2', 'valveRelay', 'live', True, 'ICMP', None,
+                      None,
+                      'https://api.steampowered.com/ISteamApps/'
+                      'GetSDRConfig/v1/?appid=730'),
+    'pubg-none': ('pubg', 'none', 'none', False, None, None, None,
+                  'PUBG'),
+    'fortnite-bah': ('fortnite', 'pingHost', 'static', True, 'ICMP',
+                     None, 'ping-bah.ds.on.epicgames.com',
+                     'https://www.exitlag.com/blog/'
+                     'fortnite-middle-east-servers-2026/'),
+    'fortnite-mum': ('fortnite', 'pingHost', 'static', True, 'ICMP',
+                     None, 'ping-mum.ds.on.epicgames.com',
+                     'https://www.exitlag.com/blog/'
+                     'fortnite-middle-east-servers-2026/'),
+    'fortnite-il': ('fortnite', 'pingHost', 'static', True, 'ICMP',
+                    None, 'ping-il.ds.on.epicgames.com',
+                    'https://www.exitlag.com/blog/'
+                    'fortnite-middle-east-servers-2026/'),
+    'apex-me-south-1-beacon': (
+        'apex', 'udpBeacon', 'static', True, 'UDP', 7770,
+        'gamelift-ping.me-south-1.api.aws',
+        'https://docs.aws.amazon.com/gameliftservers/latest/'
+        'developerguide/reference-udp-ping-beacons.html'),
+    'callofduty-none': ('callOfDuty', 'none', 'none', False, None,
+                        None, None, 'Call of Duty'),
+    'overwatch2-none': ('overwatch2', 'none', 'none', False, None,
+                        None, None, 'Overwatch 2'),
+    'siege-uaenorth-beacon': (
+        'siege', 'udpBeacon', 'static', True, 'UDP', 3075,
+        'mpsqosprod.uaenorth.cloudapp.azure.com',
+        'https://learn.microsoft.com/en-us/xbox/playfab/multiplayer/'
+        'servers/using-qos-beacons-to-measure-player-latency-to-azure'),
+    'league-none': ('leagueOfLegends', 'none', 'none', False, None,
+                    None, None, 'League of Legends'),
+    'rocket-none': ('rocketLeague', 'none', 'none', False, None, None,
+                    None, 'Rocket League'),
+}
+assert [e['id'] for e in _entries] == list(_expected_entries), \
+    [e['id'] for e in _entries]
+_source_tokens = {
+    'valorant-none': 'Valorant', 'pubg-none': 'PUBG',
+    'callofduty-none': 'Call of Duty',
+    'overwatch2-none': 'Overwatch 2',
+    'league-none': 'League of Legends',
+    'rocket-none': 'Rocket League',
+    'cs2-dxb-relay': 'GetSDRConfig', 'cs2-fuj-relay': 'GetSDRConfig',
+    'fortnite-bah': 'ExitLag', 'fortnite-mum': 'ExitLag',
+    'fortnite-il': 'ExitLag', 'apex-me-south-1-beacon': 'GameLift',
+    'siege-uaenorth-beacon': 'PlayFab'}
+for _e in _entries:
+    (_game, _type, _availability, _measurable, _protocol, _port,
+     _host, _url) = _expected_entries[_e['id']]
+    assert (_e['game'], _e['serverType'], _e['availability'],
+            _e['measurable'], _e['protocol'], _e['port'],
+            _e['host']) == (_game, _type, _availability, _measurable,
+                            _protocol, _port, _host), _e['id']
+    if _url.startswith('https://'):
+        assert _e['sourceURL'] == _url, (_e['id'], _e['sourceURL'])
+    else:
+        assert _e['sourceURL'] is None, _e['id']
+    assert _source_tokens[_e['id']] in _e['source'], _e['id']
+    assert isinstance(_e['region'], str) and _e['region'], _e['id']
+    assert _e['city'] is None or isinstance(_e['city'], str), _e['id']
+    assert isinstance(_e['note'], str) and _e['note'], _e['id']
+_verified = _datetime.date.fromisoformat(_db['verifiedAt'])
+_today = _datetime.datetime.now(_datetime.timezone.utc).date()
+assert _datetime.date(2027, 1, 1) <= _verified <= _today, _verified
+assert (_today - _verified).days <= 180, \
+    f'GameServers verifiedAt stale: {_verified} (today {_today})'
+for _e in _entries:
+    assert _e['verifiedAt'] == _db['verifiedAt'], _e['id']
+# Fallback mirror: verifiedAt is the pinned static date equal to
+# the JSON date, and note is derived from the mirrored source
+# (the full JSON note is not carried by the 12-argument entry()
+# helper; pinning the derivation makes any drift fail here).
+_static_verified = _re_top.findall(
+    r'\bstatic let verifiedAt\s*=\s*"([^"]*)"', _models_gaming)
+assert _static_verified == [_db['verifiedAt']], _static_verified
+_entry_fn = _models_gaming.split('private static func entry', 1)[1] \
+    .split('\n    }\n}', 1)[0]
+assert _entry_fn.count('verifiedAt: verifiedAt') == 1, _entry_fn
+assert _entry_fn.count('note: source') == 1, _entry_fn
+print('PASS: GameServers whitelist, pinned sources, freshness window')

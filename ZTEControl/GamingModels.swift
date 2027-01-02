@@ -107,7 +107,7 @@ enum GamingGame: String, CaseIterable, Identifiable, Codable {
         case .siege:
             return "منارة جودة اتصال من Microsoft PlayFab في منطقة Azure بالإمارات (UDP 3075)؛ المصدر يثبت منارة المنطقة، ولا يثبت أن Siege تستخدم هذا المضيف بعينه. تقيس منطقة الاستضافة لا خادم مباراة."
         default:
-            return "لا وجهة موثوقة منشورة لهذه اللعبة؛ المعروض تقدير منطقة إلى أقرب نقطة Cloudflare، وليس سيرفر اللعبة."
+            return "لا وجهة موثوقة منشورة لهذه اللعبة؛ المعروض تقدير منطقة إلى أقرب نقطة Cloudflare، وليس خادم مباراة."
         }
     }
 }
@@ -122,7 +122,7 @@ enum GamingTargetKind: String, Codable {
         case .officialICMP: return "نقطة اختبار منسوبة للعبة (ICMP) — توثيق بحثي من مصدر ثالث"
         case .valveRelay: return "وسيط Valve (ليس خادم مباراة)"
         case .udpBeacon: return "منارة صدى لمنطقة الاستضافة (ليست خادم مباراة)"
-        case .regionEstimate: return "تقدير منطقة — ليس سيرفر اللعبة"
+        case .regionEstimate: return "تقدير منطقة — ليس خادم مباراة"
         case .cloudflareNearest: return "أقرب نقطة Cloudflare إليك"
         case .dnsResolver: return "خادم أسماء عام (DNS)"
         }
@@ -471,17 +471,17 @@ enum GamingCatalog {
               "بحث موثق 2027-01-01: لا اسم مضيف منشور لخادم PUBG", nil, "none", false, "none"),
         entry("fortnite-bah", .fortnite, "الشرق الأوسط — البحرين", "المنامة",
               "ping-bah.ds.on.epicgames.com", nil, "ICMP",
-              "نقطة ping منسوبة إلى Epic وموثقة بحثيًا من مصدر ثالث (ExitLag)، لا وثائق Epic رسمية",
+              "نقطة بنق منسوبة إلى Epic وموثقة بحثيًا من مصدر ثالث (ExitLag)، لا وثائق Epic رسمية",
               "https://www.exitlag.com/blog/fortnite-middle-east-servers-2026/",
               "pingHost", true, "static"),
-        entry("fortnite-mum", .fortnite, "الشرق الأوسط — مومباي", "مومباي",
+        entry("fortnite-mum", .fortnite, "جنوب آسيا — الهند", "مومباي",
               "ping-mum.ds.on.epicgames.com", nil, "ICMP",
-              "نقطة ping منسوبة إلى Epic وموثقة بحثيًا من مصدر ثالث (ExitLag)، لا وثائق Epic رسمية",
+              "نقطة بنق منسوبة إلى Epic وموثقة بحثيًا من مصدر ثالث (ExitLag)، لا وثائق Epic رسمية",
               "https://www.exitlag.com/blog/fortnite-middle-east-servers-2026/",
               "pingHost", true, "static"),
-        entry("fortnite-il", .fortnite, "الشرق الأوسط — إسرائيل", "إسرائيل",
+        entry("fortnite-il", .fortnite, "الشرق الأوسط — إسرائيل", nil,
               "ping-il.ds.on.epicgames.com", nil, "ICMP",
-              "نقطة ping منسوبة إلى Epic وموثقة بحثيًا من مصدر ثالث (ExitLag)، لا وثائق Epic رسمية",
+              "نقطة بنق منسوبة إلى Epic وموثقة بحثيًا من مصدر ثالث (ExitLag)، لا وثائق Epic رسمية",
               "https://www.exitlag.com/blog/fortnite-middle-east-servers-2026/",
               "pingHost", true, "static"),
         entry("apex-me-south-1-beacon", .apex, "AWS me-south-1 — البحرين", "المنامة",
@@ -688,7 +688,10 @@ extension ProbeSummary {
         return 100 * Double(stable) / Double(sent)
     }
     static let stabilityDefinition =
-        "الاستقرار: من العينات المرسلة (حتى 50)، نسبة الردود الصالحة الواقعة ضمن ±الأكبر من 10ms أو 15% من وسيط الردود؛ المهلة والقيم غير الصالحة تخفضه، وبلا أي رد يكون 0%."
+        "الاستقرار: نسبة العينات المرسلة التي ردّت بقيمة قريبة من وسيط الردود، والقرب يعني ألا يبتعد الرد عن الوسيط أكثر من الأكبر بين 10 مللي ثانية و15% من الوسيط. العينة بلا رد أو غير الصالحة تُحسب غير مستقرة، وإذا لم يرد أي شيء فالاستقرار 0%. اختبار البنق يرسل "
+        + ArabicCount.samples(GamingCatalog.sampleCount)
+        + " والاكتشاف " + ArabicCount.samples(GamingCatalog.discoverySampleCount)
+        + " لكل وجهة، والنسبة تُحسب من المرسل فعليًا."
 }
 
 /// Arabic diagnosis that relates a measurement to the router radio
@@ -705,7 +708,7 @@ enum GamingDiagnosis {
             if let v = cell.metrics[.rsrq] { parts.append("RSRQ \(Int(v.rounded())) dB") }
             if let v = cell.metrics[.sinr] { parts.append("SINR \(Int(v.rounded())) dB") }
             if let v = cell.metrics[.rssi] { parts.append("RSSI \(Int(v.rounded())) dBm") }
-            if let id = cell.cellID { parts.append("Cell ID \(id)") }
+            if let id = cell.cellID { parts.append("معرّف الخلية \(id)") }
             return parts.joined(separator: " · ")
         }
     }
@@ -730,10 +733,10 @@ enum GamingDiagnosis {
             out.append("فقد الحزم مرتفع (\(Int(loss.rounded()))%): يظهر عادة تقطيعًا في اللعب حتى لو كان الوسيط جيدًا.")
         }
         if jitter >= 15 {
-            out.append("التذبذب مرتفع (\(Int(jitter.rounded()))ms): زمن الرد غير ثابت بين العينات.")
+            out.append("التذبذب مرتفع (\(Int(jitter.rounded())) مللي ثانية): زمن الرد غير ثابت بين العينات.")
         }
         if let median, median >= 80 {
-            out.append("الوسيط مرتفع (\(Int(median.rounded()))ms) لهذه الوجهة تحديدًا؛ قارنه بوجهة أقرب قبل الحكم على الاتصال كله.")
+            out.append("الوسيط مرتفع (\(Int(median.rounded())) مللي ثانية) لهذه الوجهة تحديدًا؛ قارنه بوجهة أقرب قبل الحكم على الاتصال كله.")
         }
         if weakSignal {
             out.append("مؤشرات الإشارة الحالية ضعيفة نسبيًا (انظر لقطة RSRP/RSRQ/SINR أعلاه) وقد ترافق تذبذبًا أو فقدًا، لكنها لا تثبت وحدها أنها السبب؛ الازدحام ومسار المشغّل والوجهة أسباب محتملة أيضًا.")
@@ -1017,7 +1020,7 @@ enum CloudflareSpeed {
     static func loadedDifferenceLine(idle: Double, loaded: Double,
                                      sampleCount: Int) -> String {
         let difference = Int((loaded - idle).rounded())
-        let samples = "(\(sampleCount) عينات تحت الحمل)"
+        let samples = "(" + ArabicCount.samples(sampleCount) + " تحت الحمل)"
         if difference > 0 {
             return "فرق الحمل: زمن الاستجابة تحت الحمل أعلى من قبل الحمل بـ\(difference) مللي ثانية تقريبًا \(samples)."
         }

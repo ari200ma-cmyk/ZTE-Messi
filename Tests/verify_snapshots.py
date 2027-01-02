@@ -1020,5 +1020,515 @@ with tempfile.TemporaryDirectory() as tmp:
     assert _race_path.read_text() == _mutated
     assert not list(tmp.glob("race.json.*.tmp")), list(tmp.iterdir())
 
+
+# ---- Device / symlink / positional / chunk / CLI hardening ----
+
+# Positional gate: one full signature row inverted (48 cells,
+# every channel 0->255) is mean 0.013889 / band 0.055556, under
+# both average thresholds, and must still fail on strong cells.
+_row_flip = bytearray(_total)
+for _i in range(snap.WIDTH * 3):
+    _row_flip[_i] = 255
+_printed = io.StringIO()
+with contextlib.redirect_stdout(_printed):
+    assert snap.compare(_one_name_bundle(_row_flip), bundle(0),
+                        names=(snap.NAMES[0],), fail=False) == \
+        [snap.NAMES[0]]
+assert "mean 0.013889 (threshold 0.025000)" in _printed.getvalue()
+assert "largest horizontal band 0.055556 (threshold 0.060000)" \
+    in _printed.getvalue()
+assert "strong cells 48 (threshold 24, channel diff >127)" \
+    in _printed.getvalue(), _printed.getvalue()
+_expect_value_error(
+    "full-row flip strict",
+    lambda: snap.compare(_one_name_bundle(_row_flip), bundle(0),
+                         names=(snap.NAMES[0],)))
+# Boundary: 24 strong cells (half a row) pass, 25 fail; a diff of
+# exactly 127 is not strong, 128 is.
+for _cells, _value, _passes in ((24, 255, True), (25, 255, False),
+                                (48, 127, True), (48, 128, False)):
+    _rgb = bytearray(_total)
+    for _i in range(_cells * 3):
+        _rgb[_i] = _value
+    if _passes:
+        assert snap.compare(_one_name_bundle(_rgb), bundle(0),
+                            names=(snap.NAMES[0],)) == [], \
+            (_cells, _value)
+    else:
+        _expect_value_error(
+            f"strong cells {_cells} at diff {_value}",
+            lambda r=_rgb: snap.compare(_one_name_bundle(r),
+                                        bundle(0),
+                                        names=(snap.NAMES[0],)))
+# Smoothing tolerance kept: 200 cells (50 per band) moving by
+# 100 per channel -- far beyond anti-aliasing drift, but under
+# half range -- still pass every gate.
+_smooth = bytearray(_total)
+for _band in range(snap.REGIONS):
+    for _k in range(50):
+        _cell = _band * (snap.WIDTH * snap.HEIGHT // snap.REGIONS) \
+            + _k * 17
+        for _channel in range(3):
+            _smooth[_cell * 3 + _channel] = 100
+assert snap.compare(_one_name_bundle(_smooth), bundle(0),
+                    names=(snap.NAMES[0],)) == []
+
+# One device rule: manifest, baseline entry and candidate payload
+# all reject the same names, with bounded single-line errors.
+for _device in ("iPhone 17 Pro Max", "iPhone", "x" * 128):
+    assert snap.validate_device(_device) == _device
+for _device in ("", "   ", " iPhone", "iPhone ", "x" * 129,
+                "x" * 200000, "::error::boom", "a\nb", "a\rb",
+                "a\tb", "a\x7fb", "a\u202eb", "a\u2066b",
+                "a\u200fb", "a\ufeffb", "\ud800", "a\udc00b",
+                "a\u2028b", 7, None):
+    _expect_value_error(f"device {_device!r:.40}",
+                        lambda d=_device: snap.validate_device(d))
+    _bad_entry = dict(entry(10), device=_device)
+    _expect_value_error(
+        f"baseline device {_device!r:.40}",
+        lambda e=_bad_entry: snap.validate_snapshot_entry(
+            snap.NAMES[0], e))
+try:
+    snap.validate_device("x" * 200000)
+except ValueError as _error:
+    assert len(str(_error)) < 300, len(str(_error))
+    assert "\n" not in str(_error)
+try:
+    snap.validate_device("::error::boom")
+except ValueError as _error:
+    assert not str(_error).startswith("::"), _error
+_bad_bundle = bundle(10)
+for _name in snap.NAMES:
+    _bad_bundle["snapshots"][_name]["device"] = "::error::boom"
+_expect_value_error("candidate payload invalid device",
+                    lambda: snap.candidate_payload(_bad_bundle))
+_expect_value_error("validate_baseline invalid device",
+                    lambda: snap.validate_baseline(_bad_bundle))
+_saved_cap = snap.MAX_BASELINE_BYTES
+snap.MAX_BASELINE_BYTES = 10
+try:
+    _expect_value_error("candidate payload over byte cap",
+                        lambda: snap.candidate_payload(bundle(10)))
+finally:
+    snap.MAX_BASELINE_BYTES = _saved_cap
+assert len(snap.candidate_payload(bundle(10))) > 10
+
+with tempfile.TemporaryDirectory() as tmp:
+    tmp = Path(tmp)
+
+    # Chunk semantics: pHYs square non-zero, sBIT all 8, tIME a
+    # real calendar date, tEXt control-free with unique keywords.
+    def _chunk_png(before):
+        ihdr = struct.pack(">IIBBBBB", 192, 320, 8, 2, 0, 0, 0)
+        raw = b"".join(b"\x00" + bytes((10, 20, 30)) * 192
+                       for _ in range(320))
+        return (b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", ihdr)
+                + before + _chunk(b"IDAT", zlib.compress(raw))
+                + _chunk(b"IEND", b""))
+
+    _phys = lambda x, y: _chunk(b"pHYs", struct.pack(">IIB", x, y, 1))
+    _time = lambda *v: _chunk(b"tIME", struct.pack(">HBBBBB", *v))
+    for _label, _before in (
+            ("phys-square", _phys(2835, 2835)),
+            ("sbit-8", _chunk(b"sBIT", bytes([8, 8, 8]))),
+            ("time-leap-day", _time(2028, 2, 29, 23, 59, 60)),
+            ("text-latin1", _chunk(b"tEXt", b"Comment\x00caf\xe9")),
+            ("text-distinct-keywords",
+             _chunk(b"tEXt", b"Comment\x00a")
+             + _chunk(b"tEXt", b"Author\x00b"))):
+        _shot = tmp / f"chunk-ok-{_label}.png"
+        _shot.write_bytes(_chunk_png(_before))
+        assert snap.signature(_shot)["size"] == [192, 320], _label
+    for _label, _before in (
+            ("phys-non-square", _phys(2835, 1000)),
+            ("phys-zero", _phys(0, 0)),
+            ("phys-zero-x", _phys(0, 2835)),
+            ("sbit-7", _chunk(b"sBIT", bytes([8, 8, 7]))),
+            ("sbit-1", _chunk(b"sBIT", bytes([1, 1, 1]))),
+            ("time-feb-31", _time(2027, 2, 31, 0, 0, 0)),
+            ("time-feb-29-nonleap", _time(2027, 2, 29, 0, 0, 0)),
+            ("time-apr-31", _time(2027, 4, 31, 0, 0, 0)),
+            ("time-year-0", _time(0, 1, 1, 0, 0, 0)),
+            ("time-year-10000", _time(10000, 1, 1, 0, 0, 0)),
+            ("text-control", _chunk(b"tEXt", b"k\x00a\x01b")),
+            ("text-newline", _chunk(b"tEXt", b"k\x00a\nb")),
+            ("text-del", _chunk(b"tEXt", b"k\x00a\x7fb")),
+            ("text-c1", _chunk(b"tEXt", b"k\x00a\x85b")),
+            ("text-duplicate-keyword",
+             _chunk(b"tEXt", b"Comment\x00a")
+             + _chunk(b"tEXt", b"Comment\x00b"))):
+        _shot = tmp / f"chunk-bad-{_label}.png"
+        _shot.write_bytes(_chunk_png(_before))
+        _expect_value_error(f"PNG chunk semantics {_label}",
+                            lambda p=_shot: snap.signature(p))
+
+    # RGBA row filters Sub/Average/Paeth (and Up/None) decode to
+    # the same signature as the RGB image with the same pixels.
+    def _rgba_pixel(x, y):
+        return ((x * 7 + y * 13) % 256, (x * 3 + y) % 256,
+                (x + y * 11) % 256)
+
+    def _filtered_rgba(width, height, mode):
+        rows = [b"".join(bytes(_rgba_pixel(x, y) + (255,))
+                         for x in range(width))
+                for y in range(height)]
+        raw = bytearray()
+        previous = bytes(width * 4)
+        for row in rows:
+            raw.append(mode)
+            for i, value in enumerate(row):
+                left = row[i - 4] if i >= 4 else 0
+                above = previous[i]
+                corner = previous[i - 4] if i >= 4 else 0
+                predictor = {0: 0, 1: left, 2: above,
+                             3: (left + above) // 2,
+                             4: _paeth(left, above, corner)}[mode]
+                raw.append((value - predictor) & 255)
+            previous = row
+        ihdr = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)
+        return (b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", ihdr)
+                + _chunk(b"IDAT", zlib.compress(bytes(raw)))
+                + _chunk(b"IEND", b""))
+
+    _rgb_shot = tmp / "rgba-filter-rgb.png"
+    _rgb_shot.write_bytes(_png_pixels(192, 320, _rgba_pixel))
+    _expected_rgb = snap.signature(_rgb_shot)["rgb"]
+    for _mode in (1, 3, 4, 2, 0):
+        _shot = tmp / f"rgba-filter{_mode}.png"
+        _shot.write_bytes(_filtered_rgba(192, 320, _mode))
+        assert snap.signature(_shot)["rgb"] == _expected_rgb, _mode
+
+    # Signature vectors at a size not divisible by the sampling
+    # grid and at the real baseline size 1320x2868, computed
+    # independently from the documented sampling formula.
+    def _expected_signature(width, height, pixel):
+        top, bottom = height * 7 // 100, height * 97 // 100
+        sampling = 4
+        xs = [(2 * i + 1) * width // (2 * snap.WIDTH * sampling)
+              for i in range(snap.WIDTH * sampling)]
+        ys = [top + (2 * i + 1) * (bottom - top)
+              // (2 * snap.HEIGHT * sampling)
+              for i in range(snap.HEIGHT * sampling)]
+        assert len(set(xs)) == len(xs) and len(set(ys)) == len(ys)
+        totals = [[0] * (snap.WIDTH * 3) for _ in range(snap.HEIGHT)]
+        for index_y, y in enumerate(ys):
+            for index_x, x in enumerate(xs):
+                for channel, value in enumerate(pixel(x, y)):
+                    totals[index_y // sampling][
+                        (index_x // sampling) * 3 + channel] += value
+        return bytes(value // (sampling * sampling)
+                     for row in totals for value in row)
+
+    def _odd_pixel(x, y):
+        if y < 23 or y >= 322:
+            return (255, 0, 255)
+        return ((x * 3 + y) % 256, (x + y * 5) % 256,
+                (x // 7 + y // 11) % 256)
+
+    _odd = tmp / "odd-size.png"
+    _odd.write_bytes(_png_pixels(200, 333, _odd_pixel))
+    _odd_signature = snap.signature(_odd)
+    assert _odd_signature["size"] == [200, 333]
+    assert base64.b64decode(_odd_signature["rgb"]) == \
+        _expected_signature(200, 333, _odd_pixel), "odd-size vector"
+
+    _big_width, _big_height = 1320, 2868
+    _big_top = _big_height * 7 // 100
+    _big_bottom = _big_height * 97 // 100
+
+    def _big_pixel(x, y):
+        if y < _big_top or y >= _big_bottom:
+            return (255, 0, 255)
+        return (x % 256, y % 256, (x // 256 + y // 256) % 256)
+
+    _template = bytearray(_big_width * 3)
+    _template[0::3] = bytes(x % 256 for x in range(_big_width))
+    _blue_rows = {}
+    _raw = bytearray()
+    for _y in range(_big_height):
+        _raw.append(0)
+        if _y < _big_top or _y >= _big_bottom:
+            _raw += bytes((255, 0, 255)) * _big_width
+        else:
+            _row = bytearray(_template)
+            _row[1::3] = bytes([_y % 256]) * _big_width
+            _block = _y // 256
+            if _block not in _blue_rows:
+                _blue_rows[_block] = bytes(
+                    (x // 256 + _block) % 256
+                    for x in range(_big_width))
+            _row[2::3] = _blue_rows[_block]
+            _raw += _row
+    _big = tmp / "baseline-size.png"
+    _big.write_bytes(
+        b"\x89PNG\r\n\x1a\n"
+        + _chunk(b"IHDR", struct.pack(
+            ">IIBBBBB", _big_width, _big_height, 8, 2, 0, 0, 0))
+        + _chunk(b"IDAT", zlib.compress(bytes(_raw)))
+        + _chunk(b"IEND", b""))
+    _big_signature = snap.signature(_big)
+    assert _big_signature["size"] == [_big_width, _big_height]
+    assert base64.b64decode(_big_signature["rgb"]) == \
+        _expected_signature(_big_width, _big_height, _big_pixel), \
+        "1320x2868 vector"
+
+    # The duplicate digest covers the cropped-out rows too: a
+    # difference only above/below the crop keeps the signature
+    # but changes the digest; inside the crop both change.
+    _base_shot = tmp / "crop-base.png"
+    _base_shot.write_bytes(_png_pixels(
+        192, 320, lambda x, y: (10, 20, 30)))
+    _base_entry, _base_digest = snap._signature_and_digest(_base_shot)
+    for _label, _changed_y in (("top", 0), ("bottom", 319)):
+        _shot = tmp / f"crop-{_label}.png"
+        _shot.write_bytes(_png_pixels(
+            192, 320,
+            lambda x, y, cy=_changed_y:
+                (200, 0, 0) if y == cy else (10, 20, 30)))
+        _entry, _digest = snap._signature_and_digest(_shot)
+        assert _entry["rgb"] == _base_entry["rgb"], _label
+        assert _digest != _base_digest, _label
+    _inside = tmp / "crop-inside.png"
+    _inside.write_bytes(_png_pixels(
+        192, 320,
+        lambda x, y: (200, 0, 0) if y == 100 else (10, 20, 30)))
+    _entry, _digest = snap._signature_and_digest(_inside)
+    assert _entry["rgb"] != _base_entry["rgb"]
+    assert _digest != _base_digest
+
+    # A FIFO is rejected without blocking (O_NONBLOCK), and the
+    # atomic write fsyncs the destination directory as well as
+    # the temp file.
+    if hasattr(os, "mkfifo"):
+        _fifo = tmp / "fifo.png"
+        os.mkfifo(_fifo)
+        _expect_value_error("FIFO PNG", lambda: snap.signature(_fifo))
+        _expect_value_error(
+            "FIFO read_regular_bytes",
+            lambda: snap.read_regular_bytes(_fifo, 1024, "FIFO"))
+    _fsync_calls = []
+    _real_fsync = os.fsync
+    os.fsync = lambda fd: _fsync_calls.append(fd)
+    try:
+        snap.atomic_write_bytes(tmp / "fsync-target.json", b"{}")
+    finally:
+        os.fsync = _real_fsync
+    assert len(_fsync_calls) >= 2, _fsync_calls
+
+with tempfile.TemporaryDirectory() as tmp:
+    tmp = Path(tmp)
+    _good = _manifest_results(tmp, "good", _manifest_entries())
+    _loaded = snap.load_snapshots(_good)
+
+    # Manifest deviceName obeys the baseline device rule, so a
+    # record can never write a baseline verify rejects; errors
+    # stay bounded and single-line.
+    for _index, _device in enumerate(
+            ("   ", "::error::boom", "x" * 200000, "\ud800",
+             " iPhone", "a\n::error::boom")):
+        _entries = _manifest_entries()
+        for _entry in _entries:
+            _entry[2] = _device
+        _results = _manifest_results(
+            tmp, f"bad-device-{_index}", _entries)
+        try:
+            snap.load_snapshots(_results)
+        except ValueError as _error:
+            assert len(str(_error)) < 400, len(str(_error))
+            assert "\n::error::" not in str(_error), _error
+        else:
+            raise AssertionError(
+                f"load_snapshots accepted device {_device!r:.40}")
+
+    # A symlink loop (or any symlink) as an exported attachment
+    # is a clean ValueError from the lstat check, never a
+    # RuntimeError traceback from resolve().
+    for _label, _link in (("loop", "shot1.png"),
+                          ("self-loop", "shot0.png"),
+                          ("outside", None)):
+        _results = _manifest_results(tmp, f"link-{_label}",
+                                     _manifest_entries())
+        _shot0 = _results / "attachments/shot0.png"
+        _shot0.unlink()
+        if _link is None:
+            _outside = tmp / "outside.png"
+            _outside.write_bytes(png_bytes(192, 320, (9, 9, 9)))
+            _shot0.symlink_to(_outside)
+        else:
+            _shot0.symlink_to(_link)
+            if _label == "loop":
+                _shot1 = _results / "attachments/shot1.png"
+                _shot1.unlink()
+                _shot1.symlink_to("shot0.png")
+        try:
+            snap.load_snapshots(_results)
+        except ValueError as _error:
+            assert "symlink" in str(_error), (_label, _error)
+        except RuntimeError as _error:
+            raise AssertionError(
+                f"symlink {_label} escaped as RuntimeError: {_error}")
+        else:
+            raise AssertionError(f"load_snapshots accepted {_label}")
+
+    # Bounded scan: entry-count and depth caps (directories
+    # counted), manifest attachment cap, bounded mismatch and
+    # unknown-attachment errors with no CI log injection.
+    _many = _manifest_results(tmp, "many-entries",
+                              _manifest_entries())
+    for _i in range(snap.MAX_ATTACHMENT_ENTRIES + 50):
+        (_many / f"attachments/extra{_i}.png").write_bytes(b"")
+    try:
+        snap.load_snapshots(_many)
+    except ValueError as _error:
+        assert "entries" in str(_error), _error
+        assert len(str(_error)) < 400, len(str(_error))
+    else:
+        raise AssertionError("load_snapshots scanned unbounded tree")
+    _deep = _manifest_results(tmp, "deep-tree", _manifest_entries())
+    _nested = _deep / "attachments"
+    for _i in range(snap.MAX_ATTACHMENT_DEPTH + 4):
+        _nested = _nested / f"level{_i}"
+    _nested.mkdir(parents=True)
+    try:
+        snap.load_snapshots(_deep)
+    except ValueError as _error:
+        assert "nested deeper" in str(_error), _error
+    else:
+        raise AssertionError("load_snapshots scanned deep tree")
+    _entries = _manifest_entries() * 7
+    _capped = _manifest_results(tmp, "manifest-cap", _entries)
+    _expect_value_error("manifest attachment cap",
+                        lambda: snap.load_snapshots(_capped))
+    _entries = _manifest_entries()
+    _entries[0][0] = "x" * (snap.MAX_ATTACHMENT_NAME_CHARS + 1)
+    _long_name = _manifest_results(tmp, "long-name", _entries)
+    try:
+        snap.load_snapshots(_long_name)
+    except ValueError as _error:
+        assert len(str(_error)) < 400, len(str(_error))
+    else:
+        raise AssertionError("load_snapshots accepted long name")
+    _entries = _manifest_entries()
+    _entries.append(["x\n::error::boom_0.png", "extra.png",
+                     "iPhone", png_bytes(192, 320, (1, 2, 3))])
+    _unknown = _manifest_results(tmp, "unknown-inject", _entries)
+    try:
+        snap.load_snapshots(_unknown)
+    except ValueError as _error:
+        assert "non-snapshot" in str(_error), _error
+        assert "\n::error::" not in str(_error), _error
+        assert len(str(_error)) < 400, len(str(_error))
+    else:
+        raise AssertionError("load_snapshots accepted unknown name")
+    _extra = _manifest_results(tmp, "many-extra", _manifest_entries())
+    for _i in range(50):
+        (_extra / "attachments"
+         / (f"extra{_i}-" + "y" * 180 + ".png")).write_bytes(b"")
+    try:
+        snap.load_snapshots(_extra)
+    except ValueError as _error:
+        assert "50 item(s)" in str(_error), _error
+        assert len(str(_error)) < 600, len(str(_error))
+    else:
+        raise AssertionError("load_snapshots accepted extra files")
+
+    # CLI verify, strict end to end: identical baseline passes;
+    # a one-row flip, device drift and an invalid device in the
+    # baseline all fail cleanly with no traceback or injection.
+    _strict = tmp / "strict.json"
+    _strict.write_text(json.dumps(_loaded))
+    _run = _run_tool("verify", _good, _strict)
+    assert _run.returncode == 0, (_run.returncode, _run.stderr)
+    assert _run.stdout.count("strong cells 0") == len(snap.NAMES), \
+        _run.stdout
+    _flipped = json.loads(json.dumps(_loaded))
+    _rgb = bytearray(base64.b64decode(
+        _flipped["snapshots"][snap.NAMES[0]]["rgb"]))
+    for _i in range(snap.WIDTH * 3):
+        _rgb[_i] = 255 - _rgb[_i]
+    _flipped["snapshots"][snap.NAMES[0]]["rgb"] = \
+        base64.b64encode(bytes(_rgb)).decode("ascii")
+    _flipped_path = tmp / "strict-row-flip.json"
+    _flipped_path.write_text(json.dumps(_flipped))
+    _run = _run_tool("verify", _good, _flipped_path)
+    assert _run.returncode == 1, (_run.returncode, _run.stderr)
+    assert snap.NAMES[0] in _run.stderr, _run.stderr
+    assert "Traceback" not in _run.stderr
+    for _label, _device in (("drift", "Other"),
+                            ("invalid", "::error::boom"),
+                            ("surrogate", "\ud800")):
+        _data = json.loads(json.dumps(_loaded))
+        for _name in snap.NAMES:
+            _data["snapshots"][_name]["device"] = _device
+        _path = tmp / f"strict-device-{_label}.json"
+        _path.write_text(json.dumps(_data))
+        _run = _run_tool("verify", _good, _path)
+        assert _run.returncode == 1, (_label, _run.returncode,
+                                      _run.stderr)
+        assert "Traceback" not in _run.stderr, (_label, _run.stderr)
+        assert not any(line.startswith("::error::")
+                       for line in _run.stderr.splitlines()), \
+            (_label, _run.stderr)
+        assert all(len(line) < 700
+                   for line in _run.stderr.splitlines()), \
+            (_label, _run.stderr)
+
+    # An invalid actual at record time is a refusal (exit 1,
+    # baseline untouched), not a drift warning; an oversized
+    # candidate is refused before the candidate file is written.
+    _approved = tmp / "approved-invalid-actual.json"
+    _approved.write_text(json.dumps(_loaded))
+    _approved_before = _approved.read_text()
+    _real_load = snap.load_snapshots
+    _saved_argv = sys.argv
+    _saved_ci = {key: os.environ.pop(key, None)
+                 for key in ("GITHUB_ACTIONS",
+                             "UI_SNAPSHOTS_ALLOW_RECORD")}
+    snap.load_snapshots = lambda results: _bad_bundle
+    sys.argv = ["ui_snapshots.py", "record", str(_good),
+                str(_approved), "--i-reviewed-the-screenshots",
+                "--replace-pending-baseline"]
+    _stderr = io.StringIO()
+    try:
+        with contextlib.redirect_stderr(_stderr), \
+                contextlib.redirect_stdout(io.StringIO()):
+            snap.main()
+    except SystemExit as _exit:
+        assert _exit.code == 1, _exit.code
+    else:
+        raise AssertionError("record accepted an invalid actual")
+    finally:
+        snap.load_snapshots = _real_load
+        sys.argv = _saved_argv
+        for _key, _value in _saved_ci.items():
+            if _value is not None:
+                os.environ[_key] = _value
+    assert "device" in _stderr.getvalue(), _stderr.getvalue()
+    assert "warning: drift" not in _stderr.getvalue()
+    assert _approved.read_text() == _approved_before
+
+    _pending_small = tmp / "pending-small.json"
+    _pending_small.write_text(
+        '{"pending_rerecord": true, "snapshots": {}}')
+    assert not (_good / "recorded-baseline.json").exists()
+    _saved_cap = snap.MAX_BASELINE_BYTES
+    snap.MAX_BASELINE_BYTES = 10000
+    sys.argv = ["ui_snapshots.py", "verify", str(_good),
+                str(_pending_small)]
+    try:
+        with contextlib.redirect_stderr(io.StringIO()), \
+                contextlib.redirect_stdout(io.StringIO()):
+            snap.main()
+    except SystemExit as _exit:
+        assert _exit.code == 1, _exit.code
+    else:
+        raise AssertionError("oversized candidate was written")
+    finally:
+        snap.MAX_BASELINE_BYTES = _saved_cap
+        sys.argv = _saved_argv
+    assert not (_good / "recorded-baseline.json").exists()
+
 print("PASS: snapshot compare/signature/containment/record guards "
-      "+ hardening groups 1-12")
+      "+ hardening groups 1-12 + device/symlink/positional/"
+      "chunk/CLI hardening")

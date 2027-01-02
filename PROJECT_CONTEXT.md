@@ -26,23 +26,23 @@
 
 ## خريطة الملفات (51 ملفًا متعقَّبًا على فرع gaming-ping)
 
-### التطبيق — `ZTEControl/` (15 ملف Swift، ~14,144 سطر)
+### التطبيق — `ZTEControl/` (15 ملف Swift، ~14,410 سطر)
 
 | الملف | الأسطر | الدور |
 |---|---|---|
-| `ZTEControlApp.swift` | 1603 | نقطة الدخول `@main`، `WiFiPathObserver`، `ContentView` (4 تبويبات + شريط عائم)، `ServicesView`، `BandView`، `ProfileEditor` |
+| `ZTEControlApp.swift` | 1663 | نقطة الدخول `@main`، `WiFiPathObserver`، `ContentView` (4 تبويبات + شريط عائم)، `ServicesView`، `BandView`، `ProfileEditor` |
 | `Profiles.swift` | 1780 | `RouterStore` (حالة التطبيق كلها)، `Credentials` (Keychain)، `RouterProfile`، `WiFiObservation`، منطق الاتصال/الاستطلاع/الاسترداد/القياس |
-| `RouterAPI.swift` | 1222 | `actor RouterAPI` (النقل والجلسة)، `RouterProtocol` (الأقنعة والتوقيع)، `RadioSnapshot` (تفسير القراءة)، `LocalOnlyDelegate` |
-| `AdvancedModels.swift` | 1611 | نماذج الراديو/الجوار/القدرات (`RouterCapabilities` ومحلّل واجهة الفيرموير)، `NetworkMode`، `DNSSetting`، `ProbeSummary`، `AdvancedCommand`، التشخيص |
-| `AdvancedView.swift` | 797 | شاشات DNS/APN/الوضع/قفل الخلية/التحكم/السجل، `TrafficCard` |
-| `DashboardView.swift` | 922 | الرئيسية: حالة، وضع شبكة، شبكتا قفل 4G/5G، نشطة، عدّادات، روابط سريعة |
-| `MessiDesign.swift` | 539 | رموز التصميم (ألوان/بطاقات/عدّادات/شرائح/نافذة تأكيد التطبيق) — طبقة بصرية فقط |
-| `RadioViews.swift` | 1171 | الخلايا/المجاورة، توجيه الأنتينا، `GamingCenterView` (يضم `GamingHubView`) |
+| `RouterAPI.swift` | 1305 | `actor RouterAPI` (النقل والجلسة)، `RouterProtocol` (الأقنعة والتوقيع)، `RadioSnapshot` (تفسير القراءة)، `LocalOnlyDelegate` |
+| `AdvancedModels.swift` | 1621 | نماذج الراديو/الجوار/القدرات (`RouterCapabilities` ومحلّل واجهة الفيرموير)، `NetworkMode`، `DNSSetting`، `ProbeSummary`، `AdvancedCommand`، التشخيص |
+| `AdvancedView.swift` | 832 | شاشات DNS/APN/الوضع/قفل الخلية/التحكم/السجل، `TrafficCard` |
+| `DashboardView.swift` | 928 | الرئيسية: حالة، وضع شبكة، شبكتا قفل 4G/5G، نشطة، عدّادات، روابط سريعة |
+| `MessiDesign.swift` | 543 | رموز التصميم (ألوان/بطاقات/عدّادات/شرائح/نافذة تأكيد التطبيق) — طبقة بصرية فقط |
+| `RadioViews.swift` | 1209 | الخلايا/المجاورة، توجيه الأنتينا، `GamingCenterView` (يضم `GamingHubView`) |
 | `Measurements.swift` | 447 | `MeasuredCell`، `CellLog`، `GameContext`، `GameRecord`، `PreviousSettings` |
 | `NetworkProbe.swift` | 543 | محرك القياس: ICMP echo وTCP handshake وUDP DNS وUDP Beacon إلى وجهة كتالوج، حلّ DNS موقوت مع حارس عنوان عام، إلغاء يقاطع الانتظار |
-| `GamingModels.swift` | 1095 | كتالوج الألعاب العشر والمدن الثماني من `GameServers.json`، أنواع الوجهات ووسم التقدير، محلّل Valve SDR، حزم Beacon، ترتيب الاكتشاف، التشخيص، حارس IPv4 العام، مساعدات Cloudflare، `SpeedRecord` بـIdle/Loaded |
+| `GamingModels.swift` | 1098 | كتالوج الألعاب العشر والمدن الثماني من `GameServers.json`، أنواع الوجهات ووسم التقدير، محلّل Valve SDR، حزم Beacon، ترتيب الاكتشاف، التشخيص، حارس IPv4 العام، مساعدات Cloudflare، `SpeedRecord` بـIdle/Loaded |
 | `GamingEngine.swift` | 979 | `GamingStore`: قياس 30 عينة، اكتشاف سيرفرات مرتّب، جلب Relay حيًا، Speedtest Cloudflare بـIdle/Loaded قابل للإلغاء، سجل سرعة لكل راوتر |
-| `GamingViews.swift` | 1334 | واجهات بنق الألعاب والخوادم والمدن وقياس السرعة بتصميم 0.8.8: إحصاءات كاملة، رسوم عينات وسجل، إفصاح مصدر |
+| `GamingViews.swift` | 1361 | واجهات بنق الألعاب والخوادم والمدن وقياس السرعة بتصميم 0.8.8: إحصاءات كاملة، رسوم عينات وسجل، إفصاح مصدر |
 | `DashboardEvidence.swift` | 42 | `MessiTab` + تجميع أدلة الرئيسية (منها آخر قياس Ping) |
 | `UIToolkitPreviews.swift` | 59 | معاينات SwiftUI فقط |
 
@@ -51,10 +51,12 @@
 ### الاختبارات والبناء
 
 - `Tests/` — فحوص Swift تُترجم بـ`swiftc` على macOS
-  (`ProtocolChecks` 143، `TransportChecks` 1533، `AdvancedChecks` 1737 سطرًا؛
-  ~740 `precondition`)، وبوابات Python ثابتة (`verify_project`,
+  (`ProtocolChecks` 143، `TransportChecks` 1533، `AdvancedChecks` 1738 سطرًا؛
+  741 `precondition`)، وبوابات Python ثابتة ستّ (`verify_project`,
   `verify_review`, `verify_ui_toolkit`, `verify_advanced`,
-  `verify_quality_tools`, `verify_ipa`, `verify_snapshots`, `ui_snapshots`, `artifact_path`)،
+  `verify_quality_tools`, `verify_snapshots`)، و`verify_ipa` بعد تغليف
+  IPA على macOS، و`ui_snapshots verify` خطوة workflow بعد اختبارات
+  الواجهة، و`artifact_path` مولّد اسم القطعة لا بوابة،
   و`diagnostic_mock_test.cjs`، و`ui-snapshot-baseline.json` (7 مدخلات من 10 أسماء، `pending_rerecord`).
 - `UITests/RouterUITests.swift` — 26 اختبار واجهة على محاكي بفيكسشرز
   دون راوتر حي. العدد مثبّت في `verify_review.py`؛ أي اختبار جديد

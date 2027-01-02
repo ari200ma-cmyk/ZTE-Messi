@@ -234,7 +234,7 @@ private struct GamingStatsGrid: View {
           ForEach(Array(stride(from: 0, to: statRows.count, by: columnCount)), id: \.self) { start in
             HStack(spacing: 8) {
               ForEach(statRows[start..<min(start + columnCount, statRows.count)], id: \.title) { row in
-                stat(row.title, row.value, row.unit)
+                stat(row.slug, row.title, row.value, row.unit)
               }
               if statRows.count - start < columnCount {
                 ForEach(0..<(columnCount - (statRows.count - start)), id: \.self) { _ in
@@ -244,25 +244,25 @@ private struct GamingStatsGrid: View {
             }
           }
           HStack(spacing: 8) {
-            countStat("\(summary.timeoutCount)", "عينات بلا رد (مهلة)")
-            countStat("\(summary.received)/\(summary.sent)", "ردود من المحاولات")
+            countStat("timeouts", "\(summary.timeoutCount)", "عينات بلا رد (مهلة)")
+            countStat("replies", "\(summary.received)/\(summary.sent)", "ردود من المحاولات")
           }
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(identifier)
     }
     private var columnCount: Int { typeSize.isAccessibilitySize ? 2 : 3 }
-    private var statRows: [(title: String, value: Double?, unit: String)] {[
-            ("الوسيط", summary.median, "ms"),
-            ("المتوسط", summary.average, "ms"),
-            ("الأدنى", summary.minimum, "ms"),
-            ("الأعلى", summary.maximum, "ms"),
-            ("المئوي 95", summary.p95, "ms"),
-            ("التذبذب", summary.jitter, "ms"),
-            ("فقد الحزم", summary.packetLossPercent, "%"),
-            ("الاستقرار", summary.stabilityPercent, "%"),
+    private var statRows: [(slug: String, title: String, value: Double?, unit: String)] {[
+            ("median", "الوسيط", summary.median, "ms"),
+            ("average", "المتوسط", summary.average, "ms"),
+            ("minimum", "الأدنى", summary.minimum, "ms"),
+            ("maximum", "الأعلى", summary.maximum, "ms"),
+            ("p95", "المئوي 95", summary.p95, "ms"),
+            ("jitter", "التذبذب", summary.jitter, "ms"),
+            ("packet-loss", "فقد الحزم", summary.packetLossPercent, "%"),
+            ("stability", "الاستقرار", summary.stabilityPercent, "%"),
         ]}
-    private func stat(_ title: String, _ value: Double?, _ unit: String) -> some View {
+    private func stat(_ slug: String, _ title: String, _ value: Double?, _ unit: String) -> some View {
         VStack(spacing: 2) {
             HStack(alignment: .firstTextBaseline, spacing: 2) {
                 Text(gamingNumber(value)).font(.headline.monospacedDigit())
@@ -277,8 +277,9 @@ private struct GamingStatsGrid: View {
                 .stroke(MessiDesign.cardBorder, lineWidth: 1))
             .accessibilityElement(children: .combine)
             .accessibilityLabel("\(title): \(gamingNumber(value)) \(unit)")
+            .accessibilityIdentifier(identifier + "-stat-" + slug)
     }
-    private func countStat(_ value: String, _ title: String) -> some View {
+    private func countStat(_ slug: String, _ value: String, _ title: String) -> some View {
         VStack(spacing: 2) {
             Text(value).font(.headline.monospacedDigit())
                 .environment(\.layoutDirection, .leftToRight)
@@ -291,6 +292,7 @@ private struct GamingStatsGrid: View {
                 .stroke(MessiDesign.cardBorder, lineWidth: 1))
             .accessibilityElement(children: .combine)
             .accessibilityLabel("\(title): \(value)")
+            .accessibilityIdentifier(identifier + "-stat-" + slug)
     }
 }
 
@@ -328,7 +330,7 @@ private struct GamingSamplesChart: View {
                     }
                 }.frame(height: 140)
                     .chartXAxisLabel("العينة").chartYAxisLabel("ms")
-                    .accessibilityLabel("رسم عينات البنق بالميلي ثانية")
+                    .accessibilityLabel("رسم عينات البنق بالمللي ثانية")
                     .environment(\.layoutDirection, .leftToRight)
                     .accessibilityIdentifier(identifier)
                 if samples.contains(where: { $0 == nil }) {
@@ -445,7 +447,7 @@ private struct GamingDiscoverySection: View {
                 }
             }
             if gaming.discoveryPartial, !gaming.discoveryResults.isEmpty {
-                Label("نتائج جزئية: لم يكتمل الاكتشاف (\(gaming.discoveryDoneCount) من \(gaming.discoveryTotalCount) وجهات)، فلا شارة «الأفضل» ولا ترتيب نهائي.",
+                Label("نتائج جزئية: لم يكتمل الاكتشاف (" + ArabicCount.destinations(done: gaming.discoveryDoneCount, total: gaming.discoveryTotalCount) + ")، فلا شارة «الأفضل» ولا ترتيب نهائي.",
                       systemImage: "exclamationmark.triangle")
                     .font(.caption.weight(.medium))
                     .foregroundStyle(MessiDesign.warning)
@@ -551,7 +553,6 @@ struct GamingPingView: View {
                               suffix: "ping")
             GamingDiagnosisCard(gaming: gaming, origins: [.ping], suffix: "ping")
             GamingDiscoverySection(store: store, gaming: gaming, suffix: "ping",
-                                   showLockReason: false,
                                    onSelect: onSelectDiscovery)
             history
         }.glowCard(tint: MessiDesign.accent)
@@ -698,7 +699,7 @@ struct GamingPingView: View {
 
     private var stabilityText: String {
         ProbeSummary.stabilityDefinition
-            + " مهلة كل عينة بهذه الطريقة \(gaming.resultMethod.timeoutSeconds) ثوانٍ."
+            + " مهلة كل عينة بهذه الطريقة " + ArabicCount.seconds(gaming.resultMethod.timeoutSeconds) + "."
     }
     private var dnsText: String {
         guard let ms = gaming.dnsResolutionMS else { return gaming.dnsNote }
@@ -835,6 +836,7 @@ struct GamingPingView: View {
                                 .fixedSize(horizontal: false, vertical: true)
                         }.frame(minHeight: 44)
                             .accessibilityElement(children: .combine)
+                            .accessibilityIdentifier("gaming-history-ranked-\(row.id.uuidString)")
                     }
                 } else {
                     Text("لا قياسات متماثلة كافية للمقارنة بعد؛ المقارنة لا تخلط ألعابًا أو وجهات أو طرقًا مختلفة.")
@@ -844,6 +846,7 @@ struct GamingPingView: View {
                 DisclosureGroup("كل الاختبارات المحفوظة (\(store.gameRecords.count))") {
                     ForEach(store.gameRecords) { row in
                         Button { selectedRecordID = row.id.uuidString } label: {
+                            HStack(alignment: .top, spacing: 8) {
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(recordName(row)).font(.caption.weight(.semibold))
                                     .fixedSize(horizontal: false, vertical: true)
@@ -855,6 +858,16 @@ struct GamingPingView: View {
                                     .fixedSize(horizontal: false, vertical: true)
                             }.frame(maxWidth: .infinity, minHeight: 44,
                                     alignment: .leading)
+                            if row.id == current.id {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .foregroundStyle(MessiDesign.accent)
+                                    .accessibilityHidden(true)
+                            }
+                            }.padding(.horizontal, 8).padding(.vertical, 4)
+                            .background(row.id == current.id
+                                        ? MessiDesign.accent.opacity(0.12)
+                                        : Color.clear,
+                                        in: RoundedRectangle(cornerRadius: 12))
                         }.buttonStyle(.plain)
                             .accessibilityIdentifier("gaming-history-\(row.id.uuidString)")
                             .accessibilityAddTraits(row.id == current.id ? .isSelected : [])
@@ -870,7 +883,14 @@ struct GamingPingView: View {
                     }
                 }.frame(minHeight:44).font(.subheadline).accessibilityIdentifier("gaming-history-disclosure")
             }
-        }
+        }.announceChanges(of: historyAnnouncement)
+    }
+    /// Spoken when a saved record is picked: its detail renders
+    /// above the list, so VoiceOver would otherwise never hear it.
+    private var historyAnnouncement: String {
+        guard selectedRecordID != nil, let current = currentRecord else { return "" }
+        return "تفاصيل السجل المختار: " + recordTitle(current)
+            + "، " + historyStatsText(current)
     }
 
     private var historyDeleteLockText: String {
@@ -890,7 +910,7 @@ struct GamingPingView: View {
     private func recordTitle(_ record: GameRecord) -> String {
         var parts = [record.gameTitle, record.serverTitle,
                      record.kind.label, record.target,
-                     "\(record.samples.count) عينة"].compactMap { $0 }
+                     ArabicCount.samples(record.samples.count)].compactMap { $0 }
         if let kind = record.targetKind { parts.append(kind.label) }
         if let city = record.cityTitle { parts.append(city) }
         return parts.joined(separator: " · ")
@@ -948,6 +968,7 @@ struct GamingServersView: View {
     }
 
     @ViewBuilder private var citiesSection: some View {
+        Group {
             Divider()
             MessiSectionHeader(title: "المدن ونقاط Cloudflare", icon: "mappin.and.ellipse",
                                tint: MessiDesign.nr)
@@ -959,6 +980,7 @@ struct GamingServersView: View {
                     .accessibilityHint("يعرض تفاصيل نقطة هذه المدينة")
             }
             if let city = selectedCity { cityDetail(city) }
+        }.announceChanges(of: selectedCity.map { cityDetailText($0) } ?? "")
     }
 
     @ViewBuilder private var entriesSection: some View {
@@ -1089,7 +1111,11 @@ struct GamingServersView: View {
     }
 
     private func entrySubtitle(_ entry: GameServerEntry) -> String {
-        let city: String = entry.city.map { " — \($0)" } ?? ""
+        // Never repeat a place the region already names
+        // («الشرق الأوسط — مومباي — مومباي»).
+        let city: String = entry.city.flatMap {
+            entry.region.contains($0) ? nil : " — \($0)"
+        } ?? ""
         let proto: String = entry.protocolName.map { " · \($0)" } ?? ""
         let port: String = entry.port.map { ":\($0)" } ?? ""
         return entry.region + city + " · " + entry.serverTypeLabel + proto + port
@@ -1238,17 +1264,17 @@ struct GamingSpeedtestView: View {
     }
 
     @ViewBuilder private func speedRow(_ record: SpeedRecord) -> some View {
-        if typeSize.isAccessibilitySize {
-            VStack(alignment: .leading, spacing: 3) {
-                speedRowContent(record, horizontal: false)
+        Group {
+            if typeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 3) {
+                    speedRowContent(record, horizontal: false)
+                }
+            } else {
+                HStack(spacing: 8) { speedRowContent(record, horizontal: true) }
             }
-                .frame(minHeight: 44)
-                .accessibilityElement(children: .combine)
-        } else {
-            HStack(spacing: 8) { speedRowContent(record, horizontal: true) }
-                .frame(minHeight: 44)
-                .accessibilityElement(children: .combine)
-        }
+        }.frame(minHeight: 44)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("speedtest-record-\(record.id.uuidString)")
     }
 
     @ViewBuilder private func speedRowContent(_ record: SpeedRecord,
@@ -1263,17 +1289,17 @@ struct GamingSpeedtestView: View {
 
     private func resultCard(_ record: SpeedRecord) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            statPair(("التحميل", record.downloadMbps, MessiDesign.accent, "Mbps"),
-                     ("الرفع", record.uploadMbps, MessiDesign.nr, "Mbps"))
-            statPair(("زمن الاستجابة قبل الحمل",
+            statPair(("download", "التحميل", record.downloadMbps, MessiDesign.accent, "Mbps"),
+                     ("upload", "الرفع", record.uploadMbps, MessiDesign.nr, "Mbps"))
+            statPair(("idle-latency", "زمن الاستجابة قبل الحمل",
                       record.idleLatencyMS ?? record.latencyMS,
                       MessiDesign.blue, "ms"),
-                     ("زمن الاستجابة تحت الحمل (\(record.loadedSampleCount ?? 0) عينات)",
+                     ("loaded-latency", "زمن الاستجابة تحت الحمل (" + ArabicCount.samples(record.loadedSampleCount ?? 0) + ")",
                       record.loadedLatencyMS, MessiDesign.orange, "ms"))
-            statPair(("تذبذب قبل الحمل",
+            statPair(("idle-jitter", "تذبذب قبل الحمل",
                       record.idleJitterMS ?? record.jitterMS,
                       MessiDesign.violet, "ms"),
-                     ("تذبذب تحت الحمل", record.loadedJitterMS,
+                     ("loaded-jitter", "تذبذب تحت الحمل", record.loadedJitterMS,
                       MessiDesign.violet, "ms"))
             if let idle = record.idleLatencyMS ?? record.latencyMS,
                let loaded = record.loadedLatencyMS {
@@ -1298,23 +1324,23 @@ struct GamingSpeedtestView: View {
     }
 
     @ViewBuilder private func statPair(
-        _ first: (String, Double?, Color, String),
-        _ second: (String, Double?, Color, String)) -> some View {
+        _ first: (String, String, Double?, Color, String),
+        _ second: (String, String, Double?, Color, String)) -> some View {
         if typeSize.isAccessibilitySize {
             VStack(spacing: 8) {
-                speedStat(first.0, first.1, first.2, unit: first.3)
-                speedStat(second.0, second.1, second.2, unit: second.3)
+                speedStat(first.0, first.1, first.2, first.3, unit: first.4)
+                speedStat(second.0, second.1, second.2, second.3, unit: second.4)
             }
         } else {
             HStack(spacing: 8) {
-                speedStat(first.0, first.1, first.2, unit: first.3)
-                speedStat(second.0, second.1, second.2, unit: second.3)
+                speedStat(first.0, first.1, first.2, first.3, unit: first.4)
+                speedStat(second.0, second.1, second.2, second.3, unit: second.4)
             }
         }
     }
 
-    private func speedStat(_ title: String, _ value: Double?, _ tint: Color,
-                           unit: String) -> some View {
+    private func speedStat(_ slug: String, _ title: String, _ value: Double?,
+                           _ tint: Color, unit: String) -> some View {
         VStack(spacing: 2) {
             HStack(alignment: .firstTextBaseline, spacing: 3) {
                 Text(gamingNumber(value)).font(.title3.bold().monospacedDigit())
@@ -1330,5 +1356,6 @@ struct GamingSpeedtestView: View {
                 .stroke(MessiDesign.cardBorder, lineWidth: 1))
             .accessibilityElement(children: .combine)
             .accessibilityLabel("\(title): \(gamingNumber(value)) \(unit)")
+            .accessibilityIdentifier("speedtest-stat-" + slug)
     }
 }

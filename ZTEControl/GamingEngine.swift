@@ -236,7 +236,7 @@ final class GamingStore: ObservableObject {
         // of hitting Valve on every visit or repeated tap.
         if let cached = relays[game], !cached.isEmpty,
            ValveFetchPolicy.isFresh(lastSuccess: relayFetchedAt[game], now: Date()) {
-            relayMessage = "عناوين الوسيط محدّثة قبل أقل من خمس دقائق (\(cached.count) عناوين)؛ لم يُعَد الجلب."
+            relayMessage = "عناوين الوسيط محدّثة قبل أقل من خمس دقائق (" + ArabicCount.addresses(cached.count) + ")؛ لم يُعَد الجلب."
             relayMessageKind = .success
             return
         }
@@ -269,7 +269,7 @@ final class GamingStore: ObservableObject {
                 self.relays[game] = found
                 self.relayFetchedAt[game] = Date()
                 self.relayFailedAt[game] = nil
-                self.relayMessage = "حُدّثت عناوين الوسيط حيًا (\(found.count) عناوين)."
+                self.relayMessage = "حُدّثت عناوين الوسيط حيًا (" + ArabicCount.addresses(found.count) + ")."
                 self.relayMessageKind = .success
             }
         }
@@ -621,7 +621,7 @@ final class GamingStore: ObservableObject {
                 let remaining = Int(GamingDiscoveryPlan.remainingSeconds(
                     startedAt: startedAt, now: Date()).rounded())
                 self.discoveryProgress =
-                    "قياس \(target.title) — وجهة \(self.discoveryDoneCount + 1) من \(self.discoveryTotalCount)، \(GamingCatalog.discoverySampleCount) عينات، تبقّى من ميزانية الاكتشاف نحو \(remaining) ثانية…"
+                    "قياس \(target.title) — وجهة \(self.discoveryDoneCount + 1) من \(self.discoveryTotalCount)، " + ArabicCount.samples(GamingCatalog.discoverySampleCount) + "، تبقّى من ميزانية الاكتشاف نحو " + ArabicCount.seconds(remaining) + "…"
                 self.discoveryLiveTitle = target.title
                 self.discoveryLiveSamples = []
                 self.currentTarget = target

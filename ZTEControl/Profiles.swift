@@ -625,7 +625,7 @@ enum FixtureClock {
             startPolling(immediate: true)
         } catch {
             guard epoch == original else { return }
-            message = error.localizedDescription
+            message = arabicErrorText(error)
             let state = DiagnosticState.from(error)
             note(.connection,state == .session ? .session : .disconnected)
         }
@@ -866,7 +866,7 @@ enum FixtureClock {
                 // interrupted), never leave "checking support" on screen
                 // for a request that was not sent.
                 if original == epoch { await expireIfNeeded(error,on:current) }
-                bandResult = "لم يُرسل الطلب: " + error.localizedDescription
+                bandResult = "لم يُرسل الطلب: " + arabicErrorText(error)
                 note(.capability,DiagnosticState.from(error))
                 note(.bands,.blocked)
             }
@@ -888,7 +888,7 @@ enum FixtureClock {
             note(.bands,.accepted)
         } catch {
             await expireIfNeeded(error,on:current)
-            bandResult = "لم يتأكد تغيير الترددات: \(error.localizedDescription)"
+            bandResult = "لم يتأكد تغيير الترددات: \(arabicErrorText(error))"
             note(.bands,DiagnosticState.from(error))
         }
         fields = [:]; lastUpdate = nil
@@ -938,7 +938,7 @@ enum FixtureClock {
         do {
             _ = try RouterProtocol.lteMask(lte, auto: lteAuto)
             _ = try RouterProtocol.nrMask(nr, auto: nrAuto)
-        } catch { combinedResult = error.localizedDescription; return }
+        } catch { combinedResult = arabicErrorText(error); return }
         let radio = RadioSnapshot(fields:fields)
         guard !NRMaskReading(radio).conflictDetected else {
             combinedResult = "لم يُرسل الطلب. تعارضت قراءات وضع الشبكة أو قناع 5G."
@@ -979,7 +979,7 @@ enum FixtureClock {
             await expireIfNeeded(error,on:current)
             if current === api && epoch == startEpoch { fields = [:]; lastUpdate = nil }
             if current === api {
-                combinedResult = "لم يتأكد تغيير 4G؛ لم يُرسل أمر 5G. " + error.localizedDescription
+                combinedResult = "لم يتأكد تغيير 4G؛ لم يُرسل أمر 5G. " + arabicErrorText(error)
             }
             return
         }
@@ -1000,7 +1000,7 @@ enum FixtureClock {
         } catch {
             await expireIfNeeded(error,on:current)
             if current === api {
-                combinedResult = "تم قبول أمر 4G؛ لم يتأكد أمر 5G. راجع الحالة قبل إعادة المحاولة. " + error.localizedDescription
+                combinedResult = "تم قبول أمر 4G؛ لم يتأكد أمر 5G. راجع الحالة قبل إعادة المحاولة. " + arabicErrorText(error)
             }
         }
         guard mayContinueAdvanced(current,epoch:startEpoch), !Task.isCancelled else { return }
@@ -1148,7 +1148,7 @@ enum FixtureClock {
             administrationMessage = "تعذّرت قراءة إعدادات الإدارة. القيم السابقة تظل مؤرخة إن وجدت."
             await expireIfNeeded(error,on:current)
             guard current === api, foreground, epoch == original else { return }
-            if case RouterError.noSession = error { administrationMessage = error.localizedDescription }
+            if case RouterError.noSession = error { administrationMessage = arabicErrorText(error) }
         }
     }
     var canRestart:Bool { canApply && capabilities.reboot }
@@ -1190,7 +1190,7 @@ enum FixtureClock {
             capabilities = detected
             advancedResult = detected.inspected
                 ? "اكتمل الفحص بالقراءة فقط. يلزم تأكيد كل أمر على حدة."
-                : RouterError.capabilityReadFailed.localizedDescription
+                : arabicErrorText(RouterError.capabilityReadFailed)
             note(.capability,detected.inspected ? .fresh : .incompleteEvidence)
         } catch {
             guard foreground, current === api, original == epoch else { return }
@@ -1201,7 +1201,7 @@ enum FixtureClock {
             if case RouterError.noSession = error { capabilities.serviceRead = .expired }
             await expireIfNeeded(error,on:current)
             guard foreground, current === api, original == epoch else { return }
-            advancedResult = error.localizedDescription
+            advancedResult = arabicErrorText(error)
             note(.capability,DiagnosticState.from(error))
         }
     }
@@ -1323,7 +1323,7 @@ enum FixtureClock {
                 } catch {
                     guard current === api else { return }
                     await endSession(current,expired:true)
-                    message = error.localizedDescription
+                    message = arabicErrorText(error)
                     return
                 }
             }
@@ -1373,12 +1373,12 @@ enum FixtureClock {
                 await expireIfNeeded(cause,on:current)
             }
             guard failure?.dispatched == true else {
-                restartResult = "لم يُرسل طلب إعادة التشغيل: " + cause.localizedDescription
+                restartResult = "لم يُرسل طلب إعادة التشغيل: " + arabicErrorText(cause)
                 note(.restart,state == .session || state == .unannounced ? state : .blocked)
                 return
             }
             if state == .session || state == .refused || cause is CancellationError {
-                restartResult = cause.localizedDescription
+                restartResult = arabicErrorText(cause)
                 note(.restart,state)
                 return
             }
@@ -1511,10 +1511,10 @@ enum FixtureClock {
         }
         var observedNR:NRLockTarget?
         if case .nrCell(let pci,let channel,let band,_,false) = command {
-            guard let nrSource else { advancedResult = RouterError.changedNRCell.localizedDescription; return }
+            guard let nrSource else { advancedResult = arabicErrorText(RouterError.changedNRCell); return }
             if case .current(let target) = nrSource {
                 guard NRLockTarget(fields) == target, target.matches(pci:pci,channel:channel,band:band) else {
-                    advancedResult = RouterError.changedNRCell.localizedDescription
+                    advancedResult = arabicErrorText(RouterError.changedNRCell)
                     return
                 }
                 observedNR = target
@@ -1574,7 +1574,7 @@ enum FixtureClock {
         if case .nrCell(let pci,let channel,let band,_,false) = command,
            case .current(let target) = nrSource,
            NRLockTarget(fields) != target || !target.matches(pci:pci,channel:channel,band:band) {
-            advancedResult = RouterError.changedNRCell.localizedDescription
+            advancedResult = arabicErrorText(RouterError.changedNRCell)
             return
         }
         let snapshot = PreviousSettings(router:device,epoch:epoch,fields:fields)
@@ -1682,7 +1682,7 @@ enum FixtureClock {
         } catch {
             await expireIfNeeded(error,on:current)
             if current === api {
-                advancedResult = "لم يتأكد الطلب: " + error.localizedDescription
+                advancedResult = "لم يتأكد الطلب: " + arabicErrorText(error)
             }
         }
         if lastAdvancedCommand != nil { fields = [:]; lastUpdate = nil }

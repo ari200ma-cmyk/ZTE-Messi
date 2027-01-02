@@ -322,8 +322,8 @@ struct DashboardView: View {
         let jitter: String = probe.summary.jitter.map(technicalNumber) ?? "غير متاح"
         let time: String = FixtureClock.display(probe.date)
             .formatted(date:.omitted,time:.shortened)
-        return server + "الوسيط " + messiBidiIsolate(median) + " ميلي ثانية، تذبذب "
-            + messiBidiIsolate(jitter) + " ميلي ثانية، وقت القياس " + time
+        return server + "الوسيط " + messiBidiIsolate(median) + " مللي ثانية، تذبذب "
+            + messiBidiIsolate(jitter) + " مللي ثانية، وقت القياس " + time
     }
 
     private func statusGeneration(fresh:Bool) -> String {
@@ -408,7 +408,6 @@ struct DashboardView: View {
                 .overlay(RoundedRectangle(cornerRadius:15)
                     .stroke(MessiDesign.cardBorder,lineWidth:1.2))
                 .accessibilityElement(children:.contain)
-                .accessibilityLabel("وضع الشبكة")
             if confirmed == .sa {
                 Text("الوضع الحالي 5G SA فقط، وهو مختلف عن 5G NSA.")
                     .font(.caption).foregroundStyle(.orange)
@@ -603,24 +602,31 @@ struct DashboardView: View {
                     .font(.subheadline.weight(.semibold))
                     .fixedSize(horizontal:false,vertical:true)
                 Spacer()
-                Button {
-                    setChoice(nr:nr,choice.automatic ? BandChoice() : .auto)
-                } label: {
-                    Text(choice.automatic ? "تلقائي ✓" : "تلقائي")
-                        .font(.caption.weight(.semibold)).foregroundStyle(tint)
-                        .frame(minWidth:44,minHeight:44).contentShape(Rectangle())
-                }.accessibilityAddTraits(choice.automatic ? .isSelected : [])
-                    .accessibilityIdentifier((nr ? "home-auto-5G" : "home-auto-4G") + (extras ? "-extras" : ""))
-                    .accessibilityLabel("تلقائي ترددات " + (nr ? "5G" : "4G"))
-                Button {
-                    setChoice(nr:nr,BandChoice(values:Set(probe.common + probe.extras)))
-                } label: {
-                    Text("الكل").font(.caption.weight(.semibold)).foregroundStyle(tint)
-                        .frame(minWidth:44,minHeight:44).contentShape(Rectangle())
-                }.accessibilityAddTraits(
-                    choice.values == Set(probe.common + probe.extras) ? .isSelected : [])
-                    .accessibilityIdentifier((nr ? "home-all-5G" : "home-select-all") + (extras ? "-extras" : ""))
-                    .accessibilityLabel("اختيار كل ترددات " + (nr ? "5G" : "4G"))
+                // The extras grids share the same choice, so repeating
+                // «تلقائي»/«الكل» here only duplicated the same two
+                // buttons (same labels, same actions) under
+                // «باقي الترددات»; they live on the common grid only.
+                if !extras {
+                    Button {
+                        setChoice(nr:nr,choice.automatic ? BandChoice() : .auto)
+                    } label: {
+                        Text(choice.automatic ? "تلقائي ✓" : "تلقائي")
+                            .font(.caption.weight(.semibold)).foregroundStyle(tint)
+                            .frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+                    }.accessibilityAddTraits(choice.automatic ? .isSelected : [])
+                        .accessibilityIdentifier(nr ? "home-auto-5G" : "home-auto-4G")
+                        .accessibilityLabel("تلقائي ترددات " + (nr ? "5G" : "4G"))
+                    Button {
+                        setChoice(nr:nr,BandChoice(values:Set(probe.common + probe.extras)))
+                    } label: {
+                        Text(choice.values == Set(probe.common + probe.extras) ? "الكل ✓" : "الكل")
+                            .font(.caption.weight(.semibold)).foregroundStyle(tint)
+                            .frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+                    }.accessibilityAddTraits(
+                        choice.values == Set(probe.common + probe.extras) ? .isSelected : [])
+                        .accessibilityIdentifier(nr ? "home-all-5G" : "home-select-all")
+                        .accessibilityLabel("اختيار كل ترددات " + (nr ? "5G" : "4G"))
+                }
             }
             LazyVGrid(columns:bandColumns,spacing:6) {
                 ForEach(bands,id:\.self) { band in

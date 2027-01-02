@@ -135,6 +135,7 @@ struct MessiSectionHeader: View {
 
 /// Small state pill, e.g. «متصل الآن» beside the router name.
 struct MessiStatusPill: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     let text: String
     var tint: Color = MessiDesign.accent
     /// Spoken description with context when the visible text is a
@@ -144,8 +145,11 @@ struct MessiStatusPill: View {
     var body: some View {
         HStack(spacing: 6) {
             Circle().fill(tint).frame(width: 7, height: 7).accessibilityHidden(true)
+            // At accessibility sizes a horizontally fixed pill can
+            // overflow its row; let the text wrap there instead.
             Text(text).font(.caption.weight(.semibold))
-                .fixedSize(horizontal: true, vertical: false)
+                .fixedSize(horizontal: !typeSize.isAccessibilitySize,
+                           vertical: typeSize.isAccessibilitySize)
                 .accessibilityLabel(spoken ?? text)
         }
         .foregroundStyle(tint)

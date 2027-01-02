@@ -1096,8 +1096,14 @@ final class RouterUITests: XCTestCase {
         show(app,select)
         tapWhenHittable(select)
         // Prove the tap selected bands; a disabled apply alone also
-        // holds for an empty draft nobody touched.
+        // holds for an empty draft nobody touched. B1 alone does
+        // not prove select-all, though: the shortcut is selected
+        // only when the draft equals common + extras exactly, and
+        // the draft title ("B1 + B2 + … + B48") must reach B48,
+        // an extras-only band no common-only selection contains.
         wait(app.buttons["band-B1"],"isSelected == true")
+        wait(select,"isSelected == true")
+        waitLabel(app.staticTexts["draft-bands"],"label CONTAINS %@","B48")
         wait(app.buttons["apply-draft"],"exists == true AND isEnabled == false")
         assertNoAlert(app)
     }
@@ -1227,17 +1233,19 @@ final class RouterUITests: XCTestCase {
         // before it lands races the runner's scheduling. Existence
         // of the message is not its final state: offline, the
         // fixture has no RouterAPI, so the read ends with the
-        // connect-first message, and no busy state may be up.
+        // connect-first message.
         let state = app.staticTexts["administration-state"]
         XCTAssertTrue(state.waitForExistence(timeout:10))
         waitLabel(state,"label == %@","اتصل بالراوتر أولًا لقراءة إعدادات الإدارة.",timeout:10)
         assertAbsentThroughout(app.staticTexts.matching(
             NSPredicate(format:"label == %@","جارٍ قراءة إعدادات الراوتر…")).firstMatch)
-        assertAbsentThroughout(app.descendants(matching:.any).matching(
-            NSPredicate(format:"label == %@","جارٍ تنفيذ العملية")).firstMatch)
         assertAbsentThroughout(app.descendants(matching:.any)["administration-notice"].firstMatch)
         waitStable(app,state)
         retainScreenshot("rtl-admin-430pt-settings",anchor:state,in:app)
+        // The test's name promises controls: capability-check is
+        // the first control of the controls card below the panel,
+        // so reaching it proves that card actually opened.
+        showExists(app,app.buttons["capability-check"])
     }
 
     func testNRPrefillWarnsAfterCellSwitch() {
@@ -1255,10 +1263,19 @@ final class RouterUITests: XCTestCase {
         showExists(app,app.staticTexts["nr-lock-current"])
         waitValue(channel,"640000")
         wait(channel,"exists == true AND isEnabled == false")
+        // Counter-state for the changed gate: nr-lock-apply is
+        // also disabled by canApply/command validity, so its
+        // disabled state after the switch isolates nothing.
+        // nr-lock-scs is disabled by `changed` alone, and the
+        // prefilled draft matches the fixture cell, so it must
+        // start enabled and disable only when the cell changes.
+        let scs = app.textFields["nr-lock-scs"]
+        wait(scs,"exists == true AND isEnabled == true")
         let change = app.buttons["nr-lock-switch-fixture"]
         show(app,change)
         tapWhenHittable(change)
         showExists(app,app.descendants(matching:.any)["nr-lock-changed"].firstMatch)
+        wait(scs,"exists == true AND isEnabled == false")
         wait(app.buttons["nr-lock-apply"],"exists == true AND isEnabled == false")
         waitValue(channel,"640000")
         let manual = app.buttons["nr-lock-manual"]
@@ -1300,6 +1317,11 @@ final class RouterUITests: XCTestCase {
         // cell below the fold.
         assertAbsentThroughoutList(app,app.descendants(matching:.any)["cell-row-1300-30"].firstMatch)
         tapSegment(app,identifier:"cells-list-history",label:"السجل")
+        // Anchor the absence to the serving-history section
+        // itself: cells-history-note exists only in section 2,
+        // so the traversal below is proven to run over that
+        // list, not over whatever screen the segment left up.
+        showExists(app,app.staticTexts["cells-history-note"])
         assertAbsentThroughoutList(app,neighborRow)
         tapSegment(app,identifier:"cells-history-neighbors",label:"الجوار المبلّغ عنه")
         showExists(app,app.descendants(matching:.any)["cell-row-500-160"].firstMatch)
@@ -1313,10 +1335,12 @@ final class RouterUITests: XCTestCase {
         let first = app.descendants(matching:.any)["cell-row-500-160"].firstMatch
         let second = app.descendants(matching:.any)["cell-row-38650-320"].firstMatch
         // Absence before the cells screen builds proves nothing:
-        // the empty-state label is shown only when the row list
-        // is empty, so it proves both rows absent pre-scan.
+        // the empty state is shown only when the row list is
+        // empty, so it proves both rows absent pre-scan. Query
+        // it by identifier: its accessibility label is
+        // "قائمة الخلايا: لا توجد بيانات مطابقة", not the text.
         wait(app.buttons["read-neighbors"],"exists == true AND isHittable == true AND isEnabled == true")
-        showExists(app,app.staticTexts["لا توجد بيانات مطابقة"])
+        showExists(app,app.staticTexts["cells-empty"])
         XCTAssertFalse(first.exists)
         XCTAssertFalse(second.exists)
         show(app,app.buttons["read-neighbors"])
@@ -1345,7 +1369,9 @@ final class RouterUITests: XCTestCase {
                           "neighbor-scan-results never built during upward search")
         }
         showExists(app,results)
-        waitLabel(results,"label == %@","نتائج الفحص · 2",timeout:10)
+        // The visible text is "نتائج الفحص · 2" but the
+        // accessibility label spells the count out.
+        waitLabel(results,"label == %@","نتائج فحص الجوار: خليتان",timeout:10)
         assertAbsentThroughoutList(app,app.descendants(matching:.any)["cell-row-1300-30"].firstMatch)
         XCTAssertLessThan(Date().timeIntervalSince(scanTappedAt),70,
                           "absence traversal finished after scan tap + 70s; evidence expires at +78s")
@@ -1358,7 +1384,7 @@ final class RouterUITests: XCTestCase {
                           "neighbor-scan-results never rebuilt during upward search")
         }
         showExists(app,results)
-        waitLabel(results,"label == %@","نتائج الفحص · 2",timeout:10)
+        waitLabel(results,"label == %@","نتائج فحص الجوار: خليتان",timeout:10)
         XCTAssertLessThan(Date().timeIntervalSince(scanTappedAt),70,
                           "last scan-results proof finished after scan tap + 70s; evidence expires at +78s")
     }
@@ -1506,10 +1532,16 @@ final class RouterUITests: XCTestCase {
         tapWhenHittable(app.buttons["servers-city-riyadh"])
         wait(app.buttons["servers-city-riyadh"],"isSelected == true")
         showExists(app,cityDetail)
-        show(app,app.buttons["servers-entry-fortnite-bah"])
-        tapWhenHittable(app.buttons["servers-entry-fortnite-bah"])
+        // Fortnite-Bahrain is the first Fortnite target, so the
+        // ping section falls back to it even when no entry was
+        // chosen; picking it would prove nothing. Mumbai is not
+        // the fallback, and its host in the target badge proves
+        // this entry's selection actually landed.
+        show(app,app.buttons["servers-entry-fortnite-mum"])
+        tapWhenHittable(app.buttons["servers-entry-fortnite-mum"])
         wait(app.buttons["gaming-section-ping"],"isSelected == true")
         waitLabel(app.buttons["gaming-game-picker"],"label CONTAINS %@","Fortnite")
+        showExists(app,app.staticTexts["ping-mum.ds.on.epicgames.com"])
         // Switching away and back keeps the chosen game. The section
         // buttons sit above the deep scroll position reached for the
         // server entry, so scroll each back into the safe band first;

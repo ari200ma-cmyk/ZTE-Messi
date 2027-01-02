@@ -1,6 +1,14 @@
+if not __debug__:
+    raise SystemExit('verify gates must not run under PYTHONOPTIMIZE/-O: asserts would be stripped')
 from pathlib import Path
 import re
 root=Path(__file__).resolve().parents[1]
+# build.sh is pinned whole: its preamble, swiftc line and
+# xcodebuild line are part of the gate, so any edit to it is a
+# deliberate, reviewed change to this digest as well.
+import hashlib as _hashlib
+assert _hashlib.sha256((root/'Tests/build.sh').read_bytes()).hexdigest() == \
+    'ee479b5d25e5597834b314cca8b4a844f30ecdce22d6e4f25d2066df2f159c4a', 'Tests/build.sh changed; review and re-pin its digest'
 source=''.join(p.read_text() for p in (root/'ZTEControl').glob('*.swift'))
 for identifier in ['simulatorWidth','home-aim','aim-empty','apply-draft','select-all','aim-header-','aim-missing-','-offline-radio','PreviousSettings','CellRow','GameRecord','CellLog']:
     assert identifier in source, identifier
@@ -504,7 +512,7 @@ def _resolves(identifier):
                for p, pat in _dynamic.items())
 missing = [i for i in sorted(queried) if not _resolves(i)]
 assert not missing, f'UI test identifiers without producers: {missing}'
-assert len(queried) == 91, f'queried identifier count changed: {len(queried)}'
+assert len(queried) == 95, f'queried identifier count changed: {len(queried)}'
 print(f'PASS: {len(queried)} UI test identifiers have producers')
 
 # FixtureClock must stay DEBUG-simulator-only: an unconditional
@@ -881,7 +889,7 @@ _thresholds = []
 for _node in _ast.walk(_snap_tree):
     if not (isinstance(_node, _ast.BoolOp)
             and isinstance(_node.op, _ast.Or)
-            and len(_node.values) == 2):
+            and len(_node.values) in (2, 3)):
         continue
     _pair = {}
     for _cmp in _node.values:
@@ -945,3 +953,185 @@ assert isinstance(_worst_elt, _ast.BinOp) \
         lambda n: isinstance(n, _ast.Name) and n.id == 'stripe'), \
     'worst denominator is not stripe * 255'
 print('PASS: snapshot geometry 48x72x4 and thresholds mean 0.025 / band 0.060 pinned')
+
+# --- Hardening: sanitized raw checks, query forms, substance ---
+# The first checks in this file run on raw concatenated source;
+# re-check them sanitized so a comment/string decoy proves
+# nothing. Identifier-shaped names must be decoded string
+# literals; type names must be code.
+_decoded_strings = set(_code_strings)
+for _identifier in ('home-aim', 'aim-empty', 'apply-draft',
+                    'select-all', '-offline-radio'):
+    assert _identifier in _decoded_strings, _identifier
+for _prefix in ('aim-header-', 'aim-missing-'):
+    assert any(value.startswith(_prefix)
+               for value in _decoded_strings), _prefix
+for _type_name in ('simulatorWidth', 'PreviousSettings', 'CellRow',
+                   'GameRecord', 'CellLog'):
+    assert re.search(r'\b' + _type_name + r'\b', _code), _type_name
+_build_sh = (root/'Tests/build.sh').read_text()
+_swiftc_lines = [line for line in _build_sh.splitlines()
+                 if line.startswith('swiftc ')]
+assert len(_swiftc_lines) == 1
+assert 'ZTEControl/Measurements.swift' in _swiftc_lines[0].split()
+for _file in ('Measurements.swift', 'RadioViews.swift'):
+    assert 'path = ' + _file + ';' in project
+assert 'https://fast.com' in _decoded_strings
+assert _code.count('requiredInterfaceType = .wifi') >= 1
+# Concurrency/capability markers on sanitized code, not raw text.
+_profiles_code, _profiles_strings = _sanitize_swift(_profiles)
+for _marker in ('refreshingOwners', 'advancedInFlight',
+                'guard api === current else { return }', 'pendingAPI',
+                'func setInactive()'):
+    assert _marker in _profiles_code, _marker
+_advanced_code, _advanced_strings = _sanitize_swift(_advanced)
+assert 'SET_BEARER_PREFERENCE#forwarded' in _advanced_strings
+assert 'contains("strBearerPreference")' not in _advanced
+print('PASS: review raw checks re-verified sanitized')
+
+# Query forms that bypass identifier extraction: predicate
+# formats are whitelisted as decoded literals, variable
+# subscripts are limited to the reviewed tapSegment locals, and
+# the picker/prefix literals those locals carry are resolved.
+_predicate_whitelist = {
+    'value == %@', 'value != %@', 'exists == true', 'exists == false',
+    'exists == true AND isHittable == true',
+    'identifier BEGINSWITH %@', 'label == %@', 'label CONTAINS %@',
+    'NOT (label CONTAINS %@)',
+    'isHittable == true AND isEnabled == true',
+    'isSelected == true', 'isSelected == false'}
+_predicate_like = {value for value in _tests_strings
+                   if re.search(r'\b(?:exists|isHittable|isEnabled|'
+                                r'isSelected|identifier|label|value)\b'
+                                r'.*(?:==|!=|CONTAINS|BEGINSWITH)',
+                                value)}
+_state_predicate = re.compile(
+    r'^(?:exists|isHittable|isEnabled|isSelected) == (?:true|false)'
+    r'(?: AND (?:exists|isHittable|isEnabled|isSelected)'
+    r' == (?:true|false))*$')
+assert all(value in _predicate_whitelist
+           or _state_predicate.match(value)
+           for value in _predicate_like), \
+    _predicate_like - _predicate_whitelist
+assert _predicate_like, 'predicate queries vanished from UI tests'
+# NSPredicate(format:) with a variable only in the two reviewed
+# helpers (wait/waitLabel), whose callers pass whitelisted
+# literals checked above.
+assert len(re.findall(r'NSPredicate\(format:predicate\b',
+                      _tests_code)) == 2
+for _match in re.finditer(r'NSPredicate\(format:(?!"|predicate\b)',
+                          _tests_code):
+    raise AssertionError('NSPredicate format is not a literal')
+assert 'element(boundBy:' not in _tests_code
+assert not re.search(r'matching\(\s*identifier:\s*(?!")', _tests_code)
+for _match in re.finditer(_query + r'\[([^\]]*)\]', _tests_code):
+    _subscript = _match.group(1).strip()
+    if re.fullmatch(r'"__STR\d+__"', _subscript):
+        continue
+    if re.fullmatch(r'\w+\s*\?\s*"__STR\d+__"\s*:\s*"__STR\d+__"',
+                    _subscript):
+        continue
+    # tapSegment locals: identifier/label are its parameters
+    # (identifier literals are extracted at call sites above),
+    # pickerID is resolved just below.
+    _concat = re.fullmatch(r'"(__STR\d+__)" \+ \$0', _subscript)
+    if _concat:
+        # ["B1",...].map { app.buttons["band-" + $0] }: the
+        # prefix must be a reviewed dynamic prefix.
+        assert _decoded(_tests_strings, _concat.group(1)) in _dynamic, \
+            _subscript
+        continue
+    assert _subscript in ('identifier', 'pickerID', 'label', 'id', 'target'), \
+        f'variable query subscript escapes identifier gate: {_subscript}'
+# [id] subscripts are the `for id in [...]` loops; every such
+# loop must iterate a literal list (extracted into queried).
+assert len(re.findall(r'for id in \[', _tests_code)) == len(_ids), \
+    'for id loop over a non-literal list'
+# [target] is the capture tuple table; every target literal in
+# it must resolve to a producer.
+for _argument, _target in re.findall(
+        r'\("(__STR\d+__)",\s*"(__STR\d+__)"', _tests_code):
+    if _decoded(_tests_strings, _argument).startswith('-'):
+        assert _resolves(_decoded(_tests_strings, _target)), \
+            _decoded(_tests_strings, _target)
+_picker_match = re.search(r'let pickerID =([^\n]*(?:\n[^\n]*)?)',
+                          _tests_code)
+assert _picker_match, 'pickerID derivation vanished'
+for _token in re.findall(r'"(__STR\d+__)"', _picker_match.group(1)):
+    _value = _decoded(_tests_strings, _token)
+    assert _resolves(_value), f'pickerID literal without producer: {_value}'
+for _token in re.findall(r'identifierPrefix:"(__STR\d+__)"',
+                         _tests_code):
+    _value = _decoded(_tests_strings, _token)
+    assert _resolves(_value), \
+        f'identifierPrefix without producer: {_value}'
+print('PASS: predicate and variable query forms pinned')
+
+# Substance of the checks themselves: dead conditions around
+# calls, shadowing definitions, hollowed bodies, expectation
+# failures, far-future availability, and the test class shape.
+_checks_all = ''.join(_checks.values())
+for _dead in (r'\bif\s+(?:1\s*==\s*0|0\s*==\s*1|1\s*>\s*2|0\s*>\s*1|'
+              r'false|!true)\b',
+              r'\bguard\s+false\b', r'\bwhile\s+false\b',
+              r'&&\s*false\b(?!\s*[=!]=)'):
+    assert not re.search(_dead, _checks_all), _dead
+    assert not re.search(_dead, _tests_code), _dead
+# `false &&` is dead unless it is a comparison result
+# (`x == false && y`), which is a real assertion shape here.
+for _source_code in (_checks_all, _tests_code):
+    for _match in re.finditer(r'\bfalse\s*&&', _source_code):
+        _before = _source_code[max(0, _match.start() - 12):_match.start()]
+        assert re.search(r'[=!]=\s*$', _before), \
+            f'dead false && at {_match.start()}'
+assert not re.search(r'#if\s+false\b', _checks_all)
+# No local redefinition of the assertion primitives, in the
+# checks, the UI tests, or the app target.
+_app_code_all = _code
+for _source_name, _source_code in (('checks', _checks_all),
+                                   ('ui tests', _tests_code),
+                                   ('app', _app_code_all)):
+    assert not re.search(
+        r'\bfunc\s+(?:precondition|preconditionFailure|assert|'
+        r'assertionFailure|fatalError|XCTAssert\w*|XCTFail)\b',
+        _source_code), _source_name
+    assert not re.search(
+        r'\b(?:let|var|typealias)\s+(?:precondition|assert)\b',
+        _source_code), _source_name
+# Nested verify* definitions shadow the reachable set.
+for _name, _body in _bodies.items():
+    assert not re.search(r'\bfunc\s+verify\w+\s*\(', _body), \
+        f'nested verify definition inside {_name}'
+    assert len(re.findall(r'\bprecondition\s*\(', _body)) >= 2, \
+        f'{_name} hollowed out'
+# Assertion floors per check file: removing assertions is a
+# deliberate edit here, not a silent weakening.
+for _file, _floor in (('ProtocolChecks.swift', 54),
+                      ('TransportChecks.swift', 206),
+                      ('AdvancedChecks.swift', 462)):
+    _count = len(re.findall(r'\bprecondition\s*\(', _checks[_file]))
+    assert _count >= _floor, (_file, _count, _floor)
+assert 'XCTExpectFailure' not in _tests_code
+assert 'XCTSkip' not in _tests_code
+_ui_assertions = len(re.findall(r'\bXCTAssert\w*\s*\(', _tests_code))
+assert _ui_assertions >= 53, _ui_assertions
+_helper_names = set(re.findall(r'\bfunc\s+(\w+)\s*\(', _tests_code))
+for _test_match in re.finditer(r'^\s*func (test\w+)\s*\(',
+                               _tests_code, re.M):
+    _test_body = _function_body(_tests_code, _test_match.end())
+    _called = set(re.findall(r'\b(\w+)\s*\(', _test_body))
+    assert re.search(r'\bXCT(?:Assert\w*|Fail)\s*\(', _test_body) or \
+        (_called & _helper_names), \
+        f'{_test_match.group(1)} has no assertion or helper call'
+# Availability: none in the Swift checks; the single reviewed
+# iOS 17 audit branch in the UI tests, nothing further out.
+assert '@available' not in _checks_all
+assert '#available' not in _checks_all
+assert '@available' not in _tests_code
+assert re.findall(r'#available\(iOS ([0-9.]+)', _tests_code) == ['17.0']
+# The UI test class declaration is pinned exactly.
+assert len(re.findall(r'\bfinal class RouterUITests: XCTestCase \{',
+                      _tests_code)) == 1
+assert len(re.findall(r':\s*XCTestCase\b', _tests_code)) == 1
+assert 'extension RouterUITests' not in _tests_code
+print('PASS: check substance floors, no dead/shadowing escapes')

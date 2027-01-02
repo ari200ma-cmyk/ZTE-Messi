@@ -134,6 +134,16 @@ enum RouterFieldText {
               (1...1024).contains(band), [15,30,60,120,240].contains(scs) else { return nil }
         return "مقفل · PCI \(pci) · ARFCN \(channel) · n\(band) · SCS \(scs)"
     }
+    /// PDP type is a firmware enum (IP / IPv6 / IPv4v6), never shown
+    /// raw: a known value becomes Arabic, anything else is absent.
+    static func pdpType(_ raw:String?) -> String? {
+        switch normalized(raw)?.replacingOccurrences(of:" ",with:"") {
+        case "ip","ipv4": return "IPv4 فقط"
+        case "ipv6": return "IPv6 فقط"
+        case "ipv4v6","ipv4/ipv6","ipv4+ipv6": return "IPv4 وIPv6 معًا"
+        default: return nil
+        }
+    }
     static func wanMode(_ raw:String?) -> String? {
         switch normalized(raw)?.uppercased() {
         case "LTE_BRIDGE": return "وضع الجسر"
@@ -1420,11 +1430,11 @@ enum AdvancedCommand: Equatable, Identifiable {
         case .lteCell(let pci,let channel,let clear):
             return (clear ? "" : "PCI \(pci) · EARFCN \(channel)\n") + "قد ينقطع الاتصال وقد يحتاج الفيرموير إعادة التشغيل أو إعادة ضبط الراوتر لإلغاء القفل. لن تتم إعادة التشغيل تلقائيًا."
         case .nrCell(let pci,let channel,let band,let scs,let clear):
-            return (clear ? "" : "PCI \(pci) · ARFCN \(channel) · n\(band) · SCS \(scs)\n") + "قد يؤدي قفل الخلية إلى انقطاع الاتصال. تأكد من القيم ودعم إصدار الفيرموير."
+            return (clear ? "" : "PCI \(pci) · ARFCN \(channel) · n\(band) · SCS \(scs)\n") + "قد يؤدي قفل الخلية إلى انقطاع الاتصال. تأكد من القيم ودعم إصدار الفيرموير. أمر قفل 5G مذكور في ملفات الواجهة، غير مؤكد على الجهاز بعد."
         case .dns(let dns):
-            return (dns.automatic ? "DNS التلقائي" : dns.primary + (dns.secondary.isEmpty ? "" : " / " + dns.secondary)) + "\nيُرسل بأمر DNS المباشر المثبت في واجهة الراوتر. وضع IPv6 يتبع اختيارك كما في واجهة الراوتر: اليدوي يُبقي زوج IPv6 المبلّغ كما هو، والتلقائي يجعل IPv6 تلقائيًا أيضًا. قد ينقطع الإنترنت مؤقتًا."
+            return (dns.automatic ? "DNS التلقائي" : dns.primary + (dns.secondary.isEmpty ? "" : " / " + dns.secondary)) + "\nيُرسل بأمر DNS المباشر المذكور في ملفات واجهة الراوتر، غير مؤكد على الجهاز بعد. وضع IPv6 يتبع اختيارك كما في واجهة الراوتر: اليدوي يُبقي زوج IPv6 المبلّغ كما هو، والتلقائي يجعل IPv6 تلقائيًا أيضًا. قد ينقطع الإنترنت مؤقتًا."
         case .bridge:
-            return "قد تفقد الوصول إلى الراوتر وتحتاج اتصال Ethernet لتعيد وضع الراوتر. لا تستخدمه دون معرفة طريقة الاستعادة."
+            return "قد تفقد الوصول إلى الراوتر وتحتاج اتصال Ethernet لتعيد وضع الراوتر. لا تستخدمه دون معرفة طريقة الاستعادة. وضع الجسر مذكور في ملفات الواجهة، غير مؤكد على الجهاز بعد."
         case .resetBands:
             return "يُطبّق قناع التلقائي المعروف لهذا التطبيق على 4G ثم 5G بأمرين مستقلين؛ ليست قائمة قدرات مؤكدة للفيرموير. قد ينقطع الإنترنت."
         case .reboot: return "سينقطع اتصال جميع الأجهزة مؤقتًا. يتابع التطبيق عودة القراءة بعد طلب واحد، وقد تحتاج إلى إعادة الاتصال يدويًا."

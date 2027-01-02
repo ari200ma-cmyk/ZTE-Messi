@@ -1,3 +1,5 @@
+if not __debug__:
+    raise SystemExit('verify gates must not run under PYTHONOPTIMIZE/-O: asserts would be stripped')
 from pathlib import Path
 import re
 root = Path(__file__).resolve().parents[1]
@@ -88,8 +90,10 @@ def function_body(source, signature_pattern):
     """Brace-matched body of the declaration whose signature
     matches signature_pattern in sanitized Swift."""
     code = sanitize_swift(source)
-    match = re.search(signature_pattern, code)
-    assert match, f'Missing signature {signature_pattern}'
+    matches = list(re.finditer(signature_pattern, code))
+    assert len(matches) == 1, \
+        f'Signature {signature_pattern} matched {len(matches)} times'
+    match = matches[0]
     opening = code.find('{', match.end())
     assert opening != -1, f'Missing body for {signature_pattern}'
     depth = 0
@@ -152,3 +156,38 @@ for _swift in sorted((root/'ZTEControl').glob('*.swift')):
         f'{_swift.name}: unreviewed logging'
 assert (root/'UITests/RouterUITests.swift').exists(), 'Missing UI tests'
 print('PASS: network diagnostic wiring and UI-test source present')
+
+# --- Hardening: sanitized wiring, second bindings, print alias ---
+# The first three checks in this file run on raw text, so a
+# comment/string decoy satisfied them; re-check sanitized.
+_api_code = sanitize_swift(api)
+_ui_code = sanitize_swift(ui)
+_profile_code = sanitize_swift(profile)
+assert _api_code.count('URLSessionTaskMetrics') >= 1
+assert _ui_code.count('NWPathMonitor(requiredInterfaceType: .wifi)') >= 1
+assert _profile_code.count('lastRequestMetrics') >= 1
+assert _ui_code.count('lastRequestMetrics') >= 1
+# A second binding in one declaration (`let a, b: Int`) escaped
+# the field extraction above, which captures only the first
+# name. Parse every comma-separated binding at struct depth.
+_depth_zero_text = ''.join(_depth_zero)
+_all_bindings = []
+for _decl in re.finditer(
+        r'(?:^|[;{\n])\s*(?:@\w+(?:\([^)]*\))?\s+)*'
+        r'(?:(?:public|private|internal|fileprivate|open|final|static|'
+        r'lazy|weak|unowned|override|required|convenience)\s+|'
+        r'private\(set\)\s+|internal\(set\)\s+)*'
+        r'(?:let|var)\s+([^\n;{]+)', _depth_zero_text):
+    _names_part = _decl.group(1).split('=')[0].split(':')[0]
+    _all_bindings += [name.strip() for name in _names_part.split(',')
+                      if name.strip()]
+assert _all_bindings == ['durationMS', 'httpStatus'], _all_bindings
+# Logging through an alias (`let p = print; p(...)`,
+# `Swift.print`, `typealias Log = Logger`) escapes the call-site
+# pattern above; the bare names may not appear in app code at all.
+for _swift in sorted((root/'ZTEControl').glob('*.swift')):
+    _text = sanitize_swift(_swift.read_text())
+    for _word in ('print', 'debugPrint', 'NSLog', 'os_log', 'Logger'):
+        assert not re.search(r'\b' + _word + r'\b', _text), \
+            f'{_swift.name}: logging name {_word} (alias escape)'
+print('PASS: sanitized wiring, all bindings, no logging aliases')
