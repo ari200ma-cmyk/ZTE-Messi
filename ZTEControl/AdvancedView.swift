@@ -101,7 +101,6 @@ struct TrafficCard: View {
         }.surface(tint:MessiDesign.accent)
     }
     private func rate(_ slug:String,_ name:String,_ current:Double?,_ peak:Double?,_ color:Color,_ icon:String) -> some View {
-        let currentText = current.map { metricNumber($0) + " Mbps" } ?? "غير متاح"
         let peakText = peak.map { metricNumber($0) + " Mbps" } ?? "غير متاح"
         let spokenCurrent = current.map {
             messiBidiIsolate(metricNumber($0)) + " ميغابت في الثانية"

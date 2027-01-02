@@ -492,7 +492,7 @@ struct AimingView: View {
     private func aimStat(_ title:String,_ value:Double?,_ unit:String,_ tint:Color,
                          context:String? = nil,identifier:String? = nil) -> some View {
         let metric: SignalMetric = title == "SINR" ? .sinr : .rsrp
-        VStack(alignment:.leading,spacing:4) {
+        return VStack(alignment:.leading,spacing:4) {
             Text(title).font(.caption.bold()).foregroundStyle(.secondary)
             HStack(alignment:.firstTextBaseline,spacing:4) {
                 Text(value.map(technicalNumber) ?? "—").font(.title2.bold().monospacedDigit())

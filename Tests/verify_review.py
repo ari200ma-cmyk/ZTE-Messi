@@ -1167,3 +1167,13 @@ assert 'let showLockReason: Bool = true' in _app_code_all, \
 assert 'var showLockReason' not in _app_code_all, \
     'showLockReason mutable again'
 print('PASS: mutating-on-immutable / MainActor helper guard')
+# Missing-return guard (builds #59-#61 compile failure): a
+# non-@ViewBuilder `-> some View` function whose body starts
+# with a `let` is multi-statement, so the trailing view needs
+# an explicit return; aimStat lost it when `let metric` was
+# added. Pin the fixed shape so it cannot regress silently.
+assert re.search(
+    r'let metric: SignalMetric = title == \S+ \? \.sinr : \.rsrp\n'
+    r'\s*return VStack\(alignment:\.leading,spacing:4\)',
+    _app_code_all), 'aimStat missing explicit return'
+print('PASS: aimStat explicit-return guard')
