@@ -31,6 +31,12 @@ NAMES = (
 # so a hostile or corrupt gate input cannot exhaust memory. The
 # baseline cap is generous against the ~140 KB a full 10-entry
 # baseline needs; a screenshot PNG is a few MB at most.
+# Nesting cap for strict_json_loads, enforced by an explicit
+# pre-scan: whether json.loads raises RecursionError on deeply
+# nested input depends on the interpreter build (build #58's
+# checks runner parsed 20000-deep JSON without error), so the
+# gate must not rely on it. Real manifests/baselines nest ~4 deep.
+MAX_JSON_DEPTH = 100
 MAX_MANIFEST_BYTES = 4 * 1024 * 1024
 MAX_ENVIRONMENT_BYTES = 64 * 1024
 MAX_BASELINE_BYTES = 1024 * 1024
@@ -385,6 +391,28 @@ def strict_json_loads(text):
                 f"non-finite JSON number {_brief(token)}")
         return value
 
+    # Explicit depth pre-scan (brackets inside strings do not
+    # count); see MAX_JSON_DEPTH for why RecursionError alone
+    # is not a portable guard.
+    depth = 0
+    in_string = False
+    escaped = False
+    for char in text:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+        elif char == '"':
+            in_string = True
+        elif char in "[{":
+            depth += 1
+            if depth > MAX_JSON_DEPTH:
+                raise ValueError("JSON nesting is too deep")
+        elif char in "]}":
+            depth -= 1
     try:
         return json.loads(text, object_pairs_hook=no_duplicates,
                           parse_constant=reject_constant,

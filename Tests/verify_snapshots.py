@@ -599,10 +599,31 @@ _expect_value_error(
     lambda: snap.compare(_one_name_bundle(_band_over), bundle(0),
                          names=(snap.NAMES[0],)))
 
-# Group 7 (strict JSON depth): RecursionError becomes ValueError.
+# Group 7 (strict JSON depth): the explicit MAX_JSON_DEPTH
+# pre-scan rejects deep nesting on every interpreter, including
+# builds whose json parser accepts it without RecursionError
+# (build #58). Exactly at the cap parses; one past it, nested
+# objects, and mixed brackets are refused; brackets inside
+# strings (even after escaped quotes) never count.
 _expect_value_error("deeply nested JSON",
                     lambda: snap.strict_json_loads(
                         "[" * 20000 + "]" * 20000))
+_expect_value_error("JSON one past depth cap",
+                    lambda: snap.strict_json_loads(
+                        "[" * (snap.MAX_JSON_DEPTH + 1)
+                        + "]" * (snap.MAX_JSON_DEPTH + 1)))
+_expect_value_error("deeply nested JSON objects",
+                    lambda: snap.strict_json_loads(
+                        '{"a":' * (snap.MAX_JSON_DEPTH + 1) + "1"
+                        + "}" * (snap.MAX_JSON_DEPTH + 1)))
+_at_cap = snap.strict_json_loads(
+    "[" * snap.MAX_JSON_DEPTH + "]" * snap.MAX_JSON_DEPTH)
+for _ in range(snap.MAX_JSON_DEPTH - 1):
+    _at_cap = _at_cap[0]
+assert _at_cap == []
+assert snap.strict_json_loads(
+    '{"a": "' + "[" * 5000 + '\\"' + "{" * 5000 + '"}') == \
+    {"a": "[" * 5000 + '"' + "{" * 5000}
 
 with tempfile.TemporaryDirectory() as tmp:
     tmp = Path(tmp)
