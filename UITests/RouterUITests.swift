@@ -80,10 +80,12 @@ final class RouterUITests: XCTestCase {
 
     private func show(_ app:XCUIApplication,_ element:XCUIElement,swipes:Int = 24) {
         // Lazy grids below the fold are not instantiated until scrolled
-        // near, so existence cannot be awaited before scrolling. Drag a
-        // short distance and let momentum settle before re-checking, and
-        // choose direction by the element midpoint so an element partly
-        // above the fold is not chased away.
+        // near, so existence cannot be awaited before scrolling. Drag
+        // in small steps and re-check after each: a long drag's
+        // momentum can carry a lazy tile (band-speed) or a section
+        // button above a deep scroll position (gaming-section-*)
+        // through its build window and out again between two checks,
+        // so it is never observed in the safe band (build #56).
         // Keep the element clear of the floating bottom bar
         // (~130pt) and the top chrome (~60pt): hittable alone can
         // mean a tap lands on the bar overlapping the element.
@@ -92,18 +94,31 @@ final class RouterUITests: XCTestCase {
                 element.frame.minY >= 60 &&
                 element.frame.maxY <= app.frame.height - 130
         }
-        var lastFrame = CGRect.zero
-        for _ in 0..<swipes {
+        // An element that does not exist yet is searched downward
+        // first, then back upward: overshooting a lazy tile leaves
+        // it unbuilt above the scroll position, and dragging only
+        // upward from there never finds it again.
+        for searchingUp in [false,true] {
+            var lastFrame = CGRect.zero
+            for _ in 0..<swipes {
+                if inSafeBand() { break }
+                // End of content: a drag that no longer moves a
+                // hittable element below the top chrome means it
+                // cannot rise above the bottom margin; accept it
+                // rather than scrolling forever.
+                if element.exists && element.isHittable &&
+                    element.frame.minY >= 60 && element.frame == lastFrame { break }
+                lastFrame = element.exists ? element.frame : .zero
+                let down = element.exists ? element.frame.minY < 60 : searchingUp
+                let start = app.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:down ? 0.40 : 0.60))
+                start.press(forDuration:0.05,thenDragTo:app.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:down ? 0.60 : 0.40)))
+                settle(0.25)
+            }
             if inSafeBand() { break }
-            // End of content: a drag that no longer moves a hittable
-            // element means it cannot rise above the bottom margin;
-            // accept it rather than scrolling forever.
-            if element.exists && element.isHittable && element.frame == lastFrame { break }
-            lastFrame = element.exists ? element.frame : .zero
-            let down = element.exists && element.frame.minY < 60
-            let start = app.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:down ? 0.35 : 0.65))
-            start.press(forDuration:0.05,thenDragTo:app.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:down ? 0.65 : 0.35)))
-            settle(0.25)
+            // Found but resting under the bottom margin at the end
+            // of the content: the upward pass would only chase it
+            // away, so stop with the accepted position.
+            if element.exists && element.isHittable && element.frame.minY >= 60 { break }
         }
         wait(element,"exists == true AND isHittable == true",timeout:5)
     }
@@ -697,7 +712,7 @@ final class RouterUITests: XCTestCase {
         let speed = app.buttons["gaming-section-speed"]
         XCTAssertTrue(speed.waitForExistence(timeout:5))
         wait(speed,"isSelected == true")
-        app.navigationBars.buttons.firstMatch.tap()
+        tapWhenHittable(app.navigationBars.buttons.firstMatch)
         show(app,app.buttons["service-gaming-ping"])
         tapWhenHittable(app.buttons["service-gaming-ping"])
         let ping = app.buttons["gaming-section-ping"]
