@@ -511,13 +511,20 @@ struct AimingView: View {
             } ?? "غير متاح")
             .messiAccessibilityIdentifier(identifier)
     }
+    private var antennaSteps: [(offset:Int, element:String)] {
+        Array(["وجّه الأنتينا ببطء وتوقف عند كل وضع",
+               "راقب تغيّر RSRP وSINR حتى تستقر القراءة",
+               "ثبّت الجهاز عند أفضل قراءة مستقرة"].enumerated())
+    }
     private var guidance: some View {
         VStack(alignment:.leading,spacing:10) {
             MessiSectionHeader(title:"حرّك الأنتينا ببطء",icon:"hand.tap",tint:MessiDesign.nr)
             Text("دوّر الجهاز يمينًا ويسارًا ببطء، وتوقف ثواني عند كل وضع حتى تستقر القراءة، ثم قارن RSRP وSINR معًا لا رقمًا واحدًا. أعلى RSRP (الأقرب إلى الصفر) مع SINR أعلى هو الأفضل عادة. لا يحدد هذا اتجاه البرج ولا يرسم خريطة؛ هو مقارنة قراءات فقط أثناء تحريكك الجهاز.")
                 .font(.footnote).foregroundStyle(.secondary)
                 .fixedSize(horizontal:false,vertical:true)
-            ForEach(Array(["وجّه الأنتينا ببطء وتوقف عند كل وضع","راقب تغيّر RSRP وSINR حتى تستقر القراءة","ثبّت الجهاز عند أفضل قراءة مستقرة"].enumerated()),id:\.offset) { index,step in
+            ForEach(antennaSteps,id:\.offset) { entry in
+                let index: Int = entry.offset
+                let step: String = entry.element
                 HStack(spacing:10) {
                     Text(String(index + 1)).font(.caption.bold()).foregroundStyle(.black)
                         .frame(width:24,height:24).background(MessiDesign.accent,in:Circle())
@@ -766,6 +773,8 @@ struct CellsView: View {
     }
     var body: some View {
         let visibleRows: [CellRow] = rows
+        let visibleRowEntries: [(offset:Int, element:CellRow)] =
+            Array(visibleRows.enumerated())
         return ScrollView {
             LazyVStack(alignment:.leading,spacing:14) {
                 MessiScreenHeader(title:section == 0 ? "الخلايا الحالية" : section == 1 ? "الخلايا المجاورة" : "سجل الخلايا")
@@ -869,8 +878,8 @@ struct CellsView: View {
                         .accessibilityIdentifier("cells-empty")
                         .surface(tint:MessiDesign.warning)
                 }
-                ForEach(Array(visibleRows.enumerated()),id:\.element.id) { index,row in
-                    cellCard(row,best:index == 0 && !(recentFirst && section > 0) && row.metrics[metric] != nil && (section >= 2 || store.readingFresh))
+                ForEach(visibleRowEntries,id:\.element.id) { entry in
+                    cellCard(entry.element,best:entry.offset == 0 && !(recentFirst && section > 0) && entry.element.metrics[metric] != nil && (section >= 2 || store.readingFresh))
                 }
                 if !store.capabilities.lteCell {
                     Text(store.capabilities.inspected ? "قفل الخلية غير مؤكد في هذا الفيرموير." : "لإتاحة القفل عند دعمه، افحص توافق الفيرموير من قسم «التحكم بالراوتر» في شاشة خدمات.")

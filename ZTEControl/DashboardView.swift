@@ -707,6 +707,10 @@ struct DashboardView: View {
 
     // MARK: Active + quality
 
+    private func primaryRows(_ data:DashboardEvidence)
+        -> [(offset:Int, element:MeasuredCell)] {
+        Array(data.primary.enumerated())
+    }
     private func activeCard(_ data:DashboardEvidence) -> some View {
         VStack(alignment:.leading,spacing:12) {
             HStack {
@@ -721,7 +725,9 @@ struct DashboardView: View {
             }
             // Plain rows split by dividers, no tile per carrier; the
             // PCI value sits in its own small box as in the mockup.
-            ForEach(Array(data.primary.enumerated()),id:\.element.id) { index,cell in
+            ForEach(primaryRows(data),id:\.element.id) { entry in
+                let index: Int = entry.offset
+                let cell: MeasuredCell = entry.element
                 if index > 0 { Divider().overlay(MessiDesign.cardBorder) }
                 HStack(spacing:10) {
                     Text(cell.nr ? "5G" : "4G").font(.caption.bold().monospacedDigit()).foregroundStyle(.black)

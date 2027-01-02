@@ -123,6 +123,11 @@ struct GamingHubView: View {
 
     @ViewBuilder private var sectionButtons: some View {
         ForEach(Section.allCases, id: \.self) { item in
+            sectionButton(item)
+        }
+    }
+
+    private func sectionButton(_ item: Section) -> some View {
             Button { section = item } label: {
                 Label(item.title, systemImage: item.icon)
                     .font(.subheadline.weight(.semibold))
@@ -146,7 +151,6 @@ struct GamingHubView: View {
             .buttonStyle(.plain)
             .accessibilityIdentifier("gaming-section-" + item.rawValue)
             .accessibilityAddTraits(section == item ? .isSelected : [])
-        }
     }
 
     /// A documented-destination card in Servers opens the same
@@ -247,7 +251,7 @@ private struct GamingStatsGrid: View {
         // leaves below-fold stats unbuilt until scrolled near,
         // which is what made UI tests flake (builds #55/#56).
         VStack(spacing: 8) {
-          ForEach(Array(stride(from: 0, to: statRows.count, by: columnCount)), id: \.self) { start in
+          ForEach(statRowStarts, id: \.self) { start in
             HStack(spacing: 8) {
               ForEach(statRows[start..<min(start + columnCount, statRows.count)], id: \.title) { row in
                 stat(row.slug, row.title, row.value, row.unit)
@@ -268,6 +272,9 @@ private struct GamingStatsGrid: View {
         .accessibilityIdentifier(identifier)
     }
     private var columnCount: Int { typeSize.isAccessibilitySize ? 2 : 3 }
+    private var statRowStarts: [Int] {
+        Array(stride(from: 0, to: statRows.count, by: columnCount))
+    }
     private var statRows: [(slug: String, title: String, value: Double?, unit: String)] {[
             ("median", "الوسيط", summary.median, "ms"),
             ("average", "المتوسط", summary.average, "ms"),
@@ -327,11 +334,11 @@ private struct GamingSamplesChart: View {
                 Chart {
                     // One series per contiguous reply run: a timeout
                     // breaks the line instead of being bridged.
-                    ForEach(runs, id: \.offset) { runIndex, run in
-                        ForEach(run) { point in
+                    ForEach(runs, id: \.offset) { run in
+                        ForEach(run.element) { point in
                             LineMark(x: .value("العينة", point.index + 1),
                                      y: .value("مللي ثانية", point.value),
-                                     series: .value("المقطع", runIndex))
+                                     series: .value("المقطع", run.offset))
                                 .foregroundStyle(MessiDesign.accent)
                             PointMark(x: .value("العينة", point.index + 1),
                                       y: .value("مللي ثانية", point.value))
@@ -397,6 +404,12 @@ private struct GamingDiagnosisCard: View {
     @ObservedObject var gaming: GamingStore
     let origins: [GamingStore.Origin]
     let suffix: String
+    private var radioLineRows: [(offset: Int, element: String)] {
+        Array(gaming.radioLines.enumerated())
+    }
+    private var diagnosisLineRows: [(offset: Int, element: String)] {
+        Array(gaming.diagnosisLines.enumerated())
+    }
     var body: some View {
         if origins.contains(gaming.diagnosisOrigin),
            !gaming.diagnosisLines.isEmpty || !gaming.radioLines.isEmpty {
@@ -404,7 +417,8 @@ private struct GamingDiagnosisCard: View {
                 MessiSectionHeader(title: "تشخيص مرتبط بإشارة الراوتر",
                                    icon: "antenna.radiowaves.left.and.right",
                                    tint: MessiDesign.violet)
-                ForEach(Array(gaming.radioLines.enumerated()), id: \.offset) { _, line in
+                ForEach(radioLineRows, id: \.offset) { row in
+                    let line: String = row.element
                     Text(line).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                         // Direction follows the content, like
                         // DetailRow: the Arabic no-signal line must
@@ -418,8 +432,8 @@ private struct GamingDiagnosisCard: View {
                         .accessibilityLabel(line.replacingOccurrences(
                             of: " dBm", with: " ديسيبل ميلي واط"))
                 }
-                ForEach(Array(gaming.diagnosisLines.enumerated()), id: \.offset) { _, line in
-                    Text("• " + line).font(.caption).foregroundStyle(.secondary)
+                ForEach(diagnosisLineRows, id: \.offset) { row in
+                    Text("• " + row.element).font(.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }.accessibilityElement(children:.contain)
@@ -435,6 +449,9 @@ private struct GamingDiscoverySection: View {
     var showLockReason: Bool = true
     let onSelect: (DiscoveryResult) -> Void
     @Environment(\.dynamicTypeSize) private var typeSize
+    private var discoveryRows: [(offset: Int, element: DiscoveryResult)] {
+        Array(gaming.discoveryResults.enumerated())
+    }
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Divider()
@@ -478,12 +495,15 @@ private struct GamingDiscoverySection: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("gaming-discovery-partial-\(suffix)")
             }
-            ForEach(Array(gaming.discoveryResults.enumerated()),
-                    id: \.element.id) { index, row in
-                Button { onSelect(row) } label: { discoveryRow(index, row) }
+            ForEach(discoveryRows, id: \.element.id) { entry in
+                Button { onSelect(entry.element) } label: {
+                    discoveryRow(entry.offset, entry.element)
+                }
                     .buttonStyle(.plain)
-                    .accessibilityIdentifier("gaming-discovery-row-\(suffix)-\(row.id)")
-                    .accessibilityLabel(discoverySpokenLabel(index, row))
+                    .accessibilityIdentifier(
+                        "gaming-discovery-row-\(suffix)-\(entry.element.id)")
+                    .accessibilityLabel(
+                        discoverySpokenLabel(entry.offset, entry.element))
                     .accessibilityHint("يفتح هذه اللعبة في قسم بنق الألعاب")
             }
             GamingDiagnosisCard(gaming: gaming, origins: [.discovery],
@@ -1338,15 +1358,15 @@ struct GamingSpeedtestView: View {
         let scale: KeyValuePairs<String, Color> =
             ["تحميل": MessiDesign.accent, "رفع": MessiDesign.nr]
         return Chart {
-            ForEach(records, id: \.element.id) { index, record in
-                if let down = record.downloadMbps {
-                    BarMark(x: .value("الاختبار", index + 1),
+            ForEach(records, id: \.element.id) { entry in
+                if let down = entry.element.downloadMbps {
+                    BarMark(x: .value("الاختبار", entry.offset + 1),
                             y: .value("ميغابت/ثانية", down))
                         .foregroundStyle(by: .value("الاتجاه", "تحميل"))
                         .position(by: .value("الاتجاه", "تحميل"))
                 }
-                if let up = record.uploadMbps {
-                    BarMark(x: .value("الاختبار", index + 1),
+                if let up = entry.element.uploadMbps {
+                    BarMark(x: .value("الاختبار", entry.offset + 1),
                             y: .value("ميغابت/ثانية", up))
                         .foregroundStyle(by: .value("الاتجاه", "رفع"))
                         .position(by: .value("الاتجاه", "رفع"))

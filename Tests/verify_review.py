@@ -1140,4 +1140,12 @@ assert len(re.findall(r'\bfinal class RouterUITests: XCTestCase \{',
                       _tests_code)) == 1
 assert len(re.findall(r':\s*XCTestCase\b', _tests_code)) == 1
 assert 'extension RouterUITests' not in _tests_code
+# ForEach over zip(...) tuples with numeric keypaths (\\.0)
+# defeats SwiftUI type inference (reported build #59 shape);
+# enumerated rows must be typed locals with \\.offset/\\.element.
+assert not re.search(r'ForEach\s*\(\s*(?:Array\s*\(\s*)?zip\s*\(',
+                     _app_code_all), 'ForEach zip tuple'
+assert not re.search(r'id\s*:\s*\\\\\.[01]\b', _app_code_all), \
+    'ForEach numeric tuple id keypath'
+print('PASS: ForEach zip/numeric-tuple-id inference guard')
 print('PASS: check substance floors, no dead/shadowing escapes')
