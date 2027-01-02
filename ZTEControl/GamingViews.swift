@@ -382,7 +382,13 @@ private struct GamingDiagnosisCard: View {
                                    tint: MessiDesign.violet)
                 ForEach(Array(gaming.radioLines.enumerated()), id: \.offset) { _, line in
                     Text(line).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                        .environment(\.layoutDirection, .leftToRight)
+                        // Direction follows the content, like
+                        // DetailRow: the Arabic no-signal line must
+                        // not be forced LTR, technical lines stay LTR.
+                        .environment(\.layoutDirection,
+                                     line.unicodeScalars.contains {
+                                         (0x0600...0x06FF).contains($0.value)
+                                     } ? .rightToLeft : .leftToRight)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -565,6 +571,7 @@ struct GamingPingView: View {
                 Button("مسح", role: .destructive) {
                     store.clearGames(); selectedRecordID = nil
                 }
+                Button("إلغاء", role: .cancel) {}
             }
     }
 
@@ -838,7 +845,7 @@ struct GamingPingView: View {
                                     alignment: .leading)
                         }.buttonStyle(.plain)
                             .accessibilityIdentifier("gaming-history-\(row.id.uuidString)")
-                            .accessibilityAddTraits(selectedRecordID == row.id.uuidString ? .isSelected : [])
+                            .accessibilityAddTraits(row.id == current.id ? .isSelected : [])
                         Divider()
                     }
                     Button("حذف نتائج الجهاز", role: .destructive) {
@@ -1182,6 +1189,7 @@ struct GamingSpeedtestView: View {
             }
             .confirmationDialog("مسح سجل السرعة؟", isPresented: $showClear) {
                 Button("مسح", role: .destructive) { gaming.clearSpeedRecords() }
+                Button("إلغاء", role: .cancel) {}
             }
     }
 

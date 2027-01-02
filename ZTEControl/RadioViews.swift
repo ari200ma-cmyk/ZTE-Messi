@@ -88,7 +88,7 @@ struct GamingCenterView: View {
     var body: some View {
         ScrollView {
             VStack(spacing:14) {
-                TrafficCard(meter:store.traffic,fresh:store.readingFresh,measuring:store.gamingBusy || store.probing,reset:store.resetPeaks)
+                TrafficCard(meter:store.traffic,fresh:store.readingFresh,measuring:store.gamingBusy || store.probing,titleIdentifier:"gaming-traffic-title",lockedIdentifier:"gaming-traffic-fast-locked",reset:store.resetPeaks)
                 GamingHubView(store:store,initialSection:initialSection)
             }.padding(.horizontal,16).padding(.top,8).padding(.bottom,32)
         }.navigationTitle("السرعة والألعاب").background(MessiDesign.canvas)
@@ -463,6 +463,8 @@ struct NeighborControls: View {
             if let time = store.neighborReading?.time {
                 Label { Text(FixtureClock.display(time),style:.time) } icon: { Image(systemName:"clock") }
                     .font(.caption).foregroundStyle(.secondary).accessibilityIdentifier("neighbor-reading-time")
+                    .accessibilityLabel("وقت قراءة الجوار " +
+                        FixtureClock.display(time).formatted(date:.omitted,time:.shortened))
             }
             Text("تجمع القراءة ما يبلّغ عنه الراوتر عن LTE، دون تغيير الترددات أو قطع الاتصال.").font(.caption)
         }
@@ -592,7 +594,7 @@ struct CellsView: View {
             }.padding(.horizontal,16).padding(.top,8).padding(.bottom,32)
         }.navigationBarHidden(true).background(MessiDesign.canvas)
         .alert(item:$pending) { item in
-            Alert(title:Text(item.command.title),message:Text(item.command.warning),
+            Alert(title:Text(item.command.title + "؟"),message:Text(item.command.warning),
                   primaryButton:.destructive(Text("تأكيد")) { Task { await store.applyAdvanced(item.command,router:item.router,confirmedEpoch:item.epoch,observedLTE:item.observedLTE,observedNeighbor:item.observedNeighbor) } },
                   secondaryButton:.cancel(Text("إلغاء")))
         }
@@ -610,6 +612,9 @@ struct CellsView: View {
                             Text(section == 1 ? "آخر تحديث" : "آخر قراءة جوار").foregroundStyle(.secondary)
                             Text(FixtureClock.display(time),style:.time).monospacedDigit()
                         }.font(.caption)
+                            .accessibilityElement(children:.combine)
+                            .accessibilityLabel((section == 1 ? "آخر تحديث للجوار " : "آخر قراءة جوار ") +
+                                FixtureClock.display(time).formatted(date:.omitted,time:.shortened))
                     } else {
                         Text(store.connected == nil ? "اتصل بالراوتر لقراءة الخلايا" : "من آخر قراءة مبلّغة")
                             .font(.caption).foregroundStyle(.secondary)
@@ -654,17 +659,17 @@ struct CellsView: View {
     private var filterChips: some View {
         ScrollView(.horizontal,showsIndicators:false) {
             HStack(spacing:8) {
-                chip("الكل",generation == 0) { generation = 0 }
-                if section != 1 { chip("5G",generation == 5) { generation = 5 } }
-                chip("4G",generation == 4) { generation = 4 }
-                chip("أفضل تغطية",metric == .rsrp && !recentFirst) { metric = .rsrp; recentFirst = false }
-                chip("أقل تشويش",(metric == .sinr || metric == .rsrq) && !recentFirst) {
+                chip("الكل",generation == 0,spoken:"تصفية الجيل: الكل") { generation = 0 }
+                if section != 1 { chip("5G",generation == 5,spoken:"تصفية الجيل: 5G") { generation = 5 } }
+                chip("4G",generation == 4,spoken:"تصفية الجيل: 4G") { generation = 4 }
+                chip("أفضل تغطية",metric == .rsrp && !recentFirst,spoken:"الترتيب: أفضل تغطية") { metric = .rsrp; recentFirst = false }
+                chip("أقل تشويش",(metric == .sinr || metric == .rsrq) && !recentFirst,spoken:"الترتيب: أقل تشويش") {
                     metric = (section == 1 || section == 3) ? .rsrq : .sinr; recentFirst = false
                 }
             }.padding(.vertical,2)
         }
     }
-    private func chip(_ title:String,_ selected:Bool,_ action:@escaping () -> Void) -> some View {
+    private func chip(_ title:String,_ selected:Bool,spoken:String,_ action:@escaping () -> Void) -> some View {
         Button(action:action) {
             HStack(spacing:4) {
                 if selected { Image(systemName:"checkmark").font(.caption.bold()).accessibilityHidden(true) }
@@ -673,9 +678,15 @@ struct CellsView: View {
                 .padding(.horizontal,16).frame(minHeight:44)
                 .background(selected ? MessiDesign.accent : MessiDesign.tile,in:Capsule())
                 .overlay(Capsule().stroke(selected ? Color.white.opacity(0.6) : MessiDesign.cardBorder,lineWidth:1))
-        }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
+        }.buttonStyle(.plain).accessibilityLabel(spoken)
+            .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
+    private func cellContext(_ row:CellRow) -> String {
+        "خلية \(row.generation)G، التردد " + (row.band ?? "غير معروف") +
+            "، القناة " + (row.channel.map(String.init) ?? "غير معروفة") +
+            "، PCI " + (row.pci.map(String.init) ?? "غير معروف")
+    }
     private func bestSignalText(_ entry:NeighborLog.Entry) -> String {
         let rsrp: String = entry.bestRSRP.map(technicalNumber) ?? "—"
         let rsrq: String = entry.bestRSRQ.map(technicalNumber) ?? "—"
@@ -719,6 +730,7 @@ struct CellsView: View {
                         .environment(\.layoutDirection,.leftToRight)
                 }
             }.accessibilityElement(children:.contain)
+                .accessibilityLabel(cellContext(row))
                 .accessibilityIdentifier("cell-row-" + row.id)
             if section == 3, let entry = store.neighborLog.entry(for:row.id) {
                 if entry.cell.hasUnverifiedFormat {
@@ -727,12 +739,22 @@ struct CellsView: View {
                     Text("صيغة PCI غير مؤكدة؛ القفل غير متاح، والقياسات محسوبة.").font(.caption).foregroundStyle(.orange)
                 }
                 LabeledContent("أول ظهور") { Text(FixtureClock.display(entry.first),style:.time) }.font(.caption)
+                    .accessibilityElement(children:.combine)
+                    .accessibilityLabel("أول ظهور، " + cellContext(row) + "، " +
+                        FixtureClock.display(entry.first).formatted(date:.omitted,time:.shortened))
                 LabeledContent("آخر ظهور") { Text(FixtureClock.display(entry.last),style:.time) }.font(.caption)
+                    .accessibilityElement(children:.combine)
+                    .accessibilityLabel("آخر ظهور، " + cellContext(row) + "، " +
+                        FixtureClock.display(entry.last).formatted(date:.omitted,time:.shortened))
                 LabeledContent("أفضل RSRP / RSRQ") {
                     Text(bestSignalText(entry))
                         .monospacedDigit().environment(\.layoutDirection,.leftToRight)
                 }.font(.caption)
-            } else if let time = row.time { Text(FixtureClock.display(time),style:.time).font(.caption).foregroundStyle(.secondary) }
+            } else if let time = row.time {
+                Text(FixtureClock.display(time),style:.time).font(.caption).foregroundStyle(.secondary)
+                    .accessibilityLabel("وقت قراءة " + cellContext(row) + "، " +
+                        FixtureClock.display(time).formatted(date:.omitted,time:.shortened))
+            }
             let metrics: [SignalMetric] = metricOptions
             // At most four fixed metrics: eager rows so every
             // tile exists before scrolling.

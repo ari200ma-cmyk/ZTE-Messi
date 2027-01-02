@@ -20,11 +20,22 @@ final class RouterUITests: XCTestCase {
         _ = XCTWaiter.wait(for:[exp],timeout:seconds)
     }
 
+    private func waitBool(_ element:XCUIElement,_ predicate:NSPredicate,
+                          timeout:TimeInterval) -> Bool {
+        let exp = expectation(for:predicate,evaluatedWith:element)
+        return XCTWaiter.wait(for:[exp],timeout:timeout) == .completed
+    }
+
     private func wait(_ element:XCUIElement,_ predicate:String,timeout:TimeInterval = 5,
                       file:StaticString = #filePath,line:UInt = #line) {
-        let exp = expectation(for:NSPredicate(format:predicate),evaluatedWith:element)
-        XCTAssertEqual(XCTWaiter.wait(for:[exp],timeout:timeout),.completed,
-                       "timed out waiting for \(predicate) on \(element)",file:file,line:line)
+        XCTAssertTrue(waitBool(element,NSPredicate(format:predicate),timeout:timeout),
+                      "timed out waiting for \(predicate) on \(element)",file:file,line:line)
+    }
+
+    private func waitValue(_ element:XCUIElement,_ value:String,timeout:TimeInterval = 5,
+                           file:StaticString = #filePath,line:UInt = #line) {
+        XCTAssertTrue(waitBool(element,NSPredicate(format:"value == %@",value),timeout:timeout),
+                      "timed out waiting for value \(value) on \(element)",file:file,line:line)
     }
 
     private func tapWhenHittable(_ element:XCUIElement,timeout:TimeInterval = 8,
@@ -48,54 +59,130 @@ final class RouterUITests: XCTestCase {
         element.tap()
     }
 
-    private func waitStable(_ element:XCUIElement,
-                            file:StaticString = #filePath,line:UInt = #line) {
-        XCTAssertTrue(element.waitForExistence(timeout:8),file:file,line:line)
-        // Frame stability alone is not visibility: an element can
-        // rest stably off-screen or under the floating bar while a
-        // screenshot claims to show it. Require a non-empty frame
-        // intersecting the window, unchanged across two checks.
-        let window = XCUIApplication().frame
-        var previous = element.frame
-        var stable = false
-        for _ in 0..<15 {
-            settle(0.3)
-            let current = element.frame
-            // A 1pt sliver under the floating bar intersects the
-            // window but is not shown; require at least half the
-            // element (or 44pt of a taller one) inside the window.
-            let visible = current.intersection(window)
-            if current == previous && !current.isEmpty &&
-                visible.height >= min(current.height / 2,44) &&
-                visible.width >= current.width / 2 { stable = true; break }
-            previous = current
-        }
-        XCTAssertTrue(stable,"anchor never became visible and stable before screenshot",file:file,line:line)
+    // Visible band between the navigation bar's bottom edge and
+    // the floating bar's top edge, measured from the actual
+    // chrome: the floating tab bar (nav-home) and the band action
+    // bar sit at different heights, and a fixed margin either
+    // wastes scroll room or lets a tap land on a bar.
+    private func chromeTop(_ app:XCUIApplication) -> CGFloat {
+        let bar = app.navigationBars.firstMatch
+        return bar.exists ? max(60,bar.frame.maxY) : 60
     }
 
-    private func retainScreenshot(_ name:String, in app:XCUIApplication) {
+    private func chromeBottom(_ app:XCUIApplication) -> CGFloat {
+        var bottom = app.frame.height - 130
+        for id in ["nav-home","band-action-bar"] {
+            let bar = app.descendants(matching:.any)[id].firstMatch
+            if bar.exists && bar.frame.minY > app.frame.height / 2 {
+                bottom = min(bottom,bar.frame.minY - 8)
+            }
+        }
+        return bottom
+    }
+
+    // Substantial visibility inside the chrome band, not mere
+    // existence or a 1pt sliver under the floating bar: at least
+    // half the element (or 44pt of a taller one) between the
+    // navigation bar and the floating bar.
+    private func substantiallyVisible(_ app:XCUIApplication,_ element:XCUIElement) -> Bool {
+        guard element.exists else { return false }
+        let frame = element.frame
+        let band = CGRect(x:app.frame.minX,y:chromeTop(app),
+                          width:app.frame.width,
+                          height:max(0,chromeBottom(app) - chromeTop(app)))
+        let overlap = frame.intersection(band)
+        return !frame.isEmpty &&
+            overlap.height >= min(frame.height / 2,44) &&
+            overlap.width >= frame.width / 2
+    }
+
+    // Spread sample of content frames. Scrolling moves the deep
+    // samples (or builds/unbuilds lazy ones); two consecutive
+    // drags that move none of them prove the scroll reached its
+    // end in that direction, so searches reverse early instead
+    // of exhausting their swipe budget against a resting list.
+    private func contentFingerprint(_ app:XCUIApplication) -> [CGRect] {
+        var frames:[CGRect] = []
+        for query in [app.buttons,app.staticTexts] {
+            let all = query.allElementsBoundByIndex
+            guard !all.isEmpty else { continue }
+            for index in [0,all.count / 4,all.count / 2,3 * all.count / 4,all.count - 1] {
+                let element = all[index]
+                if element.exists { frames.append(element.frame) }
+            }
+        }
+        return frames
+    }
+
+    // One sampled frame may legitimately change at rest (the
+    // neighbor-scan timer text resizing every second); scrolling
+    // moves many sampled frames at once.
+    private func fingerprintMoved(_ before:[CGRect],_ after:[CGRect]) -> Bool {
+        if before.count != after.count { return true }
+        let differing = zip(before,after).filter { $0 != $1 }.count
+        return differing > (before.count > 2 ? 1 : 0)
+    }
+
+    private func dragContent(_ app:XCUIApplication,down:Bool) {
+        let start = app.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:down ? 0.40 : 0.60))
+        start.press(forDuration:0.05,thenDragTo:app.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:down ? 0.60 : 0.40)))
+        settle(0.25)
+    }
+
+    private func waitStable(_ app:XCUIApplication,_ element:XCUIElement,
+                            file:StaticString = #filePath,line:UInt = #line) {
+        // Frame stability alone is not visibility: an element can
+        // rest stably off-screen or under the floating bar while a
+        // screenshot claims to show it. Scroll it into the chrome
+        // band first, then require the same frame after a settle.
+        showExists(app,element,file:file,line:line)
+        let frame = element.frame
+        settle(0.3)
+        XCTAssertTrue(substantiallyVisible(app,element) && element.frame == frame,
+                      "anchor never became visible and stable before screenshot",
+                      file:file,line:line)
+    }
+
+    private func retainScreenshot(_ name:String,anchor:XCUIElement,in app:XCUIApplication,
+                                  file:StaticString = #filePath,line:UInt = #line) {
+        // The anchor is the element the snapshot claims to show:
+        // it must be substantially visible in the chrome band, the
+        // app in the foreground and no alert/sheet presented,
+        // both before and after the attachment is retained.
+        XCTAssertEqual(app.state,.runningForeground,file:file,line:line)
+        waitStable(app,anchor,file:file,line:line)
         // Unified stability gate for every snapshot: capture only
         // after two consecutive screenshots are identical, so a
         // fixed settle delay is never the sole evidence that
         // scrolling, layout shifts and async state have landed.
         var shot = app.screenshot()
+        var anchorFrame = anchor.frame
         var stable = false
         for _ in 0..<12 {
             settle(0.3)
             let current = app.screenshot()
             if current.pngRepresentation == shot.pngRepresentation {
-                shot = current; stable = true; break
+                shot = current; anchorFrame = anchor.frame; stable = true; break
             }
             shot = current
         }
         // Never retain an unstable frame as snapshot evidence, and
         // attach the very screenshot that passed the comparison,
         // not a third capture taken after it.
-        XCTAssertTrue(stable,"screenshot never stabilized: " + name)
+        XCTAssertTrue(stable,"screenshot never stabilized: " + name,file:file,line:line)
+        func verifyAnchor() {
+            XCTAssertEqual(app.state,.runningForeground,file:file,line:line)
+            XCTAssertTrue(substantiallyVisible(app,anchor) && anchor.frame == anchorFrame,
+                          "screenshot anchor not visible/stable: " + name,
+                          file:file,line:line)
+            assertNoAlert(app,file:file,line:line)
+        }
+        verifyAnchor()
         let image = XCTAttachment(screenshot:shot)
         image.name = name
         image.lifetime = .keepAlways
         add(image)
+        verifyAnchor()
     }
 
     private func show(_ app:XCUIApplication,_ element:XCUIElement,swipes:Int = 24,
@@ -107,131 +194,167 @@ final class RouterUITests: XCTestCase {
         // button above a deep scroll position (gaming-section-*)
         // through its build window and out again between two checks,
         // so it is never observed in the safe band (build #56).
-        // Keep the element clear of the floating bottom bar
-        // (~130pt) and the top chrome (~60pt): hittable alone can
-        // mean a tap lands on the bar overlapping the element.
-        // Measure the chrome instead of assuming it: the floating
-        // tab bar (nav-home) and the band action bar sit at
-        // different heights, and a fixed margin either wastes
-        // scroll room or lets a tap land on a bar.
-        func safeTop() -> CGFloat {
-            let bar = app.navigationBars.firstMatch
-            return bar.exists ? max(60,bar.frame.maxY) : 60
-        }
-        func safeBottom() -> CGFloat {
-            var bottom = app.frame.height - 130
-            for id in ["nav-home","band-action-bar"] {
-                let bar = app.descendants(matching:.any)[id].firstMatch
-                if bar.exists && bar.frame.minY > app.frame.height / 2 {
-                    bottom = min(bottom,bar.frame.minY - 8)
-                }
-            }
-            return bottom
-        }
         func inSafeBand() -> Bool {
             element.exists && element.isHittable &&
-                element.frame.minY >= safeTop() &&
-                element.frame.maxY <= safeBottom()
+                element.frame.minY >= chromeTop(app) &&
+                element.frame.maxY <= chromeBottom(app)
         }
         // A position seen once can be transient scroll momentum;
-        // confirm the same frame in the band after a settle.
+        // wait for the frame to repeat at rest inside the band
+        // instead of dragging again and overshooting.
         func confirmedInSafeBand() -> Bool {
             guard inSafeBand() else { return false }
-            let frame = element.frame
-            settle(0.3)
-            return inSafeBand() && element.frame == frame
+            var previous = element.frame
+            for _ in 0..<10 {
+                settle(0.3)
+                let current = element.frame
+                if current == previous { return inSafeBand() }
+                previous = current
+            }
+            return inSafeBand() && element.frame == previous
         }
+        // Resting below the bottom margin is accepted only with
+        // end-of-content proof: two consecutive drags that move
+        // neither the element nor the content fingerprint. Any
+        // other resting position must satisfy maxY <= safeBottom.
+        var acceptedAtEnd = false
         // An element that does not exist yet is searched downward
         // first, then back upward: overshooting a lazy tile leaves
         // it unbuilt above the scroll position, and dragging only
-        // upward from there never finds it again.
+        // upward from there never finds it again. A direction
+        // whose drags stop moving content reverses early.
         for searchingUp in [false,true] {
-            var lastFrame = CGRect.zero
+            var unchangedDrags = 0
+            var lastFingerprint = contentFingerprint(app)
+            var lastFrame:CGRect? = element.exists ? element.frame : nil
             for _ in 0..<swipes {
                 if confirmedInSafeBand() { break }
-                // End of content: a drag that no longer moves a
-                // hittable element below the top chrome means it
-                // cannot rise above the bottom margin; accept it
-                // rather than scrolling forever.
-                if element.exists && element.isHittable &&
-                    element.frame.minY >= safeTop() && element.frame == lastFrame {
-                    // Confirm end-of-content with a second settled
-                    // check: one equal frame can be a pause in
-                    // momentum, not the end of the scroll.
-                    settle(0.3)
-                    if element.exists && element.isHittable &&
-                        element.frame.minY >= safeTop() &&
-                        element.frame == lastFrame { break }
+                let down = element.exists ? element.frame.minY < chromeTop(app) : searchingUp
+                dragContent(app,down:down)
+                let fingerprint = contentFingerprint(app)
+                let frame:CGRect? = element.exists ? element.frame : nil
+                if fingerprintMoved(lastFingerprint,fingerprint) || frame != lastFrame {
+                    unchangedDrags = 0
+                } else {
+                    unchangedDrags += 1
                 }
-                lastFrame = element.exists ? element.frame : .zero
-                let down = element.exists ? element.frame.minY < safeTop() : searchingUp
-                let start = app.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:down ? 0.40 : 0.60))
-                start.press(forDuration:0.05,thenDragTo:app.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:down ? 0.60 : 0.40)))
-                settle(0.25)
+                lastFingerprint = fingerprint
+                lastFrame = frame
+                if unchangedDrags >= 2 {
+                    if element.exists && element.isHittable &&
+                        element.frame.minY >= chromeTop(app) &&
+                        element.frame.maxY > chromeBottom(app) {
+                        acceptedAtEnd = true
+                    }
+                    break
+                }
             }
-            if confirmedInSafeBand() { break }
-            // Found but resting under the bottom margin at the end
-            // of the content: the upward pass would only chase it
-            // away, so stop with the accepted position.
-            if element.exists && element.isHittable && element.frame.minY >= safeTop() { break }
+            if confirmedInSafeBand() || acceptedAtEnd { break }
         }
         wait(element,"exists == true AND isHittable == true",timeout:5,file:file,line:line)
         // Exit guarantee: in the safe band, or resting hittable
-        // below the top chrome at the end of the content (or taller
-        // than the band, with its top clear). Anything else means
-        // the caller would tap under a bar; fail here, at the
-        // caller's line, instead of chasing a phantom tap.
+        // below the top chrome with proven end-of-content. Anything
+        // else means the caller would tap under a bar; fail here,
+        // at the caller's line, instead of chasing a phantom tap.
         XCTAssertTrue(inSafeBand() ||
-            (element.frame.minY >= safeTop() &&
-             (element.frame.height > safeBottom() - safeTop() ||
-              element.frame.maxY <= app.frame.height)),
+            (acceptedAtEnd && element.frame.minY >= chromeTop(app)),
             "element never reached the safe band: \(element)",file:file,line:line)
     }
 
     private func showExists(_ app:XCUIApplication,_ element:XCUIElement,
                             file:StaticString = #filePath,line:UInt = #line) {
         // Non-interactive content (charts, labels) may never be
-        // hittable. Search downward first, then back upward: an
-        // element above the current scroll position is otherwise
-        // never found. Drag in small steps and check after each:
-        // a full swipe's momentum can carry a lazy-grid row
-        // through its build window and out again between two
-        // existence checks, so it is never observed (build #55:
-        // aim-plot-4G-RSRP and signal-4G-RSRP, both in LazyVGrid).
-        // Existence in the hierarchy is not visibility: eager
-        // stacks build every row up front, so an element far below
-        // the fold already exists. Scroll until a substantial part
-        // of its frame is inside the window, searching downward
-        // first, then back upward for an element above.
-        func visible() -> Bool {
-            guard element.exists else { return false }
-            let frame = element.frame
-            let overlap = frame.intersection(app.frame)
-            return !frame.isEmpty &&
-                overlap.height >= min(frame.height / 2,44) &&
-                overlap.width >= frame.width / 2
+        // hittable. Existence in the hierarchy is not visibility:
+        // eager stacks build every row up front, so an element far
+        // below the fold already exists, and lazy rows are not
+        // built until scrolled near (build #55: aim-plot-4G-RSRP
+        // and signal-4G-RSRP, both in LazyVGrid). Drag in small
+        // steps until a substantial part of the frame rests inside
+        // the chrome band, searching downward first, then back
+        // upward for an element above; a direction whose drags
+        // stop moving content reverses early.
+        func stableVisible() -> Bool {
+            guard substantiallyVisible(app,element) else { return false }
+            var previous = element.frame
+            for _ in 0..<10 {
+                settle(0.3)
+                let current = element.frame
+                if current == previous { return substantiallyVisible(app,element) }
+                previous = current
+            }
+            return substantiallyVisible(app,element) && element.frame == previous
         }
         for searchingUp in [false,true] {
+            var unchangedDrags = 0
+            var lastFingerprint = contentFingerprint(app)
+            var lastFrame:CGRect? = element.exists ? element.frame : nil
             for _ in 0..<40 {
-                if visible() { break }
-                let down = element.exists ? element.frame.minY < app.frame.minY : searchingUp
-                let start = app.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:down ? 0.40 : 0.60))
-                start.press(forDuration:0.05,thenDragTo:app.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:down ? 0.60 : 0.40)))
-                settle(0.25)
+                if stableVisible() { break }
+                let down = element.exists ? element.frame.minY < chromeTop(app) : searchingUp
+                dragContent(app,down:down)
+                let fingerprint = contentFingerprint(app)
+                let frame:CGRect? = element.exists ? element.frame : nil
+                if fingerprintMoved(lastFingerprint,fingerprint) || frame != lastFrame {
+                    unchangedDrags = 0
+                } else {
+                    unchangedDrags += 1
+                }
+                lastFingerprint = fingerprint
+                lastFrame = frame
+                if unchangedDrags >= 2 { break }
             }
-            if visible() { break }
+            if stableVisible() { break }
         }
         XCTAssertTrue(element.waitForExistence(timeout:5),file:file,line:line)
-        XCTAssertTrue(visible(),"element exists but never entered the window: \(element)",
+        XCTAssertTrue(stableVisible(),
+                      "element exists but never rested visible in the chrome band: \(element)",
                       file:file,line:line)
+    }
+
+    // Absence of a lazy-list row is evidence only over built
+    // content: traverse the list to its top end and then to its
+    // bottom end (each proven by two drags that move nothing),
+    // checking the row is absent at every resting position.
+    private func assertAbsentThroughoutList(_ app:XCUIApplication,_ element:XCUIElement,
+                                            file:StaticString = #filePath,line:UInt = #line) {
+        for down in [true,false] {
+            var unchangedDrags = 0
+            var lastFingerprint = contentFingerprint(app)
+            for _ in 0..<40 {
+                XCTAssertFalse(element.exists,
+                               "element present during list traversal: \(element)",
+                               file:file,line:line)
+                dragContent(app,down:down)
+                let fingerprint = contentFingerprint(app)
+                if fingerprintMoved(lastFingerprint,fingerprint) {
+                    unchangedDrags = 0
+                } else {
+                    unchangedDrags += 1
+                }
+                lastFingerprint = fingerprint
+                if unchangedDrags >= 2 { break }
+            }
+            XCTAssertFalse(element.exists,
+                           "element present at list end: \(element)",
+                           file:file,line:line)
+        }
     }
 
     private func assertNoAlert(_ app:XCUIApplication,
                                file:StaticString = #filePath,line:UInt = #line) {
-        // An instantaneous exists check misses an alert presented
-        // asynchronously right after the action; give it a beat.
-        settle(0.8)
-        XCTAssertFalse(app.alerts.firstMatch.exists,file:file,line:line)
+        // An instantaneous exists check misses a presentation made
+        // asynchronously right after the action. Inverted waits on
+        // alerts and sheets (SwiftUI confirmationDialog presents
+        // as a sheet) fail the moment either appears within the
+        // window, instead of a fixed settle then a single check.
+        let expectations = [app.alerts,app.sheets].map { query in
+            let exp = expectation(for:NSPredicate(format:"exists == true"),
+                                  evaluatedWith:query.firstMatch)
+            exp.isInverted = true
+            return exp
+        }
+        XCTAssertEqual(XCTWaiter.wait(for:expectations,timeout:1.2),.timedOut,
+                       "alert or sheet presented",file:file,line:line)
     }
 
     private func openBands(_ app:XCUIApplication) {
@@ -248,7 +371,7 @@ final class RouterUITests: XCTestCase {
         // The link lives on the home tab only; a previous test step
         // may have left another tab selected.
         let home = app.buttons["nav-home"]
-        XCTAssertTrue(home.waitForExistence(timeout:8))
+        wait(home,"exists == true AND isHittable == true",timeout:8)
         if !home.isSelected {
             tapWhenHittable(home)
             wait(home,"isSelected == true")
@@ -267,15 +390,15 @@ final class RouterUITests: XCTestCase {
             // view below the fold: scroll to it, never wait for a
             // destination nobody navigated to.
             if tapped && !full.exists {
-                if destination.waitForExistence(timeout:8) { return }
+                if waitBool(destination,NSPredicate(format:"exists == true AND isHittable == true"),timeout:8) { return }
                 continue
             }
             show(app,full)
             tapWhenHittable(full)
             tapped = true
-            if destination.waitForExistence(timeout:6) { return }
+            if waitBool(destination,NSPredicate(format:"exists == true AND isHittable == true"),timeout:6) { return }
         }
-        XCTAssertTrue(destination.waitForExistence(timeout:8))
+        wait(destination,"exists == true AND isHittable == true",timeout:8)
     }
 
     private func chooseDisplayMode(_ app:XCUIApplication,professional:Bool) {
@@ -330,9 +453,13 @@ final class RouterUITests: XCTestCase {
                 // button must be hittable again on the rebuilt
                 // board.
                 for _ in 0..<12 where app.menus.firstMatch.exists { settle(0.25) }
-                wait(menu,"isHittable == true")
+                wait(menu,"exists == true AND isHittable == true")
                 XCTAssertFalse(app.menus.firstMatch.exists)
-                settle()
+                // Menu dismissal alone does not prove the mode
+                // switched (the tap could have dismissed without
+                // selecting): the menu button's accessibility
+                // value carries the current mode in Arabic.
+                waitValue(menu,professional ? "محترف" : "مبسّط")
                 return
             }
         }
@@ -361,29 +488,26 @@ final class RouterUITests: XCTestCase {
 
     func testDashboardWidePresentationAndAccessibilityAudit() throws {
         let app = launch(["-offline-radio","-dashboard-fixture","-wide-fixture"])
-        XCTAssertTrue(app.staticTexts["home-status"].waitForExistence(timeout:8))
+        showExists(app,app.staticTexts["home-status"])
         chooseDisplayMode(app,professional:false)
-        XCTAssertTrue(app.staticTexts["home-fixture-note"].waitForExistence(timeout:5))
+        showExists(app,app.staticTexts["home-fixture-note"])
         wait(app.staticTexts["home-delay-unavailable"],"exists == false")
-        XCTAssertTrue(app.buttons["nav-cells"].waitForExistence(timeout:5))
-        XCTAssertTrue(app.buttons["nav-services"].waitForExistence(timeout:5))
-        XCTAssertTrue(app.buttons["nav-settings"].waitForExistence(timeout:5))
+        wait(app.buttons["nav-cells"],"exists == true AND isHittable == true")
+        wait(app.buttons["nav-services"],"exists == true AND isHittable == true")
+        wait(app.buttons["nav-settings"],"exists == true AND isHittable == true")
         wait(app.buttons["nav-home"],"isSelected == true")
         XCTAssertGreaterThanOrEqual(app.scrollViews.firstMatch.frame.width,426)
-        retainScreenshot("home-430pt-arabic-offline",in:app)
+        retainScreenshot("home-430pt-arabic-offline",anchor:app.staticTexts["home-status"],in:app)
         if #available(iOS 17.0, *) {
             try app.performAccessibilityAudit(for:[.sufficientElementDescription])
         }
         useProfessional(app)
         showExists(app,app.staticTexts["signal-4G"])
         chooseDisplayMode(app,professional:false)
-        // Traverse the board so the absence below is evidence from
-        // built content, not a lazy view never scrolled into being.
-        showExists(app,app.buttons["home-bands-full"])
-        for _ in 0..<24 where !app.buttons["home-display"].isHittable {
-            app.swipeDown(); settle(0.25)
-        }
-        wait(app.staticTexts["signal-4G"],"exists == false")
+        // Traverse the whole board so the absence is evidence
+        // from built content, not a lazy view never scrolled
+        // into being.
+        assertAbsentThroughoutList(app,app.staticTexts["signal-4G"])
     }
 
     func testLiveAntennaPresentationWithOfflineSamples() {
@@ -391,9 +515,10 @@ final class RouterUITests: XCTestCase {
         let aim = app.buttons["home-aim"]
         show(app,aim)
         tapWhenHittable(aim)
-        XCTAssertTrue(app.staticTexts["aim-header-4G"].waitForExistence(timeout:6))
-        showExists(app,app.descendants(matching:.any)["aim-plot-4G-RSRP"].firstMatch)
-        retainScreenshot("rtl-antenna-430pt-carriers",in:app)
+        showExists(app,app.staticTexts["aim-header-4G"])
+        let plot = app.descendants(matching:.any)["aim-plot-4G-RSRP"].firstMatch
+        showExists(app,plot)
+        retainScreenshot("rtl-antenna-430pt-carriers",anchor:plot,in:app)
     }
 
     func testBandGenerationSelectionWithoutRouter() {
@@ -401,9 +526,9 @@ final class RouterUITests: XCTestCase {
         openBands(app)
         let lte = app.buttons["band-generation-4G"]
         let nr = app.buttons["band-generation-5G"]
-        XCTAssertTrue(lte.waitForExistence(timeout: 10))
+        wait(lte,"exists == true AND isHittable == true",timeout:10)
         XCTAssertTrue(lte.isSelected)
-        XCTAssertTrue(nr.exists)
+        wait(nr,"exists == true AND isHittable == true")
         tapWhenHittable(nr)
         wait(nr,"isSelected == true")
         XCTAssertFalse(lte.isSelected)
@@ -416,7 +541,7 @@ final class RouterUITests: XCTestCase {
         openBands(app)
         // Common bands are ascending: B1, B3, B7, B8 across the row.
         let cards = ["B1","B3","B7","B8"].map { app.buttons["band-" + $0] }
-        XCTAssertTrue(cards[0].waitForExistence(timeout:8))
+        wait(cards[0],"exists == true AND isHittable == true",timeout:8)
         for card in cards {
             XCTAssertTrue(card.isHittable)
             XCTAssertGreaterThanOrEqual(card.frame.height,44)
@@ -429,7 +554,7 @@ final class RouterUITests: XCTestCase {
         // The draft is not seeded: applied bands are marked مطبّق
         // but nothing looks chosen until the user edits the mask.
         XCTAssertTrue(cards.allSatisfy { !$0.isSelected })
-        retainScreenshot("rtl-bands-430pt-applied",in:app)
+        retainScreenshot("rtl-bands-430pt-applied",anchor:cards[0],in:app)
         tapWhenHittable(app.buttons["edit-configured-mask"])
         wait(cards[0],"isSelected == true")
         XCTAssertTrue(cards[1].isSelected)
@@ -457,7 +582,7 @@ final class RouterUITests: XCTestCase {
 
         let lte = app.buttons["band-generation-4G"]
         let nr = app.buttons["band-generation-5G"]
-        XCTAssertTrue(lte.waitForExistence(timeout:10))
+        wait(lte,"exists == true AND isHittable == true",timeout:10)
         XCTAssertTrue(nr.isHittable)
         XCTAssertTrue(lte.isSelected)
         XCTAssertGreaterThan(lte.frame.midX,nr.frame.midX)
@@ -468,7 +593,7 @@ final class RouterUITests: XCTestCase {
         let third = app.buttons["band-B7"]
         let fourth = app.buttons["band-B8"]
         let actionBar = app.descendants(matching:.any)["band-action-bar"].firstMatch
-        XCTAssertTrue(actionBar.exists)
+        XCTAssertTrue(actionBar.exists && app.frame.intersects(actionBar.frame))
         let scroll = app.scrollViews.firstMatch
         func fullyVisible(_ card:XCUIElement) -> Bool {
             // Below the navigation bar, not merely below the scroll
@@ -524,7 +649,7 @@ final class RouterUITests: XCTestCase {
         XCTAssertTrue(second.label.contains("نشط"))
         tapWhenHittable(first)
         wait(first,"isSelected == true")
-        XCTAssertFalse(app.buttons["apply-draft"].isEnabled)
+        wait(app.buttons["apply-draft"],"exists == true AND isEnabled == false")
         assertNoAlert(app)
     }
 
@@ -540,7 +665,7 @@ final class RouterUITests: XCTestCase {
             let app = launch(["-offline-radio","-ui-toolkit-large-type",argument])
             openBands(app)
             let start = app.buttons[target]
-            XCTAssertTrue(start.waitForExistence(timeout:8))
+            wait(start,"exists == true AND isHittable == true",timeout:8)
             // Wait for the fixture scrollTo animation to settle instead of
             // assuming a fixed delay is enough on a slow runner.
             for _ in 0..<40 {
@@ -552,10 +677,23 @@ final class RouterUITests: XCTestCase {
             let actionBar = app.descendants(matching:.any)["band-action-bar"].firstMatch
             XCTAssertTrue(start.isHittable)
             let visibleTop = max(scroll.frame.minY,app.navigationBars.firstMatch.frame.maxY)
-            XCTAssertGreaterThanOrEqual(start.frame.minY,visibleTop - 2)
-            XCTAssertLessThanOrEqual(start.frame.minY,visibleTop + 26)
-            XCTAssertLessThanOrEqual(start.frame.maxY,actionBar.frame.minY)
-            retainScreenshot(name,in:app)
+            func assertFixedPosition(_ frame:CGRect) {
+                XCTAssertGreaterThanOrEqual(frame.minY,visibleTop - 2)
+                XCTAssertLessThanOrEqual(frame.minY,visibleTop + 26)
+                XCTAssertLessThanOrEqual(frame.maxY,actionBar.frame.minY)
+            }
+            assertFixedPosition(start.frame)
+            // The fixture scrollTo animation can still be settling
+            // inside the bounds window: require the identical
+            // frame twice before capturing, and re-confirm the
+            // same frame and bounds after the screenshot.
+            let fixedFrame = start.frame
+            settle(0.3)
+            XCTAssertEqual(start.frame,fixedFrame)
+            assertFixedPosition(start.frame)
+            retainScreenshot(name,anchor:start,in:app)
+            XCTAssertEqual(start.frame,fixedFrame)
+            assertFixedPosition(start.frame)
             app.terminate()
         }
     }
@@ -571,7 +709,7 @@ final class RouterUITests: XCTestCase {
         let aim = app.buttons["home-aim"]
         show(app,aim)
         tapWhenHittable(aim)
-        XCTAssertTrue(app.staticTexts["aim-empty"].waitForExistence(timeout:5))
+        showExists(app,app.staticTexts["aim-empty"])
         // System back button carries no identifier; scope to the
         // navigation bar and prove the pop by the home link below.
         tapWhenHittable(app.navigationBars.buttons.firstMatch)
@@ -585,7 +723,7 @@ final class RouterUITests: XCTestCase {
         // Prove the tap selected bands; a disabled apply alone also
         // holds for an empty draft nobody touched.
         wait(app.buttons["band-B1"],"isSelected == true")
-        XCTAssertFalse(app.buttons["apply-draft"].isEnabled)
+        wait(app.buttons["apply-draft"],"exists == true AND isEnabled == false")
         assertNoAlert(app)
     }
 
@@ -593,11 +731,12 @@ final class RouterUITests: XCTestCase {
         let app = launch(["-offline-radio"])
         show(app,app.buttons["home-aim"])
         tapWhenHittable(app.buttons["home-aim"])
-        XCTAssertTrue(app.staticTexts["aim-header-4G"].waitForExistence(timeout:5))
+        showExists(app,app.staticTexts["aim-header-4G"])
         show(app,app.staticTexts["aim-missing-RSSI"])
-        waitStable(app.staticTexts["aim-missing-RSSI"])
+        waitStable(app,app.staticTexts["aim-missing-RSSI"])
         XCTAssertLessThanOrEqual(app.navigationBars.firstMatch.frame.width,321)
-        retainScreenshot("rtl-antenna-320pt-partial-reading",in:app)
+        retainScreenshot("rtl-antenna-320pt-partial-reading",
+                         anchor:app.staticTexts["aim-missing-RSSI"],in:app)
         assertNoAlert(app)
     }
 
@@ -611,10 +750,10 @@ final class RouterUITests: XCTestCase {
                 showExists(app,app.staticTexts["aim-header-5G"])
                 showExists(app,app.staticTexts["aim-nr-missing-RSRQ"])
             } else {
-                // Scroll through the LTE carrier region first, so the
-                // absence below is evidence, not an unbuilt lazy view.
+                // Traverse the whole aiming list so the absence
+                // is evidence, not an unbuilt lazy view.
                 showExists(app,app.staticTexts["aim-missing-RSRQ"])
-                XCTAssertFalse(app.staticTexts["aim-header-5G"].exists)
+                assertAbsentThroughoutList(app,app.staticTexts["aim-header-5G"])
             }
             app.terminate()
             let signalApp = launch(["-offline-radio",scenario])
@@ -625,7 +764,7 @@ final class RouterUITests: XCTestCase {
                 showExists(signalApp,signalApp.staticTexts["signal-5G-RSRQ-missing"])
             } else {
                 showExists(signalApp,signalApp.staticTexts["dual-lte-band"])
-                XCTAssertFalse(signalApp.staticTexts["signal-5G"].exists)
+                assertAbsentThroughoutList(signalApp,signalApp.staticTexts["signal-5G"])
             }
             signalApp.terminate()
         }
@@ -657,10 +796,9 @@ final class RouterUITests: XCTestCase {
     func testRouterManagementReturnsToDevicesFromSettings() {
         let app = launch()
         let settings = app.buttons["nav-settings"]
-        XCTAssertTrue(settings.waitForExistence(timeout:8))
+        wait(settings,"exists == true AND isHittable == true",timeout:8)
         tapWhenHittable(settings)
         let management = app.buttons["router-management"]
-        XCTAssertTrue(management.waitForExistence(timeout:5))
         show(app,management)
         tapWhenHittable(management)
 
@@ -668,69 +806,70 @@ final class RouterUITests: XCTestCase {
         tapWhenHittable(devices)
         XCTAssertTrue(app.buttons["nav-settings"].isSelected)
         show(app,app.buttons["router-add-settings"])
-        XCTAssertFalse(devices.exists)
+        wait(devices,"exists == false")
     }
 
     func testConnectedRouterManagementStillOpensControls() {
         let app = launch(["-offline-radio","-wide-fixture"])
         let settings = app.buttons["nav-settings"]
-        XCTAssertTrue(settings.waitForExistence(timeout:8))
+        wait(settings,"exists == true AND isHittable == true",timeout:8)
         tapWhenHittable(settings)
         let management = app.buttons["router-management"]
-        XCTAssertTrue(management.waitForExistence(timeout:5))
         show(app,management)
         tapWhenHittable(management)
-        XCTAssertTrue(app.descendants(matching:.any)["advanced-traffic-title"].firstMatch.waitForExistence(timeout:5))
-        XCTAssertFalse(app.buttons["advanced-connect"].exists)
-        XCTAssertTrue(app.buttons["open-local-router-page"].exists || app.links["open-local-router-page"].exists)
-        XCTAssertTrue(app.buttons["read-administration"].exists)
+        showExists(app,app.descendants(matching:.any)["advanced-traffic-title"].firstMatch)
+        wait(app.buttons["advanced-connect"],"exists == false")
+        let localPage = app.buttons["open-local-router-page"].exists
+            ? app.buttons["open-local-router-page"] : app.links["open-local-router-page"]
+        show(app,localPage)
+        show(app,app.buttons["read-administration"])
+        wait(app.buttons["read-administration"],"exists == true AND isHittable == true AND isEnabled == true")
         // The panel reads administration fields asynchronously and
         // inserts its state message, shifting the layout; capturing
         // before it lands races the runner's scheduling.
         let state = app.staticTexts["administration-state"]
         XCTAssertTrue(state.waitForExistence(timeout:10))
-        waitStable(state)
-        retainScreenshot("rtl-admin-430pt-settings",in:app)
+        waitStable(app,state)
+        retainScreenshot("rtl-admin-430pt-settings",anchor:state,in:app)
     }
 
     func testNRPrefillWarnsAfterCellSwitch() {
         let app = launch(["-offline-radio","-wide-fixture","-nr-lock-fixture"])
         let settings = app.buttons["nav-settings"]
-        XCTAssertTrue(settings.waitForExistence(timeout:8))
+        wait(settings,"exists == true AND isHittable == true",timeout:8)
         tapWhenHittable(settings)
         let management = app.buttons["router-management"]
-        XCTAssertTrue(management.waitForExistence(timeout:5))
         show(app,management)
         tapWhenHittable(management)
         let fill = app.buttons["nr-lock-prefill"]
         show(app,fill)
         tapWhenHittable(fill)
         let channel = app.textFields["nr-lock-channel"]
-        XCTAssertTrue(app.staticTexts["nr-lock-current"].waitForExistence(timeout:4))
+        showExists(app,app.staticTexts["nr-lock-current"])
         XCTAssertEqual(channel.value as? String,"640000")
-        XCTAssertFalse(channel.isEnabled)
+        wait(channel,"exists == true AND isEnabled == false")
         let change = app.buttons["nr-lock-switch-fixture"]
         show(app,change)
         tapWhenHittable(change)
-        XCTAssertTrue(app.descendants(matching:.any)["nr-lock-changed"].waitForExistence(timeout:4))
-        XCTAssertFalse(app.buttons["nr-lock-apply"].isEnabled)
+        showExists(app,app.descendants(matching:.any)["nr-lock-changed"].firstMatch)
+        wait(app.buttons["nr-lock-apply"],"exists == true AND isEnabled == false")
         XCTAssertEqual(channel.value as? String,"640000")
         let manual = app.buttons["nr-lock-manual"]
         show(app,manual)
         tapWhenHittable(manual)
-        XCTAssertTrue(channel.isEnabled)
+        wait(channel,"exists == true AND isEnabled == true")
         XCTAssertNotEqual(channel.value as? String,"640000")
     }
 
     func testAdvancedDiagnosticsReturnsToSettingsWhenDisconnected() {
         let app = launch()
         let services = app.buttons["nav-services"]
-        XCTAssertTrue(services.waitForExistence(timeout:8))
+        wait(services,"exists == true AND isHittable == true",timeout:8)
         tapWhenHittable(services)
         let advanced = app.buttons["service-diagnostics"]
         show(app,advanced)
         tapWhenHittable(advanced)
-        XCTAssertTrue(app.buttons["advanced-connect"].waitForExistence(timeout:5))
+        show(app,app.buttons["advanced-connect"])
         tapWhenHittable(app.buttons["advanced-connect"])
         wait(app.buttons["nav-settings"],"isSelected == true")
         show(app,app.buttons["router-management"])
@@ -739,20 +878,20 @@ final class RouterUITests: XCTestCase {
     func testCellsSeparatesNeighborReadingFromServingAndServingHistory() {
         let app = launch(["-offline-radio","-wide-fixture","-neighbor-fixture"])
         let cells = app.buttons["nav-cells"]
-        XCTAssertTrue(cells.waitForExistence(timeout:8))
+        wait(cells,"exists == true AND isHittable == true",timeout:8)
         tapWhenHittable(cells)
         // Cells open on the neighboring list, scan control visible.
-        XCTAssertTrue(app.buttons["read-neighbors"].waitForExistence(timeout:5))
-        waitStable(app.buttons["read-neighbors"])
-        showExists(app,app.descendants(matching:.any)["cell-row-500-160"].firstMatch)
-        retainScreenshot("rtl-cells-430pt-neighbors",in:app)
-        // Scroll the list through and back so the serving row's
-        // absence is proven over built content, not an unbuilt cell.
-        app.swipeUp(); settle(0.25); app.swipeDown(); settle(0.25)
-        XCTAssertTrue(app.descendants(matching:.any)["cell-row-500-160"].firstMatch.waitForExistence(timeout:5))
-        wait(app.descendants(matching:.any)["cell-row-1300-30"].firstMatch,"exists == false")
+        wait(app.buttons["read-neighbors"],"exists == true AND isHittable == true AND isEnabled == true")
+        waitStable(app,app.buttons["read-neighbors"])
+        let neighborRow = app.descendants(matching:.any)["cell-row-500-160"].firstMatch
+        showExists(app,neighborRow)
+        retainScreenshot("rtl-cells-430pt-neighbors",anchor:neighborRow,in:app)
+        // Traverse the whole lazy list so the serving row's
+        // absence is proven over built content, not an unbuilt
+        // cell below the fold.
+        assertAbsentThroughoutList(app,app.descendants(matching:.any)["cell-row-1300-30"].firstMatch)
         tapSegment(app,identifier:"cells-list-history",label:"السجل")
-        wait(app.descendants(matching:.any)["cell-row-500-160"].firstMatch,"exists == false")
+        assertAbsentThroughoutList(app,neighborRow)
         tapSegment(app,identifier:"cells-history-neighbors",label:"الجوار المبلّغ عنه")
         showExists(app,app.descendants(matching:.any)["cell-row-500-160"].firstMatch)
     }
@@ -760,27 +899,29 @@ final class RouterUITests: XCTestCase {
     func testNeighborScanShowsSeparateReadingsAfterTapping() {
         let app = launch(["-offline-radio","-wide-fixture","-neighbor-scan-fixture"])
         let cells = app.buttons["nav-cells"]
-        XCTAssertTrue(cells.waitForExistence(timeout:8))
+        wait(cells,"exists == true AND isHittable == true",timeout:8)
         tapWhenHittable(cells)
         let first = app.descendants(matching:.any)["cell-row-500-160"].firstMatch
         let second = app.descendants(matching:.any)["cell-row-38650-320"].firstMatch
-        // Absence before the cells screen builds proves nothing.
-        XCTAssertTrue(app.buttons["read-neighbors"].waitForExistence(timeout:5))
-        settle(0.6)
+        // Absence before the cells screen builds proves nothing:
+        // the empty-state label is shown only when the row list
+        // is empty, so it proves both rows absent pre-scan.
+        wait(app.buttons["read-neighbors"],"exists == true AND isHittable == true AND isEnabled == true")
+        showExists(app,app.staticTexts["لا توجد بيانات مطابقة"])
         XCTAssertFalse(first.exists)
         XCTAssertFalse(second.exists)
+        show(app,app.buttons["read-neighbors"])
         tapWhenHittable(app.buttons["read-neighbors"])
-        XCTAssertTrue(first.waitForExistence(timeout:8))
+        showExists(app,first)
         // Lazy rows below the fold are not built until scrolled
         // near; existence cannot be awaited in place.
         showExists(app,second)
         // The first row may have left the lazy build window by now;
         // scroll back to it instead of assuming it stayed built.
         showExists(app,first)
-        XCTAssertTrue(app.staticTexts["neighbor-scan-results"].waitForExistence(timeout:5))
-        app.swipeUp(); settle(0.25); app.swipeDown(); settle(0.25)
+        showExists(app,app.staticTexts["neighbor-scan-results"])
         showExists(app,second)
-        wait(app.descendants(matching:.any)["cell-row-1300-30"].firstMatch,"exists == false")
+        assertAbsentThroughoutList(app,app.descendants(matching:.any)["cell-row-1300-30"].firstMatch)
     }
 
     func testLTEWithoutBandShowsMeasuredSignal() {
@@ -796,19 +937,19 @@ final class RouterUITests: XCTestCase {
         let app = launch()
         openBands(app)
         let add = app.buttons["router-connect-or-add"]
-        XCTAssertTrue(add.waitForExistence(timeout: 10))
+        show(app,add)
         // On a clean simulator the only action here is Add Router; never send a request.
         XCTAssertTrue(add.label.contains("إضافة راوتر"))
         tapWhenHittable(add)
         let cancel = app.buttons["editor-cancel"]
-        XCTAssertTrue(cancel.waitForExistence(timeout: 10))
+        wait(cancel,"exists == true AND isHittable == true",timeout:10)
         tapWhenHittable(cancel)
         wait(cancel,"exists == false")
         wait(add,"isHittable == true")
     }
     func testHomeBoardShowsBothBandGridsAndApplyIsGatedOffline() {
         let app = launch(["-offline-radio","-wide-fixture","-band-fixture"])
-        XCTAssertTrue(app.buttons["nav-home"].waitForExistence(timeout:8))
+        wait(app.buttons["nav-home"],"exists == true AND isHittable == true",timeout:8)
         show(app,app.buttons["band-home-B3"])
         // Stage a valid draft first, so the disabled apply below
         // proves the session gate, not an empty selection.
@@ -817,35 +958,36 @@ final class RouterUITests: XCTestCase {
         show(app,app.buttons["band-home-n78"])
         show(app,app.buttons["home-apply-draft"])
         // No confirmed session offline: apply must not open the sheet.
-        wait(app.buttons["home-apply-draft"],"isEnabled == false")
+        wait(app.buttons["home-apply-draft"],"exists == true AND isEnabled == false")
         show(app,app.buttons["home-bands-full"])
         wait(app.buttons["confirm-apply-bands"],"exists == false")
+        assertNoAlert(app)
     }
 
     func testServicesAndSettingsScreensExist() {
         let app = launch(["-offline-radio","-wide-fixture"])
         let services = app.buttons["nav-services"]
-        XCTAssertTrue(services.waitForExistence(timeout:8))
+        wait(services,"exists == true AND isHittable == true",timeout:8)
         tapWhenHittable(services)
-        XCTAssertTrue(app.descendants(matching:.any)["services-title"].firstMatch.waitForExistence(timeout:5))
+        showExists(app,app.descendants(matching:.any)["services-title"].firstMatch)
         show(app,app.buttons["services-restart-router"])
-        retainScreenshot("rtl-services-430pt",in:app)
-        XCTAssertFalse(app.buttons["services-restart-router"].isEnabled)
+        retainScreenshot("rtl-services-430pt",anchor:app.buttons["services-restart-router"],in:app)
+        wait(app.buttons["services-restart-router"],"exists == true AND isEnabled == false")
         tapWhenHittable(app.buttons["nav-settings"])
-        XCTAssertTrue(app.descendants(matching:.any)["settings-title"].firstMatch.waitForExistence(timeout:5))
-        showExists(app,app.descendants(matching:.any)["session-title"].firstMatch)
-        retainScreenshot("rtl-settings-430pt",in:app)
+        showExists(app,app.descendants(matching:.any)["settings-title"].firstMatch)
+        let sessionTitle = app.descendants(matching:.any)["session-title"].firstMatch
+        showExists(app,sessionTitle)
+        retainScreenshot("rtl-settings-430pt",anchor:sessionTitle,in:app)
     }
 
     func testAdvancedTabDoesNotWriteWithoutRouter() {
         let app = launch()
         let services = app.buttons["nav-services"]
-        XCTAssertTrue(services.waitForExistence(timeout:10))
+        wait(services,"exists == true AND isHittable == true",timeout:10)
         tapWhenHittable(services)
-        XCTAssertTrue(app.buttons["diagnostics-connect"].waitForExistence(timeout:5))
         // Restart is visible but must stay disabled without a router.
         show(app,app.buttons["services-restart-router"])
-        XCTAssertFalse(app.buttons["services-restart-router"].isEnabled)
+        wait(app.buttons["services-restart-router"],"exists == true AND isEnabled == false")
         show(app,app.buttons["diagnostics-connect"])
         tapWhenHittable(app.buttons["diagnostics-connect"])
         show(app,app.buttons["router-add-settings"])
@@ -860,44 +1002,49 @@ final class RouterUITests: XCTestCase {
         show(app,app.buttons["band-speed"])
         tapWhenHittable(app.buttons["band-speed"])
         let speed = app.buttons["gaming-section-speed"]
-        XCTAssertTrue(speed.waitForExistence(timeout:5))
+        show(app,speed)
         wait(speed,"isSelected == true")
         show(app,app.buttons["speedtest-start"])
-        XCTAssertFalse(app.buttons["speedtest-start"].isEnabled)
-        XCTAssertTrue(app.descendants(matching:.any)["gaming-lock-reason-speed"].firstMatch.exists)
+        wait(app.buttons["speedtest-start"],"exists == true AND isEnabled == false")
+        showExists(app,app.descendants(matching:.any)["gaming-lock-reason-speed"].firstMatch)
     }
 
     func testServicesSpeedAndGamingEntriesOpenTheirSections() {
         let app = launch(["-offline-radio","-wide-fixture"])
         let services = app.buttons["nav-services"]
-        XCTAssertTrue(services.waitForExistence(timeout:8))
+        wait(services,"exists == true AND isHittable == true",timeout:8)
         tapWhenHittable(services)
         show(app,app.buttons["service-speed"])
         tapWhenHittable(app.buttons["service-speed"])
         let speed = app.buttons["gaming-section-speed"]
-        XCTAssertTrue(speed.waitForExistence(timeout:5))
+        show(app,speed)
         wait(speed,"isSelected == true")
         tapWhenHittable(app.navigationBars.buttons.firstMatch)
         wait(app.buttons["gaming-section-speed"],"exists == false")
         show(app,app.buttons["service-gaming-ping"])
         tapWhenHittable(app.buttons["service-gaming-ping"])
+        // GamingCenterView's initialSection defaults to .ping
+        // and service-gaming-ping passes .ping explicitly, so no
+        // observable state distinguishes routed-to-ping from the
+        // default; the selected section plus ping-only controls
+        // below are the strongest proof the code allows.
         let ping = app.buttons["gaming-section-ping"]
-        XCTAssertTrue(ping.waitForExistence(timeout:5))
+        show(app,ping)
         wait(ping,"isSelected == true")
         show(app,app.buttons["gaming-start"])
-        XCTAssertFalse(app.buttons["gaming-start"].isEnabled)
-        XCTAssertTrue(app.descendants(matching:.any)["gaming-lock-reason-ping"].firstMatch.exists)
+        wait(app.buttons["gaming-start"],"exists == true AND isEnabled == false")
+        showExists(app,app.descendants(matching:.any)["gaming-lock-reason-ping"].firstMatch)
     }
 
     func testGamingSectionsKeepStateAndCardsAreTappable() {
         let app = launch(["-offline-radio","-wide-fixture"])
         let services = app.buttons["nav-services"]
-        XCTAssertTrue(services.waitForExistence(timeout:8))
+        wait(services,"exists == true AND isHittable == true",timeout:8)
         tapWhenHittable(services)
         show(app,app.buttons["service-gaming-ping"])
         tapWhenHittable(app.buttons["service-gaming-ping"])
         let picker = app.buttons["gaming-game-picker"]
-        XCTAssertTrue(picker.waitForExistence(timeout:5))
+        show(app,picker)
         // First listed game by default, never a hardcoded Fortnite.
         XCTAssertTrue(picker.label.contains("Valorant"),picker.label)
         show(app,app.buttons["gaming-section-servers"])

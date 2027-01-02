@@ -1152,15 +1152,22 @@ enum FixtureClock {
         }
     }
     var canRestart:Bool { canApply && capabilities.reboot }
+    /// Why the advanced controls are disabled, or nil when they are
+    /// usable. One shared reason instead of silent grey buttons.
+    var applyHint:String? { blockedHint(before:"استخدام عناصر التحكم",restart:false) }
     var restartHint:String {
-        if connected == nil { return "اتصل بالراوتر أولًا قبل إعادة التشغيل" }
-        if capabilities.serviceRead == .expired { return ServiceRead.expired.label }
-        if needsRecoveryProof { return "يلزم تأكيد جلسة الإدارة قبل إعادة التشغيل" }
+        blockedHint(before:"إعادة التشغيل",restart:true)
+            ?? capabilities.restartEvidence + " · يلزم تأكيدك قبل الإرسال"
+    }
+    private func blockedHint(before:String,restart:Bool) -> String? {
+        if connected == nil { return "اتصل بالراوتر أولًا قبل " + before }
+        if restart && capabilities.serviceRead == .expired { return ServiceRead.expired.label }
+        if needsRecoveryProof { return "يلزم تأكيد جلسة الإدارة قبل " + before }
         if !targetVerified { return "يلزم تأكيد طراز MC801A" }
-        if !capabilities.reboot { return capabilities.restartEvidence }
+        if restart && !capabilities.reboot { return capabilities.restartEvidence }
         if busy || refreshing { return "انتظر انتهاء العملية الجارية" }
         if !canApply { return "يلزم اتصال وقراءة حديثة قبل التأكيد" }
-        return capabilities.restartEvidence + " · يلزم تأكيدك قبل الإرسال"
+        return nil
     }
     func discoverAdvanced() async {
         if let block = gamingWriteBlockMessage { advancedResult = block; return }

@@ -42,7 +42,7 @@ _producers = re.findall(r'accessibilityIdentifier\("([A-Za-z][\w-]*)"\)', _code)
 for _a, _b in re.findall(r'accessibilityIdentifier\((?:\w+ \? )?"([\w-]+)" : "([\w-]+)"\)', _code):
     _producers += [_a, _b]
 # Locale(identifier:) is not an accessibility producer.
-_producers += re.findall(r'(?<!Locale\()\bidentifier:\s*"([\w-]+)"', _code)
+_producers += re.findall(r'(?<!Locale\()\b\w*[Ii]dentifier:\s*"([\w-]+)"', _code)
 _producers += re.findall(r'navButton\([^)]*,\s*"([\w-]+)"\)', _code)
 _dynamic = {
     'band-': r'B\d+', 'band-home-': r'(B\d+|n\d+)',
@@ -117,7 +117,25 @@ _ui_tests = re.findall(r'^\s*func (test\w+)\s*\(', tests, re.M)
 assert len(_ui_tests) == 26, f'UI test count changed: {len(_ui_tests)} {_ui_tests}'
 assert len(set(_ui_tests)) == len(_ui_tests), 'duplicate UI test names'
 _snapshots_py = (root/'Tests/ui_snapshots.py').read_text()
-_snapshot_names = re.findall(r'"((?:home|rtl)-[\w-]+)"', _snapshots_py.split('NAMES = (',1)[1].split(')',1)[0])
+# Snapshot names/geometry/thresholds come from the AST, not a
+# regex first match: a decoy string or comment mentioning other
+# values must not satisfy (or break) these pins, and a second
+# assignment redefining them must fail rather than shadow.
+import ast as _ast
+_snap_tree = _ast.parse(_snapshots_py)
+def _assignments(name):
+    return [node.value for node in _ast.walk(_snap_tree)
+            if isinstance(node, _ast.Assign)
+            and any(isinstance(t, _ast.Name) and t.id == name
+                    for t in node.targets)]
+_names_assignments = _assignments('NAMES')
+assert len(_names_assignments) == 1, 'NAMES assigned more than once'
+assert isinstance(_names_assignments[0], _ast.Tuple), 'NAMES is not a tuple'
+_snapshot_names = [elt.value for elt in _names_assignments[0].elts
+                   if isinstance(elt, _ast.Constant)
+                   and isinstance(elt.value, str)]
+assert len(_snapshot_names) == len(_names_assignments[0].elts), \
+    'NAMES contains a non-string entry'
 assert len(_snapshot_names) == 10, f'snapshot count changed: {_snapshot_names}'
 # Snapshot names reach retainScreenshot both directly and through
 # the capture tuple table; derive both from the test source instead
@@ -156,6 +174,7 @@ import json as _json
 _baseline = _json.loads((root/'Tests/ui-snapshot-baseline.json').read_text())
 assert isinstance(_baseline, dict), 'baseline must be an object'
 assert isinstance(_baseline.get('snapshots'), dict), 'baseline snapshots must be an object'
+assert _baseline['snapshots'], 'baseline has no snapshots'
 assert set(_baseline['snapshots']) <= set(_snapshot_names), 'baseline has unknown snapshots'
 assert _baseline.get('pending_rerecord') is True or \
     _baseline.get('pending_rerecord') is False or \
@@ -164,6 +183,9 @@ assert len(_snapshot_names) == len(set(_snapshot_names)) == 10, 'duplicate snaps
 assert len(_retained) == 10
 _runner = _baseline.get('runner')
 assert isinstance(_runner, list) and len(_runner) == 3 and all(isinstance(x, str) and x for x in _runner), 'baseline runner malformed'
+assert _runner[0].startswith('Xcode ') and _runner[1].startswith('Build version ') \
+    and _runner[2].startswith('-- iOS ') and _runner[2].endswith(' --'), \
+    f'baseline runner lines malformed: {_runner}'
 if _baseline.get('pending_rerecord'):
     # Pin exactly which entries are missing: a further silent
     # drop must fail here, not shrink comparison coverage.
@@ -171,24 +193,67 @@ if _baseline.get('pending_rerecord'):
         'rtl-services-430pt', 'rtl-settings-430pt', 'rtl-admin-430pt-settings'}
 else:
     assert set(_baseline['snapshots']) == set(_snapshot_names), 'baseline missing snapshots'
+_devices, _sizes, _signatures = set(), set(), []
 for _name, _entry in _baseline.get('snapshots', {}).items():
+    assert isinstance(_entry, dict), _name
     assert isinstance(_entry.get('device'), str) and _entry['device'], _name
+    _devices.add(_entry['device'])
     _size = _entry.get('size', [])
     assert len(_size) == 2 and all(type(x) is int and x > 0 for x in _size), _name
+    _sizes.add(tuple(_size))
     try:
         _rgb = _b64.b64decode(_entry['rgb'], validate=True)
     except Exception:
         raise AssertionError(f'bad rgb signature for {_name}')
     assert len(_rgb) == 48 * 72 * 3, _name
+    assert any(_rgb), f'empty (all-zero) rgb signature for {_name}'
+    _signatures.append(_rgb)
+# One simulator at one size, and every screen signed differently:
+# a mixed set or duplicated signature means captures were mixed up.
+assert len(_devices) == 1, f'baseline mixes devices: {_devices}'
+assert len(_sizes) == 1, f'baseline mixes sizes: {_sizes}'
+assert len(set(_signatures)) == len(_signatures), \
+    'baseline signatures are not distinct'
 print(f"PASS: snapshot baseline {len(_baseline.get('snapshots', {}))}/10 entries well-formed"
       + (' (pending re-record)' if _baseline.get('pending_rerecord') else ''))
 
 # Comparison thresholds stay tight enough to catch a redesign:
 # loosening them must be a deliberate edit here and in the tool.
-_dims = re.search(r'WIDTH, HEIGHT, REGIONS = (\d+), (\d+), (\d+)', _snapshots_py)
-assert _dims and tuple(map(int, _dims.groups())) == (48, 72, 4), 'snapshot signature geometry changed'
+# Values are read from the AST (see _assignments above), so a
+# comment or string quoting other numbers cannot satisfy the pin.
+_dims_assignments = [node.value for node in _ast.walk(_snap_tree)
+                     if isinstance(node, _ast.Assign)
+                     and any(isinstance(t, _ast.Tuple)
+                             and [getattr(e, 'id', None) for e in t.elts]
+                             == ['WIDTH', 'HEIGHT', 'REGIONS']
+                             for t in node.targets)]
+assert len(_dims_assignments) == 1, 'WIDTH/HEIGHT/REGIONS assigned more than once'
+assert isinstance(_dims_assignments[0], _ast.Tuple) \
+    and all(isinstance(e, _ast.Constant) and type(e.value) is int
+            for e in _dims_assignments[0].elts), 'snapshot geometry not literal ints'
+assert tuple(e.value for e in _dims_assignments[0].elts) == (48, 72, 4), \
+    'snapshot signature geometry changed'
 assert 'if False' not in _snapshots_py, 'snapshot comparison disabled'
-_thr = re.search(r'if mean > ([\d.]+) or worst > ([\d.]+):', _snapshots_py)
-assert _thr and tuple(map(float, _thr.groups())) == (0.025, 0.060), 'snapshot thresholds changed'
+_thresholds = []
+for _node in _ast.walk(_snap_tree):
+    if not (isinstance(_node, _ast.BoolOp)
+            and isinstance(_node.op, _ast.Or)
+            and len(_node.values) == 2):
+        continue
+    _pair = {}
+    for _cmp in _node.values:
+        if (isinstance(_cmp, _ast.Compare)
+                and isinstance(_cmp.left, _ast.Name)
+                and _cmp.left.id in ('mean', 'worst')
+                and len(_cmp.ops) == 1
+                and isinstance(_cmp.ops[0], _ast.Gt)
+                and len(_cmp.comparators) == 1
+                and isinstance(_cmp.comparators[0], _ast.Constant)
+                and type(_cmp.comparators[0].value) is float):
+            _pair[_cmp.left.id] = _cmp.comparators[0].value
+    if set(_pair) == {'mean', 'worst'}:
+        _thresholds.append(_pair)
+assert _thresholds == [{'mean': 0.025, 'worst': 0.060}], \
+    f'snapshot thresholds changed: {_thresholds}'
 assert 0 < 0.025 < 0.060 < 0.25
 print('PASS: snapshot geometry 48x72x4 and thresholds mean 0.025 / band 0.060 pinned')

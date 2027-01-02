@@ -292,6 +292,7 @@ struct ContentView: View {
             Button("حذف الجهاز وكلمة المرور",role:.destructive) {
                 if let p = deleteTarget { Task { await store.remove(p) } }
             }
+            Button("إلغاء",role:.cancel) {}
         } message: { Text("يُحذف الجهاز وكلمة المرور ونتائج القياس المحفوظة له. لا يؤثر ذلك على إعدادات الراوتر نفسه.") }
     }
 
@@ -426,6 +427,7 @@ struct ContentView: View {
                                 .frame(maxWidth:.infinity)
                         }.buttonStyle(.borderedProminent).controlSize(.large).tint(MessiDesign.accent).foregroundStyle(.black)
                             .disabled(store.busy || store.connected?.id == p.id)
+                            .accessibilityLabel((store.connected?.id == p.id ? "متصل بـ " : "اتصال بـ ") + p.name)
                         Button { editing = p; showEditor = true } label: {
                             Image(systemName:"pencil").frame(width:44,height:44)
                         }.buttonStyle(.bordered).frame(minWidth:44,minHeight:44).accessibilityLabel("تعديل " + p.name).disabled(store.busy)
@@ -1013,16 +1015,19 @@ struct BandView: View {
         allShortcut
         clearShortcut
     }
+    private var generationLabel: String { draft.isNR ? "5G" : "4G" }
     private var autoShortcut: some View {
         Button { select(draft.current.automatic ? BandChoice() : .auto) } label: {
             shortcutLabel("تلقائي",draft.current.automatic ? "checkmark.circle.fill" : "arrow.triangle.2.circlepath")
         }.tint(draft.current.automatic ? tint : Color.white).accessibilityIdentifier("band-auto")
+            .accessibilityLabel("تلقائي ترددات " + generationLabel)
             .accessibilityAddTraits(draft.current.automatic ? .isSelected : [])
     }
     private var allShortcut: some View {
         Button { select(BandChoice(values:Set(draft.common + draft.extras))) } label: {
             shortcutLabel("الكل","square.grid.2x2")
         }.accessibilityIdentifier("select-all")
+            .accessibilityLabel("اختيار كل ترددات " + generationLabel)
             .accessibilityAddTraits(
                 draft.current.values == Set(draft.common + draft.extras) ? .isSelected : [])
     }
@@ -1030,6 +1035,7 @@ struct BandView: View {
         Button { select(BandChoice()) } label: {
             shortcutLabel("مسح","xmark.circle")
         }.disabled(!draft.current.valid)
+            .accessibilityLabel("مسح اختيار ترددات " + generationLabel)
     }
 
     private func shortcutLabel(_ title:String,_ icon:String) -> some View {
@@ -1058,6 +1064,7 @@ struct BandView: View {
             }.disabled(!draft.current.valid)
         } label: { shortcutLabel("مجموعات","star") }
             .accessibilityIdentifier("band-presets")
+            .accessibilityLabel("مجموعات ترددات " + generationLabel)
     }
     private var bandMeasurements: some View {
         let current = MeasuredCell.current(store.fields).filter { $0.active && $0.nr == draft.isNR }

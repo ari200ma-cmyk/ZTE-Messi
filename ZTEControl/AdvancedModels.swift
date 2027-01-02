@@ -58,6 +58,89 @@ enum RouterFieldText {
         default: return nil
         }
     }
+    // Raw router enum fields, translated like roaming/modemState:
+    // a known value becomes Arabic, anything else is absent ("—")
+    // rather than leaking firmware vocabulary into the UI.
+    private static func normalized(_ raw:String?) -> String? {
+        guard let value = raw?.trimmingCharacters(in:.whitespacesAndNewlines).lowercased(),
+              !value.isEmpty else { return nil }
+        return value
+    }
+    static func pppStatus(_ raw:String?) -> String? {
+        switch normalized(raw) {
+        case "ppp_connected","connected": return "متصل"
+        case "ppp_disconnected","disconnected": return "غير متصل"
+        case "ppp_connecting","connecting": return "جارٍ الاتصال"
+        case "ppp_disconnecting","disconnecting": return "جارٍ قطع الاتصال"
+        default: return nil
+        }
+    }
+    static func dnsMode(_ raw:String?) -> String? {
+        switch normalized(raw) {
+        case "auto": return "تلقائي"
+        case "manual": return "يدوي"
+        default: return nil
+        }
+    }
+    static func networkType(_ raw:String?) -> String? {
+        switch normalized(raw)?.uppercased() {
+        case "LTE","4G","ONLY_LTE","4G LTE": return "الجيل الرابع (4G)"
+        case "LTE+","4G+","LTE-A","LTE_CA": return "الجيل الرابع المتقدم (4G+)"
+        case "SA","NR5G-SA","NR5G_SA","5G-SA","5G SA","5G_SA","SA-5G","NR-SA","5GSA":
+            return "الجيل الخامس المستقل (5G SA)"
+        case "ENDC","EN-DC","LTE-NSA","5G NSA","5G_NSA","5G-NSA","NR5G-NSA","NR5G_NSA","NSA",
+             "LTE+NR","LTE+5G","LTE+NR5G","4G+5G","5G+4G","NSA-5G","5GNSA","NR-NSA","LTE/NR","5G/LTE":
+            return "الجيل الخامس غير المستقل (5G NSA)"
+        case "5G","NR5G","NR": return "الجيل الخامس (5G)"
+        case "5G+": return "الجيل الخامس (5G+)"
+        case "WCDMA","3G","UMTS","HSPA","HSPA+","ONLY_WCDMA": return "الجيل الثالث (3G)"
+        case "GSM","EDGE","2G","ONLY_GSM": return "الجيل الثاني (2G)"
+        case "NO_SERVICE","NO SERVICE": return "لا خدمة"
+        case "DISCONNECTED","OFFLINE": return "غير متصل"
+        case "SEARCHING": return "جارٍ البحث عن شبكة"
+        default: return nil
+        }
+    }
+    static func connectionMode(_ raw:String?) -> String? {
+        switch normalized(raw) {
+        case "auto_dial","auto": return "اتصال تلقائي"
+        case "manual_dial","manual": return "اتصال يدوي"
+        default: return nil
+        }
+    }
+    static func apnMode(_ raw:String?) -> String? {
+        switch normalized(raw) {
+        case "auto": return "تلقائي"
+        case "manual": return "يدوي"
+        default: return nil
+        }
+    }
+    static func wifiCoverage(_ raw:String?) -> String? {
+        switch normalized(raw) {
+        case "short","short_mode": return "تغطية قصيرة"
+        case "normal","normal_mode": return "تغطية عادية"
+        case "long","long_mode": return "تغطية طويلة"
+        default: return nil
+        }
+    }
+    static func nrCellLock(_ raw:String?) -> String? {
+        guard let raw else { return nil }
+        let parts = raw.split(separator:",",omittingEmptySubsequences:false)
+            .map { Int($0.trimmingCharacters(in:.whitespacesAndNewlines)) }
+        guard parts.count == 4, let pci = parts[0], let channel = parts[1],
+              let band = parts[2], let scs = parts[3] else { return nil }
+        if pci == 0 && channel == 0 && band == 0 && scs == 0 { return "لا قفل" }
+        guard (0...1007).contains(pci), (1...3279165).contains(channel),
+              (1...1024).contains(band), [15,30,60,120,240].contains(scs) else { return nil }
+        return "مقفل · PCI \(pci) · ARFCN \(channel) · n\(band) · SCS \(scs)"
+    }
+    static func wanMode(_ raw:String?) -> String? {
+        switch normalized(raw)?.uppercased() {
+        case "LTE_BRIDGE": return "وضع الجسر"
+        case "PPP": return "وضع الراوتر (PPP)"
+        default: return nil
+        }
+    }
 }
 
 struct TrafficMeter {

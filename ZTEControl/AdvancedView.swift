@@ -48,10 +48,14 @@ struct TrafficCard: View {
     /// A gaming/speed measurement is running: opening Fast.com
     /// would background the app and pollute/stop the measurement.
     var measuring: Bool = false
+    /// The card appears in advanced controls and in the gaming
+    /// center; identifiers must not collide between the two.
+    let titleIdentifier: String
+    let lockedIdentifier: String
     let reset: () -> Void
     var body: some View {
         VStack(alignment:.leading,spacing:12) {
-            MessiSectionHeader(title:fresh ? "استخدام الإنترنت اللحظي" : "استخدام الإنترنت",icon:"arrow.up.arrow.down",tint:MessiDesign.accent).accessibilityIdentifier("advanced-traffic-title")
+            MessiSectionHeader(title:fresh ? "استخدام الإنترنت اللحظي" : "استخدام الإنترنت",icon:"arrow.up.arrow.down",tint:MessiDesign.accent).accessibilityIdentifier(titleIdentifier)
             if !fresh { Text("قراءة سابقة · المعدلات اللحظية غير حديثة").font(.caption).foregroundStyle(.orange) }
             HStack(alignment:.top,spacing:12) {
                 rate("تحميل",fresh ? meter.down : nil,meter.peakDown,MessiDesign.accent,"arrow.down")
@@ -68,7 +72,7 @@ struct TrafficCard: View {
                 if measuring {
                     Label("Fast.com مقفل أثناء القياس",systemImage:"lock").frame(minHeight:44)
                         .foregroundStyle(.secondary)
-                        .accessibilityIdentifier("traffic-fast-locked")
+                        .accessibilityIdentifier(lockedIdentifier)
                 } else {
                     Link(destination:URL(string:"https://fast.com")!) { Label("Fast.com (خارجي)",systemImage:"speedometer").frame(minHeight:44) }
                 }
@@ -248,13 +252,13 @@ private struct RouterAdministrationPanel: View {
             DisclosureGroup("الشبكة وAPN",isExpanded:Binding(
                 get:{ apnOpen ?? expandAPN },set:{ apnOpen = $0 })) {
                 DetailRow(label:"المشغل",value:RouterFieldText.provider(status))
-                DetailRow(label:"حالة WAN",value:status["ppp_status"])
-                DetailRow(label:"وضع الاتصال",value:report?.text("ConnectionMode"))
+                DetailRow(label:"حالة WAN",value:RouterFieldText.pppStatus(status["ppp_status"]))
+                DetailRow(label:"وضع الاتصال",value:RouterFieldText.connectionMode(report?.text("ConnectionMode")))
                 DetailRow(label:"التجوال الحالي",value:report?.roaming)
                 DetailRow(label:"وضع الشبكة",value:RadioSnapshot(fields:status).configuredModeLabel)
                 DetailRow(label:"اسم ملف APN المبلّغ",value:report?.text("m_profile_name"))
                 DetailRow(label:"الفهرس المبلّغ",value:report?.count("Current_index"))
-                DetailRow(label:"وضع APN",value:report?.text("apn_mode"))
+                DetailRow(label:"وضع APN",value:RouterFieldText.apnMode(report?.text("apn_mode")))
                 DetailRow(label:"APN الحالي",value:report?.text("wan_apn"))
                 DetailRow(label:"APN لـ IPv6",value:report?.text("ipv6_wan_apn"))
                 DetailRow(label:"نوع PDP",value:report?.text("pdp_type"))
@@ -273,7 +277,7 @@ private struct RouterAdministrationPanel: View {
                 DetailRow(label:"عملاء 5 GHz",value:report?.count("wifi_chip2_ssid1_access_sta_num"))
                 DetailRow(label:"حد الاتصالات المبلّغ لـ 2.4 GHz",value:report?.count("wifi_chip1_ssid1_max_access_num"))
                 DetailRow(label:"حد الاتصالات المبلّغ لـ 5 GHz",value:report?.count("wifi_chip2_ssid1_max_access_num"))
-                DetailRow(label:"إعداد التغطية المبلّغ",value:report?.text("wifi_chip1_ssid1_wifi_coverage"))
+                DetailRow(label:"إعداد التغطية المبلّغ",value:RouterFieldText.wifiCoverage(report?.text("wifi_chip1_ssid1_wifi_coverage")))
                 Text("افتح لوحة الراوتر لتعديل Wi-Fi بعد التحقق من أثر التعديل على الاتصال.").font(.caption)
             }.frame(minHeight:44)
     }
@@ -368,7 +372,7 @@ struct AdvancedView: View {
                     if store.lastUpdate == nil { Label("بانتظار استعادة قراءة الراوتر",systemImage:"hourglass").surface() }
                     RouterAdministrationPanel(store:store,expandAPN:section == .apn)
                     if controlsFirst { controls }
-                    TrafficCard(meter:store.traffic,fresh:store.readingFresh,measuring:store.gamingBusy || store.probing,reset:store.resetPeaks)
+                    TrafficCard(meter:store.traffic,fresh:store.readingFresh,measuring:store.gamingBusy || store.probing,titleIdentifier:"advanced-traffic-title",lockedIdentifier:"advanced-traffic-fast-locked",reset:store.resetPeaks)
                     SignalHistoryCard(history:store.signalHistory,reset:store.resetHistory).id(AdvancedSection.history.rawValue)
                     towerCard
                     scanCard
@@ -493,6 +497,10 @@ struct AdvancedView: View {
     private var controls: some View {
         VStack(alignment:.leading,spacing:12) {
             MessiSectionHeader(title:"التحكم بالراوتر",icon:"slider.horizontal.3",tint:MessiDesign.accent)
+            if let reason = store.applyHint {
+                Label(reason,systemImage:"lock").font(.caption).foregroundStyle(.orange)
+                    .accessibilityIdentifier("controls-reason")
+            }
             Button(cap.inspected ? "إعادة فحص توافق الفيرموير" : "فحص توافق الفيرموير") {
                 Task { await store.discoverAdvanced() }
             }.buttonStyle(.bordered).controlSize(.large).disabled(!store.canApply)
@@ -538,7 +546,7 @@ struct AdvancedView: View {
                 Button("استعادة الوضع السابق · " + old.title) { stage(.mode(old)) }
                     .buttonStyle(.bordered).controlSize(.large).disabled(!store.canApply)
             }
-            DetailRow(label:"الاتصال الفعلي",value:field["network_type"])
+            DetailRow(label:"الاتصال الفعلي",value:RouterFieldText.networkType(field["network_type"]))
             if cap.modes.isEmpty {
                 Text(cap.modeCommand ? "لم تتأكد قائمة أوضاع الشبكة في ملفات الإعداد." : "لم تتأكد صيغة أمر تغيير وضع الشبكة.").font(.caption).foregroundStyle(.secondary)
             } else if cap.modes.count == 1 {
@@ -549,10 +557,10 @@ struct AdvancedView: View {
     private var dnsControls: some View {
         VStack(alignment:.leading,spacing:8) {
             MessiSectionHeader(title:"DNS",icon:"server.rack",tint:MessiDesign.nr)
-            DetailRow(label:"الوضع الحالي",value:field["dns_mode"])
+            DetailRow(label:"الوضع الحالي",value:RouterFieldText.dnsMode(field["dns_mode"]))
             DetailRow(label:"الأساسي",value:field["prefer_dns_manual"])
             DetailRow(label:"الثانوي",value:field["standby_dns_manual"])
-            DetailRow(label:"DNS IPv6",value:field["ipv6_dns_mode"])
+            DetailRow(label:"DNS IPv6",value:RouterFieldText.dnsMode(field["ipv6_dns_mode"]))
             entry("DNS الأساسي، مثال 1.1.1.1",value:$dns1)
             entry("DNS الثانوي اختياري، مثال 8.8.8.8",value:$dns2)
             HStack {
@@ -606,7 +614,7 @@ struct AdvancedView: View {
             if cap.nrCell {
                 Divider()
                 MessiSectionHeader(title:"قفل الخلية 5G",icon:"lock",tint:MessiDesign.nr)
-                DetailRow(label:"القفل المبلّغ",value:field["nr5g_cell_lock"])
+                DetailRow(label:"القفل المبلّغ",value:RouterFieldText.nrCellLock(field["nr5g_cell_lock"]))
                 nrLockForm
             } else { Text("لم يتأكد دعم قفل خلية 5G.").font(.caption).foregroundStyle(.secondary) }
             Text("قفل الخلية مختلف عن قفل التردد. قد يتطلب إلغاء القفل تحديث الاتصال أو إعادة التشغيل، ولا يُفترض أن ينجح على كل فيرموير.").font(.caption).foregroundStyle(.orange)
@@ -622,7 +630,7 @@ struct AdvancedView: View {
                 Button("قطع بيانات الشبكة") { stage(.wan(false)) }.buttonStyle(.bordered).controlSize(.large).disabled(!store.canApply)
             } else { Text("اتصال بيانات الشبكة (WAN) غير مؤكد لهذا الفيرموير.").font(.caption).foregroundStyle(.secondary) }
             if cap.bridge {
-                DetailRow(label:"وضع WAN",value:field["opms_wan_mode"])
+                DetailRow(label:"وضع WAN",value:RouterFieldText.wanMode(field["opms_wan_mode"]))
                 Button("تفعيل وضع الجسر") { stage(.bridge(true)) }.buttonStyle(.bordered).controlSize(.large).disabled(!store.canApply)
                 Button("استعادة وضع الراوتر") { stage(.bridge(false)) }.buttonStyle(.bordered).controlSize(.large).disabled(!store.canApply)
             } else { Text("وضع الجسر غير مؤكد لهذا الفيرموير.").font(.caption).foregroundStyle(.secondary) }

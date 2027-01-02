@@ -62,6 +62,7 @@ struct DashboardView: View {
                             .accessibilityHidden(true)
                     }.accessibilityIdentifier("home-display")
                         .accessibilityLabel("خيارات العرض")
+                        .accessibilityValue(professional ? "محترف" : "مبسّط")
                 }
                 statusCard(data)
                 modeCard
@@ -96,7 +97,7 @@ struct DashboardView: View {
         }
         .alert(item:$modeRequest) { item in
             Alert(title:Text(item.command.title + "؟"),message:Text(item.command.warning),
-                  primaryButton:.default(Text("تأكيد")) {
+                  primaryButton:.destructive(Text("تأكيد")) {
                       Task { await store.applyAdvanced(item.command,router:item.router,confirmedEpoch:item.epoch) }
                   },
                   secondaryButton:.cancel(Text("إلغاء")))
@@ -276,13 +277,7 @@ struct DashboardView: View {
         if snapshot.liveLTE { return "4G" }
         return "—"
     }
-    private var statusProvider: String? {
-        let candidates: [String?] = [fields["network_provider_fullname"],fields["network_provider"]]
-        let cleaned: [String] = candidates.compactMap {
-            $0?.trimmingCharacters(in:.whitespacesAndNewlines)
-        }
-        return cleaned.first { !$0.isEmpty }
-    }
+    private var statusProvider: String? { RouterFieldText.provider(fields) }
     private var sessionText: String? { RouterFieldText.duration(meter.sessionSeconds) }
     private var temperatureText: String? {
         // Only a plausible numeric reading is shown; a raw field
@@ -490,19 +485,19 @@ struct DashboardView: View {
                 } label: {
                     Text(choice.automatic ? "تلقائي ✓" : "تلقائي")
                         .font(.caption.weight(.semibold)).foregroundStyle(tint)
-                        .frame(minHeight:44).contentShape(Rectangle())
+                        .frame(minWidth:44,minHeight:44).contentShape(Rectangle())
                 }.accessibilityAddTraits(choice.automatic ? .isSelected : [])
                     .accessibilityIdentifier((nr ? "home-auto-5G" : "home-auto-4G") + (extras ? "-extras" : ""))
-                    .accessibilityLabel("تلقائي ترددات " + (nr ? "5G" : "4G"))
+                    .accessibilityLabel("تلقائي ترددات " + (nr ? "5G" : "4G") + (extras ? " الإضافية" : ""))
                 Button {
                     setChoice(nr:nr,BandChoice(values:Set(probe.common + probe.extras)))
                 } label: {
                     Text("الكل").font(.caption.weight(.semibold)).foregroundStyle(tint)
-                        .frame(minHeight:44).contentShape(Rectangle())
+                        .frame(minWidth:44,minHeight:44).contentShape(Rectangle())
                 }.accessibilityAddTraits(
                     choice.values == Set(probe.common + probe.extras) ? .isSelected : [])
                     .accessibilityIdentifier((nr ? "home-all-5G" : "home-select-all") + (extras ? "-extras" : ""))
-                    .accessibilityLabel("اختيار كل ترددات " + (nr ? "5G" : "4G"))
+                    .accessibilityLabel("اختيار كل ترددات " + (nr ? "5G" : "4G") + (extras ? " الإضافية" : ""))
             }
             LazyVGrid(columns:bandColumns,spacing:6) {
                 ForEach(bands,id:\.self) { band in
