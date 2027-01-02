@@ -112,9 +112,20 @@ final class RouterUITests: XCTestCase {
         // Non-interactive content (charts, labels) may never be
         // hittable. Search downward first, then back upward: an
         // element above the current scroll position is otherwise
-        // never found.
-        for _ in 0..<24 where !element.exists { app.swipeUp(); settle(0.25) }
-        for _ in 0..<24 where !element.exists { app.swipeDown(); settle(0.25) }
+        // never found. Drag in small steps and check after each:
+        // a full swipe's momentum can carry a lazy-grid row
+        // through its build window and out again between two
+        // existence checks, so it is never observed (build #55:
+        // aim-plot-4G-RSRP and signal-4G-RSRP, both in LazyVGrid).
+        if element.exists { return }
+        for down in [false,true] {
+            for _ in 0..<40 where !element.exists {
+                let start = app.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:down ? 0.40 : 0.60))
+                start.press(forDuration:0.05,thenDragTo:app.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:down ? 0.60 : 0.40)))
+                settle(0.25)
+            }
+            if element.exists { break }
+        }
         XCTAssertTrue(element.waitForExistence(timeout:5))
     }
 
@@ -170,9 +181,15 @@ final class RouterUITests: XCTestCase {
         // Prefer the accessibility identifier; segmented controls
         // do not always propagate it to the segment button, so fall
         // back to the label scoped inside a segmented control.
+        // Scroll it into the safe band first like every other tap:
+        // the picker sits below the header and summary cards, so
+        // it can rest under the floating bar, where waiting for
+        // hittable alone never succeeds.
         let byID = app.buttons[identifier]
-        if byID.waitForExistence(timeout:2) { tapWhenHittable(byID); return }
-        tapWhenHittable(app.segmentedControls.buttons[label].firstMatch)
+        let segment = byID.waitForExistence(timeout:2)
+            ? byID : app.segmentedControls.buttons[label].firstMatch
+        show(app,segment)
+        tapWhenHittable(segment)
     }
 
     private func useProfessional(_ app:XCUIApplication) {
@@ -702,6 +719,7 @@ final class RouterUITests: XCTestCase {
         XCTAssertTrue(picker.waitForExistence(timeout:5))
         // First listed game by default, never a hardcoded Fortnite.
         XCTAssertTrue(picker.label.contains("Valorant"),picker.label)
+        show(app,app.buttons["gaming-section-servers"])
         tapWhenHittable(app.buttons["gaming-section-servers"])
         wait(app.buttons["gaming-section-servers"],"isSelected == true")
         show(app,app.buttons["servers-city-riyadh"])
