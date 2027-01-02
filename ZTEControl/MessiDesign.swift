@@ -87,7 +87,7 @@ struct MessiSectionHeader: View {
                 .accessibilityHidden(true)
             Text(title).font(.headline).accessibilityAddTraits(.isHeader)
             Spacer(minLength: 0)
-        }
+        }.accessibilityElement(children: .contain)
     }
 }
 
@@ -195,7 +195,7 @@ struct MessiScreenHeader: View {
                     .lineLimit(1).minimumScaleFactor(0.8)
             }
             Spacer(minLength: 0)
-        }
+        }.accessibilityElement(children: .contain)
     }
 }
 

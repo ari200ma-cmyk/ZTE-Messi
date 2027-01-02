@@ -49,15 +49,21 @@ final class RouterUITests: XCTestCase {
 
     private func waitStable(_ element:XCUIElement) {
         XCTAssertTrue(element.waitForExistence(timeout:8))
+        // Frame stability alone is not visibility: an element can
+        // rest stably off-screen or under the floating bar while a
+        // screenshot claims to show it. Require a non-empty frame
+        // intersecting the window, unchanged across two checks.
+        let window = XCUIApplication().frame
         var previous = element.frame
         var stable = false
         for _ in 0..<15 {
             settle(0.3)
             let current = element.frame
-            if current == previous { stable = true; break }
+            if current == previous && !current.isEmpty &&
+                current.intersects(window) { stable = true; break }
             previous = current
         }
-        XCTAssertTrue(stable,"anchor frame never stabilized before screenshot")
+        XCTAssertTrue(stable,"anchor never became visible and stable before screenshot")
     }
 
     private func retainScreenshot(_ name:String, in app:XCUIApplication) {
@@ -65,14 +71,21 @@ final class RouterUITests: XCTestCase {
         // after two consecutive screenshots are identical, so a
         // fixed settle delay is never the sole evidence that
         // scrolling, layout shifts and async state have landed.
-        var previous = app.screenshot().pngRepresentation
+        var shot = app.screenshot()
+        var stable = false
         for _ in 0..<12 {
             settle(0.3)
-            let current = app.screenshot().pngRepresentation
-            if current == previous { break }
-            previous = current
+            let current = app.screenshot()
+            if current.pngRepresentation == shot.pngRepresentation {
+                shot = current; stable = true; break
+            }
+            shot = current
         }
-        let image = XCTAttachment(screenshot:app.screenshot())
+        // Never retain an unstable frame as snapshot evidence, and
+        // attach the very screenshot that passed the comparison,
+        // not a third capture taken after it.
+        XCTAssertTrue(stable,"screenshot never stabilized: " + name)
+        let image = XCTAttachment(screenshot:shot)
         image.name = name
         image.lifetime = .keepAlways
         add(image)
@@ -89,10 +102,36 @@ final class RouterUITests: XCTestCase {
         // Keep the element clear of the floating bottom bar
         // (~130pt) and the top chrome (~60pt): hittable alone can
         // mean a tap lands on the bar overlapping the element.
+        // Measure the chrome instead of assuming it: the floating
+        // tab bar (nav-home) and the band action bar sit at
+        // different heights, and a fixed margin either wastes
+        // scroll room or lets a tap land on a bar.
+        func safeTop() -> CGFloat {
+            let bar = app.navigationBars.firstMatch
+            return bar.exists ? max(60,bar.frame.maxY) : 60
+        }
+        func safeBottom() -> CGFloat {
+            var bottom = app.frame.height - 130
+            for id in ["nav-home","band-action-bar"] {
+                let bar = app.descendants(matching:.any)[id].firstMatch
+                if bar.exists && bar.frame.minY > app.frame.height / 2 {
+                    bottom = min(bottom,bar.frame.minY - 8)
+                }
+            }
+            return bottom
+        }
         func inSafeBand() -> Bool {
             element.exists && element.isHittable &&
-                element.frame.minY >= 60 &&
-                element.frame.maxY <= app.frame.height - 130
+                element.frame.minY >= safeTop() &&
+                element.frame.maxY <= safeBottom()
+        }
+        // A position seen once can be transient scroll momentum;
+        // confirm the same frame in the band after a settle.
+        func confirmedInSafeBand() -> Bool {
+            guard inSafeBand() else { return false }
+            let frame = element.frame
+            settle(0.3)
+            return inSafeBand() && element.frame == frame
         }
         // An element that does not exist yet is searched downward
         // first, then back upward: overshooting a lazy tile leaves
@@ -101,24 +140,32 @@ final class RouterUITests: XCTestCase {
         for searchingUp in [false,true] {
             var lastFrame = CGRect.zero
             for _ in 0..<swipes {
-                if inSafeBand() { break }
+                if confirmedInSafeBand() { break }
                 // End of content: a drag that no longer moves a
                 // hittable element below the top chrome means it
                 // cannot rise above the bottom margin; accept it
                 // rather than scrolling forever.
                 if element.exists && element.isHittable &&
-                    element.frame.minY >= 60 && element.frame == lastFrame { break }
+                    element.frame.minY >= safeTop() && element.frame == lastFrame {
+                    // Confirm end-of-content with a second settled
+                    // check: one equal frame can be a pause in
+                    // momentum, not the end of the scroll.
+                    settle(0.3)
+                    if element.exists && element.isHittable &&
+                        element.frame.minY >= safeTop() &&
+                        element.frame == lastFrame { break }
+                }
                 lastFrame = element.exists ? element.frame : .zero
-                let down = element.exists ? element.frame.minY < 60 : searchingUp
+                let down = element.exists ? element.frame.minY < safeTop() : searchingUp
                 let start = app.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:down ? 0.40 : 0.60))
                 start.press(forDuration:0.05,thenDragTo:app.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:down ? 0.60 : 0.40)))
                 settle(0.25)
             }
-            if inSafeBand() { break }
+            if confirmedInSafeBand() { break }
             // Found but resting under the bottom margin at the end
             // of the content: the upward pass would only chase it
             // away, so stop with the accepted position.
-            if element.exists && element.isHittable && element.frame.minY >= 60 { break }
+            if element.exists && element.isHittable && element.frame.minY >= safeTop() { break }
         }
         wait(element,"exists == true AND isHittable == true",timeout:5)
     }
@@ -343,6 +390,9 @@ final class RouterUITests: XCTestCase {
         func scrollShortDistance() {
             let start = scroll.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.59))
             start.press(forDuration:0.05,thenDragTo:scroll.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.44)))
+            // Let momentum die before measuring: frames read mid-
+            // scroll describe a position the cards never rest at.
+            settle(0.35)
         }
         for _ in 0..<9 {
             if fullyVisible(auto) && fullyVisible(presets) { break }
@@ -591,7 +641,7 @@ final class RouterUITests: XCTestCase {
         XCTAssertTrue(app.buttons["read-neighbors"].waitForExistence(timeout:5))
         waitStable(app.buttons["read-neighbors"])
         retainScreenshot("rtl-cells-430pt-neighbors",in:app)
-        XCTAssertTrue(app.descendants(matching:.any)["cell-row-500-160"].firstMatch.waitForExistence(timeout:5))
+        showExists(app,app.descendants(matching:.any)["cell-row-500-160"].firstMatch)
         // Scroll the list through and back so the serving row's
         // absence is proven over built content, not an unbuilt cell.
         app.swipeUp(); settle(0.25); app.swipeDown(); settle(0.25)
@@ -600,7 +650,7 @@ final class RouterUITests: XCTestCase {
         tapSegment(app,identifier:"cells-list-history",label:"السجل")
         wait(app.descendants(matching:.any)["cell-row-500-160"].firstMatch,"exists == false")
         tapSegment(app,identifier:"cells-history-neighbors",label:"الجوار المبلّغ عنه")
-        XCTAssertTrue(app.descendants(matching:.any)["cell-row-500-160"].firstMatch.waitForExistence(timeout:5))
+        showExists(app,app.descendants(matching:.any)["cell-row-500-160"].firstMatch)
     }
 
     func testNeighborScanShowsSeparateReadingsAfterTapping() {
@@ -614,11 +664,13 @@ final class RouterUITests: XCTestCase {
         XCTAssertFalse(second.exists)
         tapWhenHittable(app.buttons["read-neighbors"])
         XCTAssertTrue(first.waitForExistence(timeout:8))
-        XCTAssertTrue(second.waitForExistence(timeout:8))
+        // Lazy rows below the fold are not built until scrolled
+        // near; existence cannot be awaited in place.
+        showExists(app,second)
         XCTAssertTrue(first.exists)
         XCTAssertTrue(app.staticTexts["neighbor-scan-results"].waitForExistence(timeout:5))
         app.swipeUp(); settle(0.25); app.swipeDown(); settle(0.25)
-        XCTAssertTrue(second.waitForExistence(timeout:5))
+        showExists(app,second)
         wait(app.descendants(matching:.any)["cell-row-1300-30"].firstMatch,"exists == false")
     }
 
@@ -690,8 +742,12 @@ final class RouterUITests: XCTestCase {
         show(app,app.buttons["router-add-settings"])
     }
 
-    func testHomeSpeedTileOpensSpeedSection() {
+    func testBandSpeedTileOpensSpeedSection() {
         let app = launch(["-offline-radio","-wide-fixture"])
+        // band-speed is a tile in the band manager (RadioViews),
+        // not on the home board; searching for it at home can
+        // never succeed.
+        openBands(app)
         show(app,app.buttons["band-speed"])
         tapWhenHittable(app.buttons["band-speed"])
         let speed = app.buttons["gaming-section-speed"]

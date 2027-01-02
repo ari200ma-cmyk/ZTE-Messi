@@ -213,11 +213,15 @@ struct DashboardView: View {
             }
             Divider().overlay(MessiDesign.cardBorder)
             if typeSize >= .xxxLarge {
-                LazyVGrid(columns:[GridItem(.flexible(),spacing:8),GridItem(.flexible(),spacing:8)],spacing:10) {
-                    stat("التنزيل","arrow.down",fresh ? meter.down : nil,"Mbps")
-                    stat("الرفع","arrow.up",fresh ? meter.up : nil,"Mbps")
-                    stat("مدة الاتصال","clock",nil,nil,text:fresh ? sessionText : nil)
-                    stat("حرارة الجهاز","thermometer.medium",nil,nil,text:fresh ? temperatureText : nil)
+                VStack(spacing:10) {
+                    HStack(spacing:8) {
+                        stat("التنزيل","arrow.down",fresh ? meter.down : nil,"Mbps")
+                        stat("الرفع","arrow.up",fresh ? meter.up : nil,"Mbps")
+                    }
+                    HStack(spacing:8) {
+                        stat("مدة الاتصال","clock",nil,nil,text:fresh ? sessionText : nil)
+                        stat("حرارة الجهاز","thermometer.medium",nil,nil,text:fresh ? temperatureText : nil)
+                    }
                 }
             } else {
                 // One row of four stats split by vertical dividers,
@@ -640,11 +644,22 @@ struct DashboardView: View {
                     .font(.subheadline.bold()).foregroundStyle(cell.nr ? MessiDesign.nr : MessiDesign.lte)
                     .environment(\.layoutDirection,.leftToRight)
                     .accessibilityLabel("الحامل الأساسي " + (cell.nr ? "5G" : "4G") + "، تردد " + (cell.band ?? "غير معروف"))
-                LazyVGrid(columns:typeSize >= .xxxLarge
-                            ? Array(repeating:GridItem(.flexible(),spacing:6),count:2)
-                            : [GridItem(.adaptive(minimum:72),spacing:6)],spacing:10) {
-                    ForEach(SignalMetric.allCases,id:\.self) { metric in
-                        MessiGauge(metric:metric,value:cell.metrics[metric],size:72)
+                // Four fixed gauges, eager: lazy hid signal-*
+                // tiles until scrolled near (build #55).
+                ViewThatFits(in:.horizontal) {
+                    HStack(spacing:6) {
+                        ForEach(SignalMetric.allCases,id:\.self) { metric in
+                            MessiGauge(metric:metric,value:cell.metrics[metric],size:72)
+                        }
+                    }
+                    VStack(spacing:10) {
+                        ForEach(Array(stride(from:0,to:SignalMetric.allCases.count,by:2)),id:\.self) { start in
+                            HStack(spacing:6) {
+                                ForEach(SignalMetric.allCases[start..<min(start+2,SignalMetric.allCases.count)],id:\.self) { metric in
+                                    MessiGauge(metric:metric,value:cell.metrics[metric],size:72)
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -670,13 +685,16 @@ struct DashboardView: View {
 
     private var quickLinks: some View {
         VStack(alignment:.leading,spacing:8) {
-        LazyVGrid(columns:[GridItem(.flexible(),spacing:10),GridItem(.flexible(),spacing:10)],spacing:10) {
+        VStack(spacing:10) {
+          HStack(spacing:10) {
             NavigationLink { AimingView(store:store) } label: {
                 quickTile("توجيه الأنتينا",MessiDesign.Symbol.antenna,MessiDesign.accent)
             }.accessibilityIdentifier("home-aim")
             NavigationLink { CellsView(store:store,initialSection:1) } label: {
                 quickTile("الخلايا المجاورة",MessiDesign.Symbol.cells,MessiDesign.nr)
             }.accessibilityIdentifier("home-cells")
+          }
+          HStack(spacing:10) {
             Button { store.tab = MessiTab.services.rawValue } label: {
                 quickTile("خدمات الراوتر","square.grid.2x2",MessiDesign.violet)
             }.accessibilityIdentifier("home-services")
@@ -694,6 +712,7 @@ struct DashboardView: View {
             } label: {
                 quickTile("تحديث القراءة","arrow.clockwise",MessiDesign.warning)
             }.accessibilityIdentifier("home-refresh")
+          }
         }.buttonStyle(.plain)
         // The same notice also lives in the status card at the top;
         // repeating it beside the button keeps the refusal visible

@@ -52,15 +52,23 @@ struct HomeActions: View {
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        let columns = Array(repeating:GridItem(.flexible(),spacing:6),count:typeSize.isAccessibilitySize ? 1 : 3)
-        return LazyVGrid(columns:columns,spacing:6) {
+        // Three fixed tiles: eager stack, never lazy, so
+        // band-speed exists before any scrolling (build #56).
+        return Group {
+          if typeSize.isAccessibilitySize {
+            VStack(spacing:6) { tiles }
+          } else {
+            HStack(spacing:6) { tiles }
+          }
+        }.buttonStyle(.plain)
+    }
+    @ViewBuilder private var tiles: some View {
             Button { store.tab = MessiTab.settings.rawValue } label: { tile("الجهاز","info.circle") }
                 .accessibilityLabel("معلومات الجهاز").accessibilityIdentifier("band-device")
             NavigationLink { GamingCenterView(store:store,initialSection:.speed) } label: { tile("السرعة","speedometer") }
                 .accessibilityLabel("السرعة والألعاب").accessibilityIdentifier("band-speed")
             NavigationLink { AimingView(store:store) } label: { tile("التوجيه",MessiDesign.Symbol.antenna) }
                 .accessibilityLabel("توجيه الأنتينا").accessibilityIdentifier("band-aim")
-        }.buttonStyle(.plain)
     }
 
     private func tile(_ text:String,_ icon:String) -> some View {
@@ -129,7 +137,7 @@ struct CarrierList: View {
                 ForEach(cells) { cell in
                     VStack(alignment:.leading,spacing:12) {
                         CarrierHeader(cell:cell)
-                        LazyVGrid(columns:[GridItem(.adaptive(minimum:70))],spacing:12) {
+                        HStack(spacing:12) {
                             ForEach(SignalMetric.allCases,id:\.self) { metric in
                                 let value = cell.metrics[metric]
                                 VStack(spacing:4) {
@@ -210,12 +218,18 @@ struct AimingView: View {
                         if !cell.identified {
                             Text("حقول مطلوبة لربط القراءات · " + missingIdentityFields(cell)).font(.caption)
                         }
-                        LazyVGrid(columns:[GridItem(.adaptive(minimum:126))],spacing:10) {
-                            ForEach(SignalMetric.allCases,id:\.self) { metric in
-                                SignalPlot(metric:metric,value:cell.metrics[metric],
-                                           series:history.series(cell,metric,window:Double(seconds)),
-                                           color:cell.nr ? MessiDesign.nr : MessiDesign.lte,nr:cell.nr,
-                                           suffix:cell.secondary ? "-" + cell.id : "")
+                        // Four fixed plots, eager 2x2: lazy rows
+                        // hid aim-plot-* until scrolled (build #55).
+                        VStack(spacing:10) {
+                            ForEach(Array(stride(from:0,to:SignalMetric.allCases.count,by:2)),id:\.self) { start in
+                                HStack(spacing:10) {
+                                    ForEach(SignalMetric.allCases[start..<min(start+2,SignalMetric.allCases.count)],id:\.self) { metric in
+                                        SignalPlot(metric:metric,value:cell.metrics[metric],
+                                                   series:history.series(cell,metric,window:Double(seconds)),
+                                                   color:cell.nr ? MessiDesign.nr : MessiDesign.lte,nr:cell.nr,
+                                                   suffix:cell.secondary ? "-" + cell.id : "")
+                                    }
+                                }
                             }
                         }
                     }.surface(tint:cell.nr ? MessiDesign.nr : MessiDesign.lte)
@@ -719,12 +733,18 @@ struct CellsView: View {
                 }.font(.caption)
             } else if let time = row.time { Text(FixtureClock.display(time),style:.time).font(.caption).foregroundStyle(.secondary) }
             let metrics: [SignalMetric] = metricOptions
-            let columns: [GridItem] = metrics.count > 2
-                ? [GridItem(.adaptive(minimum:76),spacing:8)]
-                : Array(repeating:GridItem(.flexible(),spacing:8),count:metrics.count)
-            LazyVGrid(columns:columns,spacing:8) {
-                ForEach(metrics,id:\.self) { key in
-                    metricTile(key,row.metrics[key],tint)
+            // At most four fixed metrics: eager rows so every
+            // tile exists before scrolling.
+            VStack(spacing:8) {
+                ForEach(Array(stride(from:0,to:metrics.count,by:2)),id:\.self) { start in
+                    HStack(spacing:8) {
+                        ForEach(metrics[start..<min(start+2,metrics.count)],id:\.self) { key in
+                            metricTile(key,row.metrics[key],tint)
+                        }
+                        if metrics.count - start == 1 {
+                            Color.clear.frame(maxWidth:.infinity)
+                        }
+                    }
                 }
             }
             if section == 1, let neighbor = store.displayedNeighbor(row.id),

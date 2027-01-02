@@ -302,6 +302,7 @@ struct ContentView: View {
             }
             HStack(spacing:10) {
                 Image(systemName:"person.circle").font(.title2).foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
                 VStack(alignment:.leading,spacing:2) {
                     Text(sessionTitle).font(.headline)
                     Text(sessionSubtitle)
@@ -309,11 +310,15 @@ struct ContentView: View {
                 }
                 Spacer()
             }.padding(12).background(MessiDesign.tile,in:RoundedRectangle(cornerRadius:15))
-            LazyVGrid(columns:[GridItem(.adaptive(minimum:110),spacing:8)],spacing:8) {
-                settingStat("مدة الاتصال",sessionDuration)
-                settingStat("آخر قراءة",store.lastUpdate.map { FixtureClock.display($0).formatted(date:.omitted,time:.standard) })
-                settingStat("عنوان IP",store.connected?.address)
-                settingStat("الحالة",sessionState)
+            VStack(spacing:8) {
+                HStack(spacing:8) {
+                    settingStat("مدة الاتصال",sessionDuration)
+                    settingStat("آخر قراءة",store.lastUpdate.map { FixtureClock.display($0).formatted(date:.omitted,time:.standard) })
+                }
+                HStack(spacing:8) {
+                    settingStat("عنوان IP",store.connected?.address)
+                    settingStat("الحالة",sessionState)
+                }
             }
         }.surface(tint:MessiDesign.accent)
     }
@@ -421,10 +426,10 @@ struct ContentView: View {
                             .disabled(store.busy || store.connected?.id == p.id)
                         Button { editing = p; showEditor = true } label: {
                             Image(systemName:"pencil").frame(width:44,height:44)
-                        }.buttonStyle(.bordered).accessibilityLabel("تعديل " + p.name).disabled(store.busy)
+                        }.buttonStyle(.bordered).frame(minWidth:44,minHeight:44).accessibilityLabel("تعديل " + p.name).disabled(store.busy)
                         Button(role:.destructive) { deleteTarget = p; showDelete = true } label: {
                             Image(systemName:"trash").frame(width:44,height:44)
-                        }.buttonStyle(.bordered).accessibilityLabel("حذف " + p.name).disabled(store.busy)
+                        }.buttonStyle(.bordered).frame(minWidth:44,minHeight:44).accessibilityLabel("حذف " + p.name).disabled(store.busy)
                     }
                 }.padding(12).background(MessiDesign.tile,in:RoundedRectangle(cornerRadius:16))
                     .overlay(RoundedRectangle(cornerRadius:16).stroke(MessiDesign.cardBorder,lineWidth:1))
@@ -458,25 +463,25 @@ struct ServicesView: View {
                 groupHeader("الشبكة",MessiDesign.nr,icon:"network",count:4)
                 serviceRow("DNS","عناوين DNS اليدوية أو التلقائية","globe",MessiDesign.nr,
                            badge:store.readingFresh ? RouterFieldText.dnsBadge(store.fields) : nil,
-                           blocked:store.capabilities.dns ? nil : (store.capabilities.inspected ? "غير مؤكد في هذا الفيرموير" : "بانتظار فحص التوافق")) {
+                           blocked:store.capabilities.dns ? nil : (store.capabilities.inspected ? "غير مؤكد في هذا الفيرموير" : "بانتظار فحص التوافق"),identifier:"service-dns") {
                     AdvancedView(store:store,controlsFirst:true,section:.dns)
                 }
                 serviceRow("APN","نقطة الوصول المبلّغة من الراوتر","simcard",MessiDesign.violet,
                            badge:store.readingFresh ? RouterFieldText.provider(store.fields) : nil,
-                           blocked:"قراءة فقط؛ التعديل من لوحة الراوتر") {
+                           blocked:"قراءة فقط؛ التعديل من لوحة الراوتر",identifier:"service-apn") {
                     AdvancedView(store:store,controlsFirst:true,section:.apn)
                 }
                 serviceRow("وضع الشبكة","تبديل 4G و5G والتلقائي","network",MessiDesign.accent,
                            badge:store.readingFresh ? RadioSnapshot(fields:store.fields).configuredModeLabel : nil,
-                           blocked:store.capabilities.modes.isEmpty ? (store.capabilities.inspected ? "غير مؤكد في هذا الفيرموير" : "بانتظار فحص التوافق") : nil) {
+                           blocked:store.capabilities.modes.isEmpty ? (store.capabilities.inspected ? "غير مؤكد في هذا الفيرموير" : "بانتظار فحص التوافق") : nil,identifier:"service-mode") {
                     AdvancedView(store:store,controlsFirst:true,section:.mode)
                 }
                 serviceRow("قفل الترددات","مجموعات ومفضلة ودمج الجيلين",MessiDesign.Symbol.bands,MessiDesign.lte,
-                           badge:nil,blocked:nil) { BandView(store:store) }
+                           badge:nil,blocked:nil,identifier:"service-bands") { BandView(store:store) }
                 groupHeader("الفحص والقياس",MessiDesign.blue,icon:"speedometer",count:4)
                 serviceRow("الخلايا المجاورة","قراءات الجوار كما يبلّغها الراوتر","dot.radiowaves.left.and.right",MessiDesign.nr,
                            badge:neighborBadge,
-                           blocked:nil) { CellsView(store:store,initialSection:1) }
+                           blocked:nil,identifier:"service-cells") { CellsView(store:store,initialSection:1) }
                 serviceRow("قياس السرعة","قياس داخلي عبر Cloudflare وحركة الشبكة الحالية","speedometer",MessiDesign.orange,
                            badge:speedBadge,
                            blocked:nil,identifier:"service-speed") { GamingCenterView(store:store,initialSection:.speed) }
@@ -484,18 +489,17 @@ struct ServicesView: View {
                            badge:pingBadge,
                            blocked:nil,identifier:"service-gaming-ping") { GamingCenterView(store:store,initialSection:.ping) }
                 serviceRow("توجيه الأنتينا","مقارنة الإشارة أثناء تحريك الراوتر",MessiDesign.Symbol.antenna,MessiDesign.accent,
-                           badge:nil,blocked:nil) { AimingView(store:store) }
+                           badge:nil,blocked:nil,identifier:"service-aiming") { AimingView(store:store) }
                 groupHeader("التحكم المتقدم",MessiDesign.violet,icon:"slider.horizontal.3",count:3)
                 serviceRow("قفل الخلية",store.capabilities.nrCell ? "قفل خلية 4G و5G عند إثبات الدعم" : "قفل خلية 4G عند إثبات الدعم؛ قفل 5G غير مؤكد في هذا الفيرموير","lock",MessiDesign.lte,
                            badge:nil,
-                           blocked:store.capabilities.lteCell ? nil : (store.capabilities.inspected ? "غير مؤكد في هذا الفيرموير" : "بانتظار فحص التوافق")) {
+                           blocked:store.capabilities.lteCell ? nil : (store.capabilities.inspected ? "غير مؤكد في هذا الفيرموير" : "بانتظار فحص التوافق"),identifier:"service-cell-lock") {
                     AdvancedView(store:store,controlsFirst:true,section:.cellLock)
                 }
                 serviceRow("التحكم بالراوتر",store.capabilities.bridge ? "WAN واستعادة التلقائي وفحص التوافق والجسر" : "WAN واستعادة التلقائي وفحص التوافق؛ الجسر غير مؤكد","slider.horizontal.3",MessiDesign.violet,
-                           badge:nil,blocked:nil) { AdvancedView(store:store,controlsFirst:true,section:.controls) }
+                           badge:nil,blocked:nil,identifier:"service-controls") { AdvancedView(store:store,controlsFirst:true,section:.controls) }
                 serviceRow("السجل والتشخيص","تاريخ الإشارة وتقرير منقّح قابل للمشاركة","stethoscope",MessiDesign.pink,
-                           badge:nil,blocked:nil) { AdvancedView(store:store,section:.history) }
-                    .accessibilityIdentifier("service-diagnostics")
+                           badge:nil,blocked:nil,identifier:"service-diagnostics") { AdvancedView(store:store,section:.history) }
                 restartCard
                 if store.connected == nil {
                     Button("الأجهزة والإعدادات") { store.tab = MessiTab.settings.rawValue }
@@ -576,7 +580,7 @@ struct ServicesView: View {
 
     private func serviceRow<Destination:View>(_ title:String,_ subtitle:String,_ icon:String,
                                               _ tint:Color,badge:String?,blocked:String?,
-                                              identifier:String? = nil,
+                                              identifier:String,
                                               @ViewBuilder destination:() -> Destination) -> some View {
         let badgePart: String = badge.map { "، " + $0 } ?? ""
         let blockedPart: String = blocked.map { "، " + $0 } ?? ""
@@ -584,7 +588,7 @@ struct ServicesView: View {
         return NavigationLink { destination() } label: {
             HStack(spacing:12) {
                 Image(systemName:icon).font(.title3.weight(.semibold)).foregroundStyle(tint)
-                    .frame(width:54,height:54)
+                    .frame(width:54,height:54).accessibilityHidden(true)
                     .background(tint.opacity(0.16),in:RoundedRectangle(cornerRadius:16))
                     .overlay(RoundedRectangle(cornerRadius:16).stroke(tint.opacity(0.5),lineWidth:1))
                 VStack(alignment:.leading,spacing:4) {
@@ -609,14 +613,14 @@ struct ServicesView: View {
                 .overlay(RoundedRectangle(cornerRadius:20).stroke(tint.opacity(0.65),lineWidth:1.2))
         }.buttonStyle(.plain)
             .accessibilityLabel(spokenLabel)
-            .accessibilityIdentifier(identifier ?? "")
+            .accessibilityIdentifier(identifier)
     }
 
     private var restartCard: some View {
         VStack(alignment:.leading,spacing:10) {
             HStack(spacing:12) {
                 Image(systemName:"power").font(.title3.weight(.semibold)).foregroundStyle(MessiDesign.danger)
-                    .frame(width:54,height:54)
+                    .frame(width:54,height:54).accessibilityHidden(true)
                     .background(MessiDesign.danger.opacity(0.16),in:RoundedRectangle(cornerRadius:16))
                     .overlay(RoundedRectangle(cornerRadius:16).stroke(MessiDesign.danger.opacity(0.55),lineWidth:1))
                 VStack(alignment:.leading,spacing:4) {
@@ -721,8 +725,17 @@ struct SignalCard: View {
                 if let bandwidth = cell.bandwidth { meta("عرض النطاق",bandwidth.formatted() + " MHz") }
             }
             Divider()
-            LazyVGrid(columns:[GridItem(.adaptive(minimum:72),spacing:8)],spacing:8) {
-                ForEach(SignalMetric.allCases,id:\.self) { metric in metricView(metric) }
+            ViewThatFits(in:.horizontal) {
+                HStack(spacing:8) {
+                    ForEach(SignalMetric.allCases,id:\.self) { metric in metricView(metric) }
+                }
+                VStack(spacing:8) {
+                    ForEach(Array(stride(from:0,to:SignalMetric.allCases.count,by:2)),id:\.self) { start in
+                        HStack(spacing:8) {
+                            ForEach(SignalMetric.allCases[start..<min(start+2,SignalMetric.allCases.count)],id:\.self) { metric in metricView(metric) }
+                        }
+                    }
+                }
             }
         }.surface()
     }
@@ -868,9 +881,10 @@ struct BandView: View {
     private var connection: some View {
         HStack(spacing:9) {
             Circle().fill(store.readingFresh ? MessiDesign.accent : .orange).frame(width:8,height:8)
+                .accessibilityHidden(true)
             Text(subtitle).font(.subheadline).foregroundStyle(.secondary)
             Spacer()
-            if store.busy { ProgressView() }
+            if store.busy { ProgressView().accessibilityLabel("جارٍ تنفيذ العملية") }
             else if store.connected != nil {
                 Button { Task { await store.refresh() } } label: {
                     Image(systemName:"arrow.clockwise").frame(width:44,height:44)
@@ -971,8 +985,9 @@ struct BandView: View {
                 ViewThatFits(in:.horizontal) {
                     HStack(spacing:8) { shortcutButtons }
                         .frame(minWidth:344)
-                    LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:8),count:2),spacing:8) {
-                        shortcutButtons
+                    VStack(spacing:8) {
+                        HStack(spacing:8) { autoShortcut; presetMenu }
+                        HStack(spacing:8) { allShortcut; clearShortcut }
                     }
                 }
             }
@@ -980,15 +995,23 @@ struct BandView: View {
     }
 
     @ViewBuilder private var shortcutButtons: some View {
-
+        autoShortcut
+        presetMenu
+        allShortcut
+        clearShortcut
+    }
+    private var autoShortcut: some View {
         Button { select(draft.current.automatic ? BandChoice() : .auto) } label: {
             shortcutLabel("تلقائي",draft.current.automatic ? "checkmark.circle.fill" : "arrow.triangle.2.circlepath")
         }.tint(draft.current.automatic ? tint : Color.white).accessibilityIdentifier("band-auto")
             .accessibilityAddTraits(draft.current.automatic ? .isSelected : [])
-        presetMenu
+    }
+    private var allShortcut: some View {
         Button { select(BandChoice(values:Set(draft.common + draft.extras))) } label: {
             shortcutLabel("الكل","square.grid.2x2")
         }.accessibilityIdentifier("select-all")
+    }
+    private var clearShortcut: some View {
         Button { select(BandChoice()) } label: {
             shortcutLabel("مسح","xmark.circle")
         }.disabled(!draft.current.valid)
@@ -1028,7 +1051,7 @@ struct BandView: View {
                     Text(cell.title).font(.caption.bold().monospacedDigit())
                         .environment(\.layoutDirection,.leftToRight)
                     Text(cell.secondary ? "حامل ثانوي" : "حامل أساسي").font(.caption)
-                    LazyVGrid(columns:[GridItem(.adaptive(minimum:118),spacing:5)],alignment:.leading) {
+                    VStack(alignment:.leading,spacing:5) {
                         ForEach(SignalMetric.allCases,id:\.self) { metric in
                             Text(metric.rawValue + " " + (cell.metrics[metric].map { technicalNumber($0) + " " + metric.unit } ?? "—"))
                                 .font(.caption.monospacedDigit())
@@ -1058,9 +1081,15 @@ struct BandView: View {
             LegendItem(icon:"circle.dotted",title:"خامل")
         ]
         let minimum: CGFloat = typeSize.isAccessibilitySize ? 110 : 77
-        return LazyVGrid(columns:[GridItem(.adaptive(minimum:minimum))],alignment:.leading) {
-            ForEach(legend) { item in
-                Label(item.title,systemImage:item.icon).font(.caption).foregroundStyle(Color.secondary)
+        _ = minimum
+        return VStack(alignment:.leading,spacing:8) {
+            ForEach(Array(stride(from:0,to:legend.count,by:2)),id:\.self) { start in
+                HStack(spacing:8) {
+                    ForEach(legend[start..<min(start+2,legend.count)]) { item in
+                        Label(item.title,systemImage:item.icon).font(.caption).foregroundStyle(Color.secondary)
+                            .frame(maxWidth:.infinity,alignment:.leading)
+                    }
+                }
             }
         }.accessibilityElement(children:.contain)
     }

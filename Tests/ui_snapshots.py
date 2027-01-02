@@ -1,4 +1,5 @@
 import argparse
+import os
 import base64
 import json
 from pathlib import Path
@@ -37,6 +38,8 @@ def png_rows(png):
     size_x, size_y, depth, color, compression, filtering, interlace = struct.unpack_from(
         ">IIBBBBB", data, 16
     )
+    if not (0 < size_x <= 10000 and 0 < size_y <= 10000):
+        raise ValueError(f"Implausible PNG dimensions {size_x}x{size_y}: {png}")
     if (depth, compression, filtering, interlace) != (8, 0, 0, 0) or color not in (2, 6):
         raise ValueError(f"Expected an 8-bit RGB or RGBA screenshot: {png}")
 
@@ -45,6 +48,8 @@ def png_rows(png):
     offset = 8
     while offset + 12 <= len(data):
         length, kind = struct.unpack_from(">I4s", data, offset)
+        if offset + 12 + length > len(data):
+            raise ValueError(f"Truncated PNG chunk in {png}")
         if kind == b"IDAT":
             compressed.extend(data[offset + 8:offset + 8 + length])
         offset += length + 12
@@ -109,7 +114,10 @@ def signature(png):
 def load_snapshots(results):
     attachments = results / "attachments"
     manifest = json.loads((attachments / "manifest.json").read_text())
-    files = [item for test in manifest for item in test["attachments"]]
+    try:
+        files = [item for test in manifest for item in test["attachments"]]
+    except (TypeError, KeyError) as error:
+        raise ValueError(f"Malformed attachments manifest: {error}") from error
     lines = (results / "environment.txt").read_text().splitlines()
     runner = [line for line in lines if line.startswith(("Xcode ", "Build version ", "-- iOS "))]
     if len(runner) != 3:
@@ -164,11 +172,37 @@ def main():
     parser.add_argument("mode", choices=("record", "verify"))
     parser.add_argument("results", type=Path)
     parser.add_argument("baseline", type=Path)
+    parser.add_argument("--replace-pending-baseline", action="store_true",
+                        help="required for record over a pending_rerecord baseline")
+    parser.add_argument("--i-reviewed-the-screenshots", action="store_true",
+                        help="required for record: confirms the PNGs were visually reviewed")
     args = parser.parse_args()
+    # Refuse before decoding anything: a stray record invocation
+    # must fail on the guard, not on screenshot contents.
+    if args.mode == "record":
+        if not args.i_reviewed_the_screenshots:
+            parser.exit(2, "record requires --i-reviewed-the-screenshots "
+                           "after visually reviewing every PNG\n")
+        if os.environ.get("GITHUB_ACTIONS") == "true" and \
+                os.environ.get("UI_SNAPSHOTS_ALLOW_RECORD") != "1":
+            parser.exit(2, "record refused in CI without UI_SNAPSHOTS_ALLOW_RECORD=1\n")
+        try:
+            existing = json.loads(args.baseline.read_text())
+        except (OSError, json.JSONDecodeError):
+            existing = {}
+        if existing.get("pending_rerecord") and not args.replace_pending_baseline:
+            parser.exit(2, "baseline is pending re-record; pass "
+                           "--replace-pending-baseline after visual review\n")
     try:
         actual = load_snapshots(args.results)
         if args.mode == "record":
-            args.baseline.write_text(json.dumps(actual, indent=2, sort_keys=True) + "\n")
+            # Atomic replace: an interrupted write must not corrupt
+            # the approved baseline.
+            tmp = args.baseline.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(actual, indent=2, sort_keys=True) + "\n")
+            os.replace(tmp, args.baseline)
+            print(f"recorded {len(actual['snapshots'])} snapshots "
+                  f"runner={actual['runner']}")
         else:
             reference = json.loads(args.baseline.read_text())
             if reference.get("pending_rerecord"):
@@ -179,12 +213,17 @@ def main():
                 # reviewing the PNGs) restores strict comparison.
                 candidate = args.results / "recorded-baseline.json"
                 candidate.write_text(json.dumps(actual, indent=2, sort_keys=True) + "\n")
+                print("::warning::snapshot baseline pending re-record; no visual comparison ran")
                 print("warning: snapshot baseline pending re-record after redesign; "
                       f"candidate written to {candidate} for visual review")
             else:
                 compare(actual, reference)
-    except (ValueError, OSError, KeyError) as error:
-        parser.exit(1, f"{error}\n")
+    except (ValueError, OSError, KeyError, TypeError, AttributeError, IndexError,
+            ZeroDivisionError, OverflowError,
+            json.JSONDecodeError, zlib.error, struct.error) as error:
+        # A malformed manifest/baseline/PNG is a gate failure with
+        # a readable reason, never a traceback in the build log.
+        parser.exit(1, f"ui_snapshots: {error}\n")
 
 
 if __name__ == "__main__":

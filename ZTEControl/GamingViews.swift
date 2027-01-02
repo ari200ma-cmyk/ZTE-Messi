@@ -106,6 +106,7 @@ struct GamingHubView: View {
                 HStack(spacing: 8) { sectionButtons }
             }
         }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("gaming-hub-picker")
     }
 
@@ -226,24 +227,41 @@ private struct GamingStatsGrid: View {
     let identifier: String
     @Environment(\.dynamicTypeSize) private var typeSize
     var body: some View {
-        LazyVGrid(columns: columns, spacing: 8) {
-            stat("الوسيط", summary.median, "ms")
-            stat("المتوسط", summary.average, "ms")
-            stat("الأدنى", summary.minimum, "ms")
-            stat("الأعلى", summary.maximum, "ms")
-            stat("المئوي 95", summary.p95, "ms")
-            stat("التذبذب", summary.jitter, "ms")
-            stat("فقد الحزم", summary.packetLossPercent, "%")
-            stat("الاستقرار", summary.stabilityPercent, "%")
+        // Fixed ten stats: eager rows, never lazy. A lazy grid
+        // leaves below-fold stats unbuilt until scrolled near,
+        // which is what made UI tests flake (builds #55/#56).
+        VStack(spacing: 8) {
+          ForEach(Array(stride(from: 0, to: statRows.count, by: columnCount)), id: \.self) { start in
+            HStack(spacing: 8) {
+              ForEach(statRows[start..<min(start + columnCount, statRows.count)], id: \.title) { row in
+                stat(row.title, row.value, row.unit)
+              }
+              if statRows.count - start < columnCount {
+                ForEach(0..<(columnCount - (statRows.count - start)), id: \.self) { _ in
+                  Color.clear.frame(maxWidth: .infinity, minHeight: 56)
+                }
+              }
+            }
+          }
+          HStack(spacing: 8) {
             countStat("\(summary.timeoutCount)", "عينات بلا رد (مهلة)")
             countStat("\(summary.received)/\(summary.sent)", "ردود من المحاولات")
-        }.accessibilityIdentifier(identifier)
+          }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier(identifier)
     }
-    private var columns: [GridItem] {
-        typeSize.isAccessibilitySize
-            ? [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)]
-            : [GridItem(.adaptive(minimum: 104), spacing: 8)]
-    }
+    private var columnCount: Int { typeSize.isAccessibilitySize ? 2 : 3 }
+    private var statRows: [(title: String, value: Double?, unit: String)] {[
+            ("الوسيط", summary.median, "ms"),
+            ("المتوسط", summary.average, "ms"),
+            ("الأدنى", summary.minimum, "ms"),
+            ("الأعلى", summary.maximum, "ms"),
+            ("المئوي 95", summary.p95, "ms"),
+            ("التذبذب", summary.jitter, "ms"),
+            ("فقد الحزم", summary.packetLossPercent, "%"),
+            ("الاستقرار", summary.stabilityPercent, "%"),
+        ]}
     private func stat(_ title: String, _ value: Double?, _ unit: String) -> some View {
         VStack(spacing: 2) {
             HStack(alignment: .firstTextBaseline, spacing: 2) {
@@ -308,6 +326,7 @@ private struct GamingSamplesChart: View {
                     }
                 }.frame(height: 140)
                     .chartXAxisLabel("العينة").chartYAxisLabel("ms")
+                    .accessibilityLabel("رسم عينات البنق بالميلي ثانية")
                     .environment(\.layoutDirection, .leftToRight)
                     .accessibilityIdentifier(identifier)
                 if samples.contains(where: { $0 == nil }) {
@@ -342,7 +361,8 @@ private struct GamingLivePing: View {
             Text(liveSummaryText(summary))
                 .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-        }.accessibilityIdentifier(identifier)
+        }.accessibilityElement(children: .contain)
+            .accessibilityIdentifier(identifier)
     }
     private func liveSummaryText(_ summary: ProbeSummary) -> String {
         "العينة \(samples.count) من \(total) · الوسيط حتى الآن \(gamingNumber(summary.median)) ms · ردود \(summary.received) · بلا رد \(summary.timeoutCount)"
@@ -391,7 +411,7 @@ private struct GamingDiscoverySection: View {
                 .font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             if gaming.activity == .discovery {
-                ProgressView()
+                ProgressView().accessibilityLabel("جارٍ اكتشاف سيرفرات الألعاب")
                 Text(gaming.discoveryProgress).font(.caption)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("gaming-discovery-progress-\(suffix)")
@@ -609,6 +629,7 @@ struct GamingPingView: View {
             if gaming.activity == .ping, gaming.resultOrigin == .ping {
                 ProgressView(value: Double(gaming.samples.count),
                              total: Double(GamingCatalog.sampleCount))
+                    .accessibilityLabel("تقدم قياس البنق")
                 GamingLivePing(samples: gaming.samples,
                                total: GamingCatalog.sampleCount,
                                identifier: "gaming-live-ping")
@@ -910,6 +931,7 @@ struct GamingServersView: View {
                 Button { selectedCity = city } label: { cityRow(city) }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("servers-city-" + city.rawValue)
+                    .accessibilityAddTraits(selectedCity == city ? .isSelected : [])
                     .accessibilityHint("يعرض تفاصيل نقطة هذه المدينة")
             }
             if let city = selectedCity { cityDetail(city) }
@@ -946,6 +968,7 @@ struct GamingServersView: View {
         if gaming.activity == .ping, gaming.resultOrigin == .servers {
             ProgressView(value: Double(gaming.samples.count),
                          total: Double(GamingCatalog.sampleCount))
+                .accessibilityLabel("تقدم قياس الخادم")
             GamingLivePing(samples: gaming.samples,
                            total: GamingCatalog.sampleCount,
                            identifier: "servers-live-ping")
@@ -1000,6 +1023,7 @@ struct GamingServersView: View {
                           title: "قياس أقرب نقطة إليّ الآن",
                           identifier: "servers-measure-nearest-city")
         }.gamingTile(tint: MessiDesign.blue, selected: true)
+            .accessibilityElement(children: .contain)
             .accessibilityIdentifier("servers-city-detail")
     }
 
@@ -1102,6 +1126,7 @@ struct GamingSpeedtestView: View {
                 .fixedSize(horizontal: false, vertical: true)
             if gaming.activity == .speedtest {
                 ProgressView(value: gaming.speedProgress)
+                    .accessibilityLabel("تقدم قياس السرعة")
                 Text(gaming.speedPhase).font(.caption)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("speedtest-phase")
@@ -1181,6 +1206,7 @@ struct GamingSpeedtestView: View {
         }.frame(height: 130).chartYAxisLabel("Mbps")
             .chartForegroundStyleScale(scale)
             .environment(\.layoutDirection, .leftToRight)
+            .accessibilityLabel("رسم سجل قياسات السرعة، تحميل ورفع")
             .accessibilityIdentifier("speedtest-chart")
     }
 
