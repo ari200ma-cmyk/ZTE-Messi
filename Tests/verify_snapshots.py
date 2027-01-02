@@ -1853,6 +1853,17 @@ with tempfile.TemporaryDirectory() as tmp:
                              0, 2, 3, len(cmds), 0, 0)
         return header + cmds
 
+    def _icon_png(px):
+        # Minimal PNG header: signature + CgBI (as actool emits)
+        # + IHDR at the generated size; verify_ipa checks the
+        # signature and IHDR dimensions only.
+        def _chunk(kind, data):
+            return (struct.pack(">I", len(data)) + kind + data
+                    + b"\0\0\0\0")
+        return (b"\x89PNG\r\n\x1a\n" + _chunk(b"CgBI", b"\0" * 4)
+                + _chunk(b"IHDR", struct.pack(
+                    ">IIBBBBB", px, px, 8, 6, 0, 0, 0)))
+
     def _ipa(label, **overrides):
         files = {
             "Payload/ZTEControl.app/ZTEControl": _macho(),
@@ -1861,6 +1872,10 @@ with tempfile.TemporaryDirectory() as tmp:
                                 fmt=_plistlib.FMT_BINARY),
             "Payload/ZTEControl.app/Assets.car": b"car",
             "Payload/ZTEControl.app/PkgInfo": b"APPL????",
+            "Payload/ZTEControl.app/AppIcon60x60@2x.png":
+                _icon_png(120),
+            "Payload/ZTEControl.app/AppIcon76x76@2x~ipad.png":
+                _icon_png(152),
             "Payload/ZTEControl.app/GameServers.json":
                 (root / "ZTEControl/GameServers.json").read_bytes(),
             "Payload/ZTEControl.app/PrivacyInfo.xcprivacy":
@@ -1902,6 +1917,11 @@ with tempfile.TemporaryDirectory() as tmp:
         "empty-assets": {_app + "Assets.car": b""},
         "empty-pkginfo": {_app + "PkgInfo": b""},
         "missing-pkginfo": {_app + "PkgInfo": None},
+        "missing-icon": {_app + "AppIcon60x60@2x.png": None},
+        "icon-wrong-size": {_app + "AppIcon60x60@2x.png":
+                            _icon_png(60)},
+        "icon-not-png": {_app + "AppIcon76x76@2x~ipad.png":
+                         b"not a png"},
         "dup-plist-key": {_app + "Info.plist": _xml_dup},
         "dup-json-key": {_app + "GameServers.json":
                          b'{"schemaVersion": 1, "schemaVersion": 1}'},
