@@ -24,7 +24,7 @@ func messiBidiIsolate(_ text: String) -> String {
 /// shown: `announceChanges`/`onChange` never fire when the text
 /// does not change, so a repeated tap was silent. Call before
 /// assigning; a changed text is announced by `announceChanges`.
-func messiAnnounceRepeat(current: String, new: String) {
+@MainActor func messiAnnounceRepeat(current: String, new: String) {
     guard !new.isEmpty, current == new else { return }
     UIAccessibility.post(notification: .announcement, argument: new)
 }

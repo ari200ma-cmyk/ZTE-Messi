@@ -1149,3 +1149,21 @@ assert not re.search(r'id\s*:\s*\\\\\.[01]\b', _app_code_all), \
     'ForEach numeric tuple id keypath'
 print('PASS: ForEach zip/numeric-tuple-id inference guard')
 print('PASS: check substance floors, no dead/shadowing escapes')
+# Mutating-on-immutable guard (reported build #60 shape): the
+# reported path ZTEControl/Gaming/GamingViews.swift does not
+# exist and lines 187/194/1385 are read-only, so no such site
+# was confirmed anywhere in the app. Pin the audited invariants
+# so the class cannot return silently: the lock-reason and
+# repeat-announce helpers stay @MainActor (they read
+# @MainActor stores / post UIAccessibility), and the one plain
+# stored View property that is never assigned or passed stays
+# a let instead of a mutable var on an immutable View value.
+assert '@MainActor private func gamingLockReason(' in _app_code_all, \
+    'gamingLockReason lost @MainActor'
+assert '@MainActor func messiAnnounceRepeat(' in _app_code_all, \
+    'messiAnnounceRepeat lost @MainActor'
+assert 'let showLockReason: Bool = true' in _app_code_all, \
+    'showLockReason must stay let'
+assert 'var showLockReason' not in _app_code_all, \
+    'showLockReason mutable again'
+print('PASS: mutating-on-immutable / MainActor helper guard')

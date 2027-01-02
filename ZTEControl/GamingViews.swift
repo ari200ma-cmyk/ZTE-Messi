@@ -179,7 +179,7 @@ struct GamingHubView: View {
 /// Why a measurement is blocked right now, branch by branch;
 /// shared by the visible lock line and the disabled buttons'
 /// accessibility hints so both name the same actual reason.
-private func gamingLockReason(store: RouterStore, gaming: GamingStore) -> String? {
+@MainActor private func gamingLockReason(store: RouterStore, gaming: GamingStore) -> String? {
     if gaming.busy { return gaming.activity.label + "؛ انتظر انتهاءه أو أوقفه." }
     if store.probing { return "قياس آخر جارٍ الآن؛ انتظر انتهاءه." }
     if store.ready { return nil }
@@ -446,7 +446,7 @@ private struct GamingDiscoverySection: View {
     @ObservedObject var store: RouterStore
     @ObservedObject var gaming: GamingStore
     let suffix: String
-    var showLockReason: Bool = true
+    let showLockReason: Bool = true
     let onSelect: (DiscoveryResult) -> Void
     @Environment(\.dynamicTypeSize) private var typeSize
     private var discoveryRows: [(offset: Int, element: DiscoveryResult)] {
