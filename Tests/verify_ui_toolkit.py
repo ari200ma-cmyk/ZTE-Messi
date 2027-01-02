@@ -28,6 +28,8 @@ for foreground, background in [
     ("canvas", "nr"), ("black", "accent"), ("black", "lte"),
     ("white", "selectedDeep"), ("white", "selectedTeal"),
     ("black", "warning"), ("black", "danger"),
+    ("violet", "panel"), ("orange", "panel"), ("pink", "panel"),
+    ("blue", "panel"), ("white", "tile"), ("accent", "tile"),
 ]:
     lower, upper = sorted((luminance(colors[foreground]), luminance(colors[background])))
     ratio = (upper + 0.05) / (lower + 0.05)

@@ -22,7 +22,7 @@ struct DiagnosticReportView: View {
                 .accessibilityIdentifier("diagnostic-connection")
             if let date = store.lastReliableRead {
                 LabeledContent("آخر قراءة موثوقة") {
-                    Text(date,style:.time).monospacedDigit().environment(\.layoutDirection,.leftToRight)
+                    Text(FixtureClock.display(date),style:.time).monospacedDigit().environment(\.layoutDirection,.leftToRight)
                 }.font(.footnote)
             }
             if let event = store.diagnosticReport.events.first {
@@ -33,7 +33,7 @@ struct DiagnosticReportView: View {
                         LabeledContent(item.operation.rawValue) {
                             VStack(alignment:.trailing,spacing:2) {
                                 Text(item.state.rawValue)
-                                Text(item.time,style:.time).monospacedDigit().foregroundStyle(.secondary)
+                                Text(FixtureClock.display(item.time),style:.time).monospacedDigit().foregroundStyle(.secondary)
                             }
                         }.font(.footnote).padding(.vertical,5)
                     }
@@ -726,8 +726,8 @@ struct CellsView: View {
                 } else if entry.cell.pciRadixAmbiguous {
                     Text("صيغة PCI غير مؤكدة؛ القفل غير متاح، والقياسات محسوبة.").font(.caption).foregroundStyle(.orange)
                 }
-                LabeledContent("أول ظهور") { Text(entry.first,style:.time) }.font(.caption)
-                LabeledContent("آخر ظهور") { Text(entry.last,style:.time) }.font(.caption)
+                LabeledContent("أول ظهور") { Text(FixtureClock.display(entry.first),style:.time) }.font(.caption)
+                LabeledContent("آخر ظهور") { Text(FixtureClock.display(entry.last),style:.time) }.font(.caption)
                 LabeledContent("أفضل RSRP / RSRQ") {
                     Text(bestSignalText(entry))
                         .monospacedDigit().environment(\.layoutDirection,.leftToRight)

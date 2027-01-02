@@ -192,7 +192,7 @@ private struct RouterAdministrationPanel: View {
             if let report {
                 HStack {
                     Text("آخر قراءة للإدارة")
-                    Text(report.time,style:.time).monospacedDigit()
+                    Text(FixtureClock.display(report.time),style:.time).monospacedDigit()
                 }.font(.footnote).foregroundStyle(.secondary)
             }
             if !notice.isEmpty {
@@ -211,6 +211,7 @@ private struct RouterAdministrationPanel: View {
                     .accessibilityIdentifier("open-local-router-page")
             }
         }.surface(tint:MessiDesign.accent)
+        .announceChanges(of:notice)
         .task(id:store.connected?.id) {
             // Read the administration fields as soon as the panel opens
             // instead of waiting for the manual button. Wait briefly for

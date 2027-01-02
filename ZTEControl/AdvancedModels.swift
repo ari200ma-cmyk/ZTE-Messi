@@ -24,10 +24,23 @@ enum RadioNumber {
 /// Honest display text for raw router fields: an empty operator is
 /// absent, and a non-numeric temperature field is not a temperature.
 enum RouterFieldText {
+    /// Router-reported text is untrusted display data wherever it
+    /// lands (home provider title, settings rows): strip control
+    /// and bidi characters so it cannot reorder the UI around it,
+    /// and cap its length like administration DetailRow values.
+    static func displayText(_ raw:String?) -> String? {
+        guard let raw else { return nil }
+        let bidi:Set<UInt32> = [0x061C,0x200E,0x200F,0x202A,0x202B,0x202C,0x202D,0x202E,0x2066,0x2067,0x2068,0x2069]
+        let scalars = raw.unicodeScalars.filter {
+            !CharacterSet.controlCharacters.contains($0) && !bidi.contains($0.value)
+        }
+        let result = String(String.UnicodeScalarView(scalars))
+            .trimmingCharacters(in:.whitespacesAndNewlines)
+        return result.isEmpty ? nil : String(result.prefix(100))
+    }
     static func provider(_ fields:[String:String]) -> String? {
         [fields["network_provider_fullname"],fields["network_provider"]]
-            .compactMap { $0?.trimmingCharacters(in:.whitespacesAndNewlines) }
-            .first { !$0.isEmpty }
+            .compactMap { displayText($0) }.first
     }
     static func temperature(_ raw:String?) -> String? {
         RadioNumber.double(raw,range:-20...120).map { technicalNumber($0) + " °C" }

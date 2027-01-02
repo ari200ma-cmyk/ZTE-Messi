@@ -22,11 +22,14 @@ tests = (root/'UITests/RouterUITests.swift').read_text()
 # identifier is not a producer, however green the text search is.
 _code = '\n'.join(line for line in source.splitlines()
                   if not line.lstrip().startswith('//'))
+# Any receiver, not only `app`: a second launched app (signalApp)
+# queries the same producers and must not escape this gate.
 queried = set(re.findall(
-    r'app\.(?:buttons|staticTexts|textFields|links|descendants\(matching:\.any\))\["([A-Za-z][A-Za-z0-9\-]+)"\]', tests))
-_ternary = re.findall(r'app\.buttons\[\w+\s*\?\s*"([\w-]+)"\s*:\s*"([\w-]+)"\]', tests)
+    r'\b\w+\.(?:buttons|staticTexts|textFields|links|descendants\(matching:\.any\))\["([A-Za-z][A-Za-z0-9\-]+)"\]', tests))
+_ternary = re.findall(r'\b\w+\.buttons\[\w+\s*\?\s*"([\w-]+)"\s*:\s*"([\w-]+)"\]', tests)
 assert _ternary, 'display-mode ternary query vanished from UI tests'
-queried |= set(_ternary[0])
+for _pair in _ternary:
+    queried |= set(_pair)
 queried |= set(re.findall(r'tapSegment\(app,identifier:"([\w-]+)"', tests))
 _ids = re.findall(r'for id in \[((?:"[\w-]+",?)+)\]', tests)
 assert _ids, 'safe-band id list vanished from UI tests'
@@ -43,7 +46,7 @@ _producers += re.findall(r'(?<!Locale\()\bidentifier:\s*"([\w-]+)"', _code)
 _producers += re.findall(r'navButton\([^)]*,\s*"([\w-]+)"\)', _code)
 _dynamic = {
     'band-': r'B\d+', 'band-home-': r'(B\d+|n\d+)',
-    'cell-row-': r'\d+-\d+', 'signal-': r'[45]G(-(RSRP|RSRQ|SINR|RSSI|band-unknown|missing))?',
+    'cell-row-': r'\d+-\d+', 'signal-': r'[45]G(-(RSRP|RSRQ|SINR|RSSI|band-unknown))?(-missing)?',
     'aim-header-': r'[45]G', 'aim-missing-': r'(RSRP|RSRQ|RSSI|SINR)(-\w+)?',
     'aim-nr-missing-': r'(RSRP|RSRQ|RSSI|SINR)(-\w+)?',
     'aim-plot-': r'[45]G-(RSRP|RSRQ|SINR|RSSI)(-\w+)?',
@@ -69,7 +72,7 @@ def _resolves(identifier):
                for p, pat in _dynamic.items())
 missing = [i for i in sorted(queried) if not _resolves(i)]
 assert not missing, f'UI test identifiers without producers: {missing}'
-assert len(queried) == 87, f'queried identifier count changed: {len(queried)}'
+assert len(queried) == 89, f'queried identifier count changed: {len(queried)}'
 print(f'PASS: {len(queried)} UI test identifiers have producers')
 
 # FixtureClock must stay DEBUG-simulator-only: an unconditional

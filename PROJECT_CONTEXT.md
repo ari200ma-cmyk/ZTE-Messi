@@ -24,25 +24,25 @@
   لا Swift Package ولا CocoaPods؛ الاعتماد كله على أطر Apple
   (SwiftUI, Foundation, Network, CryptoKit, Security, Charts, Combine, Darwin).
 
-## خريطة الملفات (50 ملفًا متعقَّبًا على فرع gaming-ping)
+## خريطة الملفات (51 ملفًا متعقَّبًا على فرع gaming-ping)
 
-### التطبيق — `ZTEControl/` (15 ملف Swift، ~13,126 سطر)
+### التطبيق — `ZTEControl/` (15 ملف Swift، ~13,283 سطر)
 
 | الملف | الأسطر | الدور |
 |---|---|---|
-| `ZTEControlApp.swift` | 1456 | نقطة الدخول `@main`، `WiFiPathObserver`، `ContentView` (4 تبويبات + شريط عائم)، `ServicesView`، `BandView`، `ProfileEditor` |
+| `ZTEControlApp.swift` | 1505 | نقطة الدخول `@main`، `WiFiPathObserver`، `ContentView` (4 تبويبات + شريط عائم)، `ServicesView`، `BandView`، `ProfileEditor` |
 | `Profiles.swift` | 1773 | `RouterStore` (حالة التطبيق كلها)، `Credentials` (Keychain)، `RouterProfile`، `WiFiObservation`، منطق الاتصال/الاستطلاع/الاسترداد/القياس |
 | `RouterAPI.swift` | 1222 | `actor RouterAPI` (النقل والجلسة)، `RouterProtocol` (الأقنعة والتوقيع)، `RadioSnapshot` (تفسير القراءة)، `LocalOnlyDelegate` |
-| `AdvancedModels.swift` | 1515 | نماذج الراديو/الجوار/القدرات (`RouterCapabilities` ومحلّل واجهة الفيرموير)، `NetworkMode`، `DNSSetting`، `ProbeSummary`، `AdvancedCommand`، التشخيص |
-| `AdvancedView.swift` | 705 | شاشات DNS/APN/الوضع/قفل الخلية/التحكم/السجل، `TrafficCard` |
-| `DashboardView.swift` | 745 | الرئيسية: حالة، وضع شبكة، شبكتا قفل 4G/5G، نشطة، عدّادات، روابط سريعة |
-| `MessiDesign.swift` | 482 | رموز التصميم (ألوان/بطاقات/عدّادات/شرائح/نافذة تأكيد التطبيق) — طبقة بصرية فقط |
-| `RadioViews.swift` | 796 | الخلايا/المجاورة، توجيه الأنتينا، `GamingCenterView` (يضم `GamingHubView`) |
+| `AdvancedModels.swift` | 1528 | نماذج الراديو/الجوار/القدرات (`RouterCapabilities` ومحلّل واجهة الفيرموير)، `NetworkMode`، `DNSSetting`، `ProbeSummary`، `AdvancedCommand`، التشخيص |
+| `AdvancedView.swift` | 718 | شاشات DNS/APN/الوضع/قفل الخلية/التحكم/السجل، `TrafficCard` |
+| `DashboardView.swift` | 767 | الرئيسية: حالة، وضع شبكة، شبكتا قفل 4G/5G، نشطة، عدّادات، روابط سريعة |
+| `MessiDesign.swift` | 491 | رموز التصميم (ألوان/بطاقات/عدّادات/شرائح/نافذة تأكيد التطبيق) — طبقة بصرية فقط |
+| `RadioViews.swift` | 817 | الخلايا/المجاورة، توجيه الأنتينا، `GamingCenterView` (يضم `GamingHubView`) |
 | `Measurements.swift` | 436 | `MeasuredCell`، `CellLog`، `GameContext`، `GameRecord`، `PreviousSettings` |
 | `NetworkProbe.swift` | 543 | محرك القياس: ICMP echo وTCP handshake وUDP DNS وUDP Beacon إلى وجهة كتالوج، حلّ DNS موقوت مع حارس عنوان عام، إلغاء يقاطع الانتظار |
 | `GamingModels.swift` | 1095 | كتالوج الألعاب العشر والمدن الثماني من `GameServers.json`، أنواع الوجهات ووسم التقدير، محلّل Valve SDR، حزم Beacon، ترتيب الاكتشاف، التشخيص، حارس IPv4 العام، مساعدات Cloudflare، `SpeedRecord` بـIdle/Loaded |
 | `GamingEngine.swift` | 979 | `GamingStore`: قياس 30 عينة، اكتشاف سيرفرات مرتّب، جلب Relay حيًا، Speedtest Cloudflare بـIdle/Loaded قابل للإلغاء، سجل سرعة لكل راوتر |
-| `GamingViews.swift` | 1278 | واجهات بنق الألعاب والخوادم والمدن وقياس السرعة بتصميم 0.8.8: إحصاءات كاملة، رسوم عينات وسجل، إفصاح مصدر |
+| `GamingViews.swift` | 1308 | واجهات بنق الألعاب والخوادم والمدن وقياس السرعة بتصميم 0.8.8: إحصاءات كاملة، رسوم عينات وسجل، إفصاح مصدر |
 | `DashboardEvidence.swift` | 42 | `MessiTab` + تجميع أدلة الرئيسية (منها آخر قياس Ping) |
 | `UIToolkitPreviews.swift` | 59 | معاينات SwiftUI فقط |
 
@@ -51,8 +51,8 @@
 ### الاختبارات والبناء
 
 - `Tests/` — فحوص Swift تُترجم بـ`swiftc` على macOS
-  (`ProtocolChecks` 143، `TransportChecks` 1533، `AdvancedChecks` 1710 سطرًا؛
-  ~467 `precondition`)، وبوابات Python ثابتة (`verify_project`,
+  (`ProtocolChecks` 143، `TransportChecks` 1533، `AdvancedChecks` 1737 سطرًا؛
+  ~740 `precondition`)، وبوابات Python ثابتة (`verify_project`,
   `verify_review`, `verify_ui_toolkit`, `verify_advanced`,
   `verify_quality_tools`, `verify_ipa`, `ui_snapshots`, `artifact_path`)،
   و`diagnostic_mock_test.cjs`، و`ui-snapshot-baseline.json` (7 مدخلات من 10 أسماء، `pending_rerecord`).

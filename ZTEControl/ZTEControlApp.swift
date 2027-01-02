@@ -208,6 +208,8 @@ struct ContentView: View {
         .onChange(of:store.combinedResult) { announce($0) }
         .onChange(of:store.advancedResult) { announce($0) }
         .onChange(of:store.restartResult) { announce($0) }
+        .onChange(of:store.message) { announce($0) }
+        .onChange(of:gaming.message) { announce($0) }
         .onChange(of:scenePhase) { phase in
             switch phase {
             case .active:
@@ -442,11 +444,20 @@ struct ContentView: View {
     }
 
     private func infoRow(_ label:String,_ value:String?) -> some View {
-        HStack(alignment:.top) {
-            Text(label).foregroundStyle(.secondary); Spacer()
-            Text(value?.isEmpty == false ? value! : "—").multilineTextAlignment(.trailing)
+        // Same treatment as administration DetailRow: router text
+        // is cleaned, Arabic values stay RTL, technical values LTR,
+        // and VoiceOver reads label and value as one element.
+        let cleaned:String = RouterFieldText.displayText(value) ?? "—"
+        let arabic:Bool = cleaned.unicodeScalars.contains {
+            (0x0600...0x06FF).contains($0.value)
+        }
+        return HStack(alignment:.top) {
+            Text(label).foregroundStyle(.secondary); Spacer(minLength:8)
+            Text(cleaned).multilineTextAlignment(.trailing)
                 .fontWeight(.medium).textSelection(.enabled)
+                .environment(\.layoutDirection,arabic ? .rightToLeft : .leftToRight)
         }.font(.subheadline)
+            .accessibilityElement(children:.combine)
     }
 }
 
@@ -844,6 +855,7 @@ struct BandView: View {
         }
         .background(MessiDesign.canvas)
         .safeAreaInset(edge:.bottom,spacing:0) { actionBar }
+        .announceChanges(of:notice)
         .navigationTitle("الترددات")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -1481,7 +1493,8 @@ struct ProfileEditor: View {
                         } catch { self.error = error.localizedDescription }
                     }.disabled(store.busy || (profile == nil && password.isEmpty))
                 }
-            }.navigationTitle(profile == nil ? "إضافة راوتر" : "تعديل الراوتر")
+            }.announceChanges(of:error)
+            .navigationTitle(profile == nil ? "إضافة راوتر" : "تعديل الراوتر")
                 .onChange(of:name) { [old=name] new in error = ""; if new.count > 64 { name = old } }
                 .onChange(of:address) { [old=address] new in error = ""; if new.count > 15 { address = old } }
                 .onChange(of:password) { _ in error = "" }

@@ -87,8 +87,8 @@
 ## بنية وبناء
 
 19. **ملفات ضخمة ومسؤولية مركزة**: `Profiles.swift` ‏(1773 سطرًا،
-    `RouterStore` يملك كل الحالة)، `AdvancedModels.swift` ‏(1515)،
-    `ZTEControlApp.swift` ‏(1456). أي ميزة جديدة تزيدها إن لم تُفصل
+    `RouterStore` يملك كل الحالة)، `AdvancedModels.swift` ‏(1528)،
+    `ZTEControlApp.swift` ‏(1505). أي ميزة جديدة تزيدها إن لم تُفصل
     في ملف امتداد أو مخزن مستقل (انظر PROJECT_CONTEXT).
 20. **`project.pbxproj` يدوي بقائمة ملفات صريحة**: ملف Swift جديد
     لا يدخل البناء حتى يُسجَّل فيه، وبوابة `verify_project.py`

@@ -105,6 +105,8 @@ struct DashboardView: View {
             request = nil; modeRequest = nil; notice = ""; refreshNotice = ""
             if store.connected == nil { draft = BandDraft() }
         }
+        .announceChanges(of:notice)
+        .announceChanges(of:refreshNotice)
         .capabilityDiscovery(store)
     }
 

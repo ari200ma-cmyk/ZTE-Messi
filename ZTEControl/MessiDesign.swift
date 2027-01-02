@@ -46,6 +46,15 @@ enum MessiDesign {
 }
 
 extension View {
+    /// Announce a transient message to VoiceOver when it appears:
+    /// a notice Text inserted beside the tapped control is never
+    /// spoken on its own, so refusal reasons were visual-only.
+    func announceChanges(of value:String) -> some View {
+        onChange(of:value) { text in
+            guard !text.isEmpty else { return }
+            UIAccessibility.post(notification:.announcement,argument:text)
+        }
+    }
     /// Standard dashboard card: padded panel with a hairline outline.
     func surface() -> some View {
         padding(MessiDesign.cardPadding)

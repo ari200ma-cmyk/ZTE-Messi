@@ -136,18 +136,18 @@ def load_snapshots(results):
     return {"runner": runner, "snapshots": snapshots}
 
 
-def compare(actual, reference):
+def compare(actual, reference, names=NAMES, fail=True):
     if actual["runner"] != reference["runner"]:
         # Runner images move without code changes; warn and still compare the
         # normalized signatures instead of blocking the IPA on environment drift.
         print(f"warning: snapshot runtime changed {reference['runner']} -> {actual['runner']}")
     stripe = WIDTH * HEIGHT * 3 // REGIONS
-    missing = [name for name in NAMES if name not in reference.get("snapshots", {})]
+    missing = [name for name in names if name not in reference.get("snapshots", {})]
     if missing:
         raise ValueError("Snapshot baseline is missing entries (re-record and review first): "
                          + ", ".join(missing))
     failures = []
-    for name in NAMES:
+    for name in names:
         new = actual["snapshots"][name]
         old = reference["snapshots"][name]
         if (new["device"], new["size"]) != (old["device"], old["size"]):
@@ -166,8 +166,9 @@ def compare(actual, reference):
         print(f"{name}: mean {mean:.4f}, largest horizontal band {worst:.4f}")
         if mean > 0.025 or worst > 0.060:
             failures.append(name)
-    if failures:
+    if failures and fail:
         raise ValueError("Visual snapshot regression. Review the original attachments for " + ", ".join(failures))
+    return failures
 
 
 def main():
@@ -218,6 +219,17 @@ def main():
                 # Emit the candidate baseline beside the screenshots for
                 # visual review; replacing the baseline file with it (after
                 # reviewing the PNGs) restores strict comparison.
+                # The entries that do exist still report their
+                # diffs (without failing): a pending baseline must
+                # not make regressions in 7 of 10 screens invisible
+                # until re-record.
+                existing = [name for name in NAMES
+                            if name in reference.get("snapshots", {})]
+                if existing:
+                    drift = compare(actual, reference, names=existing, fail=False)
+                    if drift:
+                        print("warning: pending-baseline entries drifted: "
+                              + ", ".join(drift))
                 candidate = args.results / "recorded-baseline.json"
                 tmp = candidate.with_suffix(".json.tmp")
                 tmp.write_text(json.dumps(actual, indent=2, sort_keys=True) + "\n")

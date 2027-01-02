@@ -110,4 +110,58 @@ with tempfile.TemporaryDirectory() as tmp:
         assert run.returncode == 2, (baseline, run.returncode, run.stderr)
         assert "Traceback" not in run.stderr
 
+# Pending-baseline subset comparison reports drift without
+# raising, so existing entries stay visible before re-record.
+_drift = snap.compare(bundle(255), bundle(0),
+                      names=snap.NAMES[:3], fail=False)
+assert _drift == list(snap.NAMES[:3]), _drift
+assert snap.compare(bundle(10), bundle(10), names=snap.NAMES[:3],
+                    fail=False) == []
+
+# Every PNG row filter decodes to the same signature: simulator
+# screenshots may use any of them, and only filter 0 was covered.
+def _paeth(left, above, corner):
+    estimate = left + above - corner
+    dl, da, dc = (abs(estimate - left), abs(estimate - above),
+                  abs(estimate - corner))
+    if dl <= da and dl <= dc:
+        return left
+    return above if da <= dc else corner
+
+
+def _filtered_png(width, height, mode):
+    rows = [bytes((x * 7 + y * 13) % 256 for x in range(width * 3))
+            for y in range(height)]
+    raw = bytearray()
+    previous = bytes(width * 3)
+    for row in rows:
+        raw.append(mode)
+        for i, value in enumerate(row):
+            left = row[i - 3] if i >= 3 else 0
+            above = previous[i]
+            corner = previous[i - 3] if i >= 3 else 0
+            predictor = {0: 0, 1: left, 2: above,
+                         3: (left + above) // 2,
+                         4: _paeth(left, above, corner)}[mode]
+            raw.append((value - predictor) & 255)
+        previous = row
+
+    def chunk(kind, data):
+        return (struct.pack(">I", len(data)) + kind + data +
+                struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF))
+
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) +
+            chunk(b"IDAT", zlib.compress(bytes(raw))) +
+            chunk(b"IEND", b""))
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    signatures = []
+    for mode in range(5):
+        shot = Path(tmp) / f"filter{mode}.png"
+        shot.write_bytes(_filtered_png(192, 288, mode))
+        signatures.append(snap.signature(shot)["rgb"])
+    assert len(set(signatures)) == 1, "PNG filter decoding diverged"
+
 print("PASS: snapshot compare/signature/containment/record guards")
