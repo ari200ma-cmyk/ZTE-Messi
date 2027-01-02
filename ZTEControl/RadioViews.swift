@@ -41,7 +41,7 @@ struct DiagnosticReportView: View {
                         Label("مشاركة تقرير منقّح",systemImage:"square.and.arrow.up").frame(minHeight:44)
                     }.accessibilityIdentifier("share-diagnostic-report")
                     Text("يتضمن التقرير نوع العملية والوقت والنتيجة فقط.").font(.caption).foregroundStyle(.secondary)
-                }.font(.subheadline)
+                }.frame(minHeight:44).font(.subheadline)
             }
         }.surface(tint:MessiDesign.accent)
     }
@@ -203,7 +203,7 @@ struct AimingView: View {
                     ForEach([10,30,60],id:\.self) { Text("\($0) ث").tag($0) }
                 }.pickerStyle(.segmented).frame(minHeight:44)
                     .accessibilityLabel("نافذة القياس")
-                Toggle("إظهار الحوامل الثانوية",isOn:$secondaries)
+                Toggle("إظهار الحوامل الثانوية",isOn:$secondaries).frame(minHeight:44)
                 if DashboardFixture.enabled {
                     Text("معاينة محلية · بيانات تجريبية").font(.caption).foregroundStyle(.secondary)
                 }
@@ -445,7 +445,7 @@ struct NeighborControls: View {
         VStack(alignment:.leading,spacing:8) {
             if let until = store.scanUntil {
                 HStack {
-                    ProgressView()
+                    ProgressView().accessibilityLabel("جارٍ فحص الخلايا المجاورة")
                     Text(until,style:.timer).monospacedDigit()
                     Spacer()
                     Button { store.finishScan() } label: {
@@ -562,7 +562,7 @@ struct CellsView: View {
                     // with no visible way to clear it.
                     if value == 1 && generation == 5 { generation = 0 }
                 }
-                Toggle("إخفاء الخلايا دون " + metric.rawValue,isOn:$onlyMeasured).font(.subheadline)
+                Toggle("إخفاء الخلايا دون " + metric.rawValue,isOn:$onlyMeasured).font(.subheadline).frame(minHeight:44)
                 if section == 1 {
                     NeighborControls(store:store).surface(tint:MessiDesign.nr)
                     if store.scanUntil != nil || store.scanEvidenceFresh {
@@ -621,7 +621,7 @@ struct CellsView: View {
                 Spacer()
                 Button { if section == 1 { store.startScan() } else { section = 1 } } label: {
                     VStack(spacing:3) {
-                        Image(systemName:"arrow.clockwise")
+                        Image(systemName:"arrow.clockwise").accessibilityHidden(true)
                         Text(section == 1 ? "فحص الجوار" : "المجاورة").font(.caption2.weight(.semibold))
                     }.frame(width:64,height:56)
                 }.foregroundStyle(MessiDesign.accent)
@@ -629,7 +629,8 @@ struct CellsView: View {
                     .opacity(section == 1 && !store.canScanNeighbors ? 0.45 : 1)
                     .accessibilityIdentifier("cells-refresh")
                     .accessibilityHint(section == 1 && !store.canScanNeighbors
-                        ? "غير متاح الآن: يحتاج اتصالًا مؤكدًا وقراءة حديثة وشبكة Wi-Fi محلية" : "")
+                        ? "غير متاح الآن: يحتاج اتصالًا مؤكدًا وقراءة حديثة وشبكة Wi-Fi محلية"
+                        : "يفتح قائمة الخلايا المجاورة أو يبدأ فحصها")
             }
             HStack(spacing:8) {
                 countPill("4G",lte,MessiDesign.lte)
@@ -666,7 +667,7 @@ struct CellsView: View {
     private func chip(_ title:String,_ selected:Bool,_ action:@escaping () -> Void) -> some View {
         Button(action:action) {
             HStack(spacing:4) {
-                if selected { Image(systemName:"checkmark").font(.caption.bold()) }
+                if selected { Image(systemName:"checkmark").font(.caption.bold()).accessibilityHidden(true) }
                 Text(title).font(.subheadline.weight(.semibold)).lineLimit(1)
             }.foregroundStyle(selected ? Color.black : Color.white)
                 .padding(.horizontal,16).frame(minHeight:44)

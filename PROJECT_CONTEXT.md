@@ -55,7 +55,7 @@
   ~467 `precondition`)، وبوابات Python ثابتة (`verify_project`,
   `verify_review`, `verify_ui_toolkit`, `verify_advanced`,
   `verify_quality_tools`, `verify_ipa`, `ui_snapshots`, `artifact_path`)،
-  و`diagnostic_mock_test.cjs`، و`ui-snapshot-baseline.json` (10 لقطات).
+  و`diagnostic_mock_test.cjs`، و`ui-snapshot-baseline.json` (7 مدخلات من 10 أسماء، `pending_rerecord`).
 - `UITests/RouterUITests.swift` — 26 اختبار واجهة على محاكي بفيكسشرز
   دون راوتر حي. العدد مثبّت في `verify_review.py`؛ أي اختبار جديد
   يتطلب تحديث التثبيت بوعي.

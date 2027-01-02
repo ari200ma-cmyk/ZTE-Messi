@@ -16,7 +16,13 @@ private struct DetailRow: View {
             Text(label).foregroundStyle(.secondary)
             Spacer(minLength:8)
             Text(Self.clean(value)).fontWeight(.medium)
-                .multilineTextAlignment(.trailing).environment(\.layoutDirection,.leftToRight)
+                .multilineTextAlignment(.trailing)
+                // Arabic values (operator, roaming) must not be
+                // forced LTR; technical values keep LTR ordering.
+                .environment(\.layoutDirection,
+                             Self.clean(value).unicodeScalars.contains {
+                                 (0x0600...0x06FF).contains($0.value)
+                             } ? .rightToLeft : .leftToRight)
                 .textSelection(.enabled)
         }.font(.subheadline)
             .accessibilityElement(children:.combine)
@@ -25,7 +31,12 @@ private struct DetailRow: View {
     // and bidi characters and cap length like administration rows.
     private static func clean(_ value:String?) -> String {
         guard let value = value?.trimmingCharacters(in:.whitespacesAndNewlines), !value.isEmpty else { return "—" }
-        let scalars = value.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) }
+        // Strip bidi overrides/isolates too, not only controls:
+        // router text must not reorder the row around it.
+        let bidi: Set<UInt32> = [0x061C,0x200E,0x200F,0x202A,0x202B,0x202C,0x202D,0x202E,0x2066,0x2067,0x2068,0x2069]
+        let scalars = value.unicodeScalars.filter {
+            !CharacterSet.controlCharacters.contains($0) && !bidi.contains($0.value)
+        }
         let result = String(String.UnicodeScalarView(scalars).prefix(100))
         return result.isEmpty ? "—" : result
     }
@@ -90,7 +101,8 @@ struct BandAuditCard: View {
             if !audit.idle.isEmpty { DetailRow(label:"خلايا ثانوية مبلّغ عنها",value:names(audit.idle)) }
             if !audit.unobserved.isEmpty { DetailRow(label:"غير مبلّغ كنشط",value:names(audit.unobserved)) }
             Text("قد يكون قناع الترددات صحيحًا حتى لو لم يربط البرج جميع الترددات. الدمج يقرره الراوتر والبرج.").font(.caption).foregroundStyle(.secondary)
-        }.surface(tint:MessiDesign.accent).accessibilityIdentifier("band-audit")
+        }.surface(tint:MessiDesign.accent).accessibilityElement(children:.contain)
+            .accessibilityIdentifier("band-audit")
     }
 }
 
@@ -228,7 +240,7 @@ private struct RouterAdministrationPanel: View {
                 DetailRow(label:"حرارة 4G",value:RouterFieldText.temperature(status["pm_sensor_mdm"]))
                 DetailRow(label:"حرارة 5G",value:RouterFieldText.temperature(status["pm_modem_5g"]))
                 DetailRow(label:"عدد أجهزة Wi-Fi",value:report?.count("wifi_access_sta_num"))
-            }
+            }.frame(minHeight:44)
     }
 
     private var networkGroup: some View {
@@ -249,7 +261,7 @@ private struct RouterAdministrationPanel: View {
                 DetailRow(label:"نوع PDP لـ IPv6",value:report?.text("ipv6_pdp_type"))
                 Text("تظهر حقول الفيرموير عند توفرها. APN هنا قراءة فقط؛ اضبط APN والتجوال من لوحة الراوتر.")
                     .font(.caption).foregroundStyle(.secondary)
-            }
+            }.frame(minHeight:44)
     }
 
     private var wifiGroup: some View {
@@ -262,7 +274,7 @@ private struct RouterAdministrationPanel: View {
                 DetailRow(label:"حد الاتصالات المبلّغ لـ 5 GHz",value:report?.count("wifi_chip2_ssid1_max_access_num"))
                 DetailRow(label:"إعداد التغطية المبلّغ",value:report?.text("wifi_chip1_ssid1_wifi_coverage"))
                 Text("افتح لوحة الراوتر لتعديل Wi-Fi بعد التحقق من أثر التعديل على الاتصال.").font(.caption)
-            }
+            }.frame(minHeight:44)
     }
 
     private var securityGroup: some View {
@@ -270,7 +282,7 @@ private struct RouterAdministrationPanel: View {
                 DetailRow(label:"حالة المودم",value:report?.modemState)
                 Text("راجع PIN وعدد المحاولات المتبقية وWPS وكلمة مرور الإدارة في لوحة الراوتر. يحفظ التطبيق كلمة مرور الإدارة في Keychain، ويبدأ تسجيل الدخول عندما تضغط «اتصال». يتضمن التقرير التشخيصي نوع العملية والوقت والنتيجة فقط.")
                     .font(.footnote)
-            }
+            }.frame(minHeight:44)
     }
 
     private var maintenanceGroup: some View {
@@ -278,7 +290,7 @@ private struct RouterAdministrationPanel: View {
                 DetailRow(label:"إصدار البرنامج الثابت",value:RouterProtocol.firmwareLabel(store.details))
                 Text("راجع التحديث الرسمي وإعادة ضبط المصنع وإيقاف التشغيل في لوحة الراوتر. قد تقطع هذه العمليات الاتصال أو تمحو الإعدادات. استخدم تحديث المشغل المطابق للموديل والمنطقة.")
                     .font(.footnote)
-            }
+            }.frame(minHeight:44)
     }
 
 }
@@ -364,7 +376,7 @@ struct AdvancedView: View {
                     // second copy with its own state.
                     NavigationLink { GamingCenterView(store:store,initialSection:.ping) } label: {
                         HStack(spacing:12) {
-                            Image(systemName:"gamecontroller").font(.title3.weight(.semibold))
+                            Image(systemName:"gamecontroller").font(.title3.weight(.semibold)).accessibilityHidden(true)
                                 .foregroundStyle(MessiDesign.accent)
                                 .frame(width:54,height:54)
                                 .background(MessiDesign.accent.opacity(0.16),in:RoundedRectangle(cornerRadius:16))

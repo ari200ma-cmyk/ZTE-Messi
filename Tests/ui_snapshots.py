@@ -129,7 +129,10 @@ def load_snapshots(results):
         if len(matches) != 1:
             raise ValueError(f"Expected one attachment for {name}, found {len(matches)}")
         item = matches[0]
-        snapshots[name] = {"device": item["deviceName"], **signature(attachments / item["exportedFileName"])}
+        exported = (attachments / item["exportedFileName"]).resolve()
+        if attachments.resolve() not in exported.parents:
+            raise ValueError(f"Attachment path escapes results directory: {item['exportedFileName']}")
+        snapshots[name] = {"device": item["deviceName"], **signature(exported)}
     return {"runner": runner, "snapshots": snapshots}
 
 
@@ -186,10 +189,14 @@ def main():
         if os.environ.get("GITHUB_ACTIONS") == "true" and \
                 os.environ.get("UI_SNAPSHOTS_ALLOW_RECORD") != "1":
             parser.exit(2, "record refused in CI without UI_SNAPSHOTS_ALLOW_RECORD=1\n")
+        # A missing or corrupt baseline must not silently skip the
+        # pending guard or create a stray file at a mistyped path.
         try:
             existing = json.loads(args.baseline.read_text())
-        except (OSError, json.JSONDecodeError):
-            existing = {}
+        except (OSError, json.JSONDecodeError) as error:
+            parser.exit(2, f"record refused: baseline unreadable: {error}\n")
+        if not isinstance(existing, dict):
+            parser.exit(2, "record refused: baseline is not a JSON object\n")
         if existing.get("pending_rerecord") and not args.replace_pending_baseline:
             parser.exit(2, "baseline is pending re-record; pass "
                            "--replace-pending-baseline after visual review\n")
@@ -212,7 +219,9 @@ def main():
                 # visual review; replacing the baseline file with it (after
                 # reviewing the PNGs) restores strict comparison.
                 candidate = args.results / "recorded-baseline.json"
-                candidate.write_text(json.dumps(actual, indent=2, sort_keys=True) + "\n")
+                tmp = candidate.with_suffix(".json.tmp")
+                tmp.write_text(json.dumps(actual, indent=2, sort_keys=True) + "\n")
+                os.replace(tmp, candidate)
                 print("::warning::snapshot baseline pending re-record; no visual comparison ran")
                 print("warning: snapshot baseline pending re-record after redesign; "
                       f"candidate written to {candidate} for visual review")

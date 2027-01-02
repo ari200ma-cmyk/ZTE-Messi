@@ -390,7 +390,8 @@ private struct GamingDiagnosisCard: View {
                     Text("• " + line).font(.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-            }.accessibilityIdentifier("gaming-diagnosis-\(suffix)")
+            }.accessibilityElement(children:.contain)
+            .accessibilityIdentifier("gaming-diagnosis-\(suffix)")
         }
     }
 }
@@ -625,6 +626,7 @@ struct GamingPingView: View {
     @ViewBuilder private var measureSection: some View {
             TextField("وصف التجربة، مثل: قرب النافذة", text: $label)
                 .textFieldStyle(.roundedBorder).disabled(gaming.busy)
+                .frame(minHeight: 44)
                 .accessibilityIdentifier("gaming-label")
             if gaming.activity == .ping, gaming.resultOrigin == .ping {
                 ProgressView(value: Double(gaming.samples.count),
@@ -730,6 +732,7 @@ struct GamingPingView: View {
                 MessiStatusPill(text: target.methods[0].label, tint: MessiDesign.blue)
                 Spacer(minLength: 0)
             }.frame(minHeight: 44)
+                .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("gaming-method-single")
         }
     }
@@ -835,6 +838,7 @@ struct GamingPingView: View {
                                     alignment: .leading)
                         }.buttonStyle(.plain)
                             .accessibilityIdentifier("gaming-history-\(row.id.uuidString)")
+                            .accessibilityAddTraits(selectedRecordID == row.id.uuidString ? .isSelected : [])
                         Divider()
                     }
                     Button("حذف نتائج الجهاز", role: .destructive) {
@@ -844,7 +848,7 @@ struct GamingPingView: View {
                         Text(historyDeleteLockText)
                             .font(.caption).foregroundStyle(MessiDesign.warning)
                     }
-                }.font(.subheadline)
+                }.frame(minHeight:44).font(.subheadline)
             }
         }
     }

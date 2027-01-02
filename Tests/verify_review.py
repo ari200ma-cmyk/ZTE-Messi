@@ -18,17 +18,29 @@ print('PASS: dashboard, aiming, offline simulator and measurement wiring')
 # with a validated suffix. Substring presence (a comment or label)
 # and unscoped hyphen strings ("dns-", "mode-") prove nothing.
 tests = (root/'UITests/RouterUITests.swift').read_text()
+# Producer extraction ignores full-line comments: a commented-out
+# identifier is not a producer, however green the text search is.
+_code = '\n'.join(line for line in source.splitlines()
+                  if not line.lstrip().startswith('//'))
 queried = set(re.findall(
     r'app\.(?:buttons|staticTexts|textFields|links|descendants\(matching:\.any\))\["([A-Za-z][A-Za-z0-9\-]+)"\]', tests))
-queried |= set(re.findall(r'app\.buttons\[\w+ \? "([\w-]+)" : "([\w-]+)"\]', tests)[0]) if 'app.buttons[professional' in tests else set()
+_ternary = re.findall(r'app\.buttons\[\w+\s*\?\s*"([\w-]+)"\s*:\s*"([\w-]+)"\]', tests)
+assert _ternary, 'display-mode ternary query vanished from UI tests'
+queried |= set(_ternary[0])
 queried |= set(re.findall(r'tapSegment\(app,identifier:"([\w-]+)"', tests))
-queried |= set(re.findall(r'for id in \[((?:"[\w-]+",?)+)\]', tests)[0].replace('"','').split(',')) if 'for id in [' in tests else set()
-queried |= {'band-' + b for b in re.findall(r'"(B\d+)"', tests.split('let cards =')[1].split(']')[0])} if 'let cards =' in tests else set()
-_producers = re.findall(r'accessibilityIdentifier\("([A-Za-z][\w-]*)"\)', source)
-for _a, _b in re.findall(r'accessibilityIdentifier\((?:\w+ \? )?"([\w-]+)" : "([\w-]+)"\)', source):
+_ids = re.findall(r'for id in \[((?:"[\w-]+",?)+)\]', tests)
+assert _ids, 'safe-band id list vanished from UI tests'
+queried |= set(_ids[0].replace('"','').split(','))
+assert 'let cards =' in tests, 'band card table vanished from UI tests'
+queried |= {'band-' + b for b in re.findall(r'"(B\d+)"', tests.split('let cards =')[1].split(']')[0])}
+# Capture-table targets are queried through a variable; pin them too.
+queried |= set(re.findall(r'\("-bands-capture-[\w-]+",\s*"([\w-]+)"', tests))
+_producers = re.findall(r'accessibilityIdentifier\("([A-Za-z][\w-]*)"\)', _code)
+for _a, _b in re.findall(r'accessibilityIdentifier\((?:\w+ \? )?"([\w-]+)" : "([\w-]+)"\)', _code):
     _producers += [_a, _b]
-_producers += re.findall(r'\bidentifier:\s*"([\w-]+)"', source)
-_producers += re.findall(r'navButton\([^)]*,\s*"([\w-]+)"\)', source)
+# Locale(identifier:) is not an accessibility producer.
+_producers += re.findall(r'(?<!Locale\()\bidentifier:\s*"([\w-]+)"', _code)
+_producers += re.findall(r'navButton\([^)]*,\s*"([\w-]+)"\)', _code)
 _dynamic = {
     'band-': r'B\d+', 'band-home-': r'(B\d+|n\d+)',
     'cell-row-': r'\d+-\d+', 'signal-': r'[45]G(-(RSRP|RSRQ|SINR|RSSI|band-unknown|missing))?',
@@ -42,7 +54,13 @@ _dynamic = {
     'home-all-': r'5G(-extras)?', 'home-mode-': r'[\w-]+',
 }
 for _prefix in _dynamic:
-    assert _prefix in source, f'dynamic identifier prefix vanished: {_prefix}'
+    # A prefix in a comment or label proves nothing: require a real
+    # concatenation/interpolation, or a literal producer under it.
+    assert (re.search(r'"' + re.escape(_prefix) + r'[^"]*"\s*(?:\)\s*)?\+', _code) or
+            re.search(r'"' + re.escape(_prefix) + r'[^"]*"\s*:', _code) or
+            ('"' + _prefix + '\\(') in _code or
+            any(p.startswith(_prefix) for p in _producers)), \
+        f'dynamic identifier prefix has no producer: {_prefix}'
 def _resolves(identifier):
     if identifier in _producers:
         return True
@@ -87,6 +105,7 @@ for _text in _checks.values():
     _called |= set(re.findall(r'(?<!func )(verify\w+)\s*\(', _text))
 _uncalled = sorted(_defined - _called)
 assert not _uncalled, f'verify* checks defined but never called: {_uncalled}'
+assert len(_defined) == 25, f'verify* check count changed: {len(_defined)}'
 print(f'PASS: {len(_defined)} verify* checks defined and all called')
 
 # UI test and snapshot counts are pinned: dropping a test or a
@@ -111,8 +130,12 @@ print(f'PASS: {len(_ui_tests)} UI tests and {len(_snapshot_names)} snapshots pin
 # row that omits one, and a container identifier without
 # accessibilityElement(children:) distributes to its children,
 # making UI queries match the wrong element.
-assert 'accessibilityIdentifier("")' not in source, 'empty accessibility identifier'
-assert 'identifier ?? ""' not in source, 'empty fallback accessibility identifier'
+assert not re.search(r'accessibilityIdentifier\(\s*""\s*\)', _code), 'empty accessibility identifier'
+assert 'identifier ?? ""' not in _code, 'empty fallback accessibility identifier'
+# Known container identifiers must stay contained, not distributed.
+for _cid in ('band-audit', 'gaming-method-single'):
+    _at = _code.index(f'accessibilityIdentifier("{_cid}")')
+    assert 'accessibilityElement(children:' in _code[max(0,_at-200):_at], _cid
 _static_ids = _producers
 _dupes = sorted({i for i in _static_ids if _static_ids.count(i) > 1})
 # Intentional repeats: same control rebuilt per tab/section is
@@ -128,8 +151,12 @@ print(f'PASS: {len(_static_ids)} literal identifier producers, no empty or dupli
 import base64 as _b64
 import json as _json
 _baseline = _json.loads((root/'Tests/ui-snapshot-baseline.json').read_text())
-assert set(_baseline.get('snapshots', {})) <= set(_snapshot_names), 'baseline has unknown snapshots'
-assert _baseline.get('pending_rerecord') in (True, False, None), 'pending_rerecord must be bool'
+assert isinstance(_baseline, dict), 'baseline must be an object'
+assert isinstance(_baseline.get('snapshots'), dict), 'baseline snapshots must be an object'
+assert set(_baseline['snapshots']) <= set(_snapshot_names), 'baseline has unknown snapshots'
+assert _baseline.get('pending_rerecord') is True or \
+    _baseline.get('pending_rerecord') is False or \
+    'pending_rerecord' not in _baseline, 'pending_rerecord must be bool'
 assert len(_snapshot_names) == len(set(_snapshot_names)) == 10, 'duplicate snapshot names'
 assert len(_retained) == 10
 _runner = _baseline.get('runner')
@@ -144,7 +171,7 @@ else:
 for _name, _entry in _baseline.get('snapshots', {}).items():
     assert isinstance(_entry.get('device'), str) and _entry['device'], _name
     _size = _entry.get('size', [])
-    assert len(_size) == 2 and all(isinstance(x, int) and x > 0 for x in _size), _name
+    assert len(_size) == 2 and all(type(x) is int and x > 0 for x in _size), _name
     try:
         _rgb = _b64.b64decode(_entry['rgb'], validate=True)
     except Exception:
@@ -157,7 +184,8 @@ print(f"PASS: snapshot baseline {len(_baseline.get('snapshots', {}))}/10 entries
 # loosening them must be a deliberate edit here and in the tool.
 _dims = re.search(r'WIDTH, HEIGHT, REGIONS = (\d+), (\d+), (\d+)', _snapshots_py)
 assert _dims and tuple(map(int, _dims.groups())) == (48, 72, 4), 'snapshot signature geometry changed'
-_thr = re.search(r'mean > ([\d.]+) or worst > ([\d.]+)', _snapshots_py)
+assert 'if False' not in _snapshots_py, 'snapshot comparison disabled'
+_thr = re.search(r'if mean > ([\d.]+) or worst > ([\d.]+):', _snapshots_py)
 assert _thr and tuple(map(float, _thr.groups())) == (0.025, 0.060), 'snapshot thresholds changed'
 assert 0 < 0.025 < 0.060 < 0.25
 print('PASS: snapshot geometry 48x72x4 and thresholds mean 0.025 / band 0.060 pinned')

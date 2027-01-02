@@ -277,7 +277,7 @@ struct ContentView: View {
                         Text("هذه معلومات محلية للتشخيص، ولا تؤكد وحدها الوصول للراوتر أو سرعة الإنترنت.")
                             .font(.caption).foregroundStyle(.secondary)
                     }.padding(.top,8)
-                }.surface(tint:MessiDesign.nr)
+                }.frame(minHeight:44).surface(tint:MessiDesign.nr)
                 NavigationLink { RouterPrivacyView() } label: {
                     Label("الخصوصية",systemImage:"hand.raised").frame(minHeight:44)
                 }.surface(tint:MessiDesign.violet)
@@ -370,7 +370,7 @@ struct ContentView: View {
             infoRow("المشغل",RouterFieldText.provider(store.fields))
             infoRow("الشبكة",store.fields["network_type"])
             infoRow("وضع الشبكة",RadioSnapshot(fields:store.fields).configuredModeLabel)
-            DisclosureGroup("عنوان WAN") { infoRow("عنوان WAN",store.fields["wan_ipaddr"]) }
+            DisclosureGroup("عنوان WAN") { infoRow("عنوان WAN",store.fields["wan_ipaddr"]) }.frame(minHeight:44)
             infoRow("حرارة 4G",RouterFieldText.temperature(store.fields["pm_sensor_mdm"]))
             infoRow("حرارة 5G",RouterFieldText.temperature(store.fields["pm_modem_5g"]))
             Text("لا يعرض التطبيق معرّفات الشريحة أو الجهاز هنا حفاظًا على الخصوصية.")
@@ -403,7 +403,7 @@ struct ContentView: View {
             ForEach(store.profiles) { p in
                 VStack(alignment:.leading,spacing:12) {
                     HStack {
-                        Image(systemName:"wifi.router.fill").font(.title2).foregroundStyle(MessiDesign.accent)
+                        Image(systemName:"wifi.router.fill").font(.title2).foregroundStyle(MessiDesign.accent).accessibilityHidden(true)
                             .frame(width:48,height:48)
                             .background(MessiDesign.accent.opacity(0.1),in:RoundedRectangle(cornerRadius:14))
                         VStack(alignment:.leading,spacing:4) {
@@ -414,7 +414,7 @@ struct ContentView: View {
                         }
                         Spacer()
                         if store.connected?.id == p.id && store.lastUpdate != nil {
-                            Image(systemName:"checkmark.circle.fill").foregroundStyle(MessiDesign.accent)
+                            Image(systemName:"checkmark.circle.fill").foregroundStyle(MessiDesign.accent).accessibilityHidden(true)
                         }
                     }
                     HStack {
@@ -804,10 +804,10 @@ struct BandView: View {
                     }
                     DisclosureGroup("باقي الترددات",isExpanded:$more) {
                         grid(draft.extras).padding(.top,12)
-                    }.font(.subheadline.weight(.medium)).tint(tint)
+                    }.frame(minHeight:44).font(.subheadline.weight(.medium)).tint(tint)
                     bandMeasurements
                     Divider()
-                    DisclosureGroup("خيارات الدمج",isExpanded:$joint) { jointOptions.padding(.top,12) }
+                    DisclosureGroup("خيارات الدمج",isExpanded:$joint) { jointOptions.padding(.top,12) }.frame(minHeight:44)
                         .font(.subheadline.weight(.medium)).tint(Color.secondary)
                     #if DEBUG && targetEnvironment(simulator)
                     // Snapshot fixtures pin a section to the top; the
@@ -891,6 +891,7 @@ struct BandView: View {
                 }.disabled(store.refreshing).accessibilityLabel("تحديث")
                 if store.failedReads >= 3, let router = store.connected {
                     Button("إعادة الاتصال") { Task { await store.connect(router) } }.font(.footnote)
+                        .frame(minHeight:44).contentShape(Rectangle())
                 }
             } else {
                 Button(store.profiles.isEmpty ? "إضافة راوتر" : "اتصال") {
@@ -914,7 +915,7 @@ struct BandView: View {
                 HStack {
                     Text(nr ? "5G" : "4G").font(.headline.monospacedDigit())
                     Spacer()
-                    Image(systemName:selected ? "largecircle.fill.circle" : "circle").font(.body)
+                    Image(systemName:selected ? "largecircle.fill.circle" : "circle").font(.body).accessibilityHidden(true)
                 }.foregroundStyle(selected ? color : Color.secondary)
                 Text(band.map { "النشط  " + $0 } ?? "لا توجد قراءة").font(.caption.weight(.medium))
                     .foregroundStyle(.secondary)
@@ -1010,6 +1011,8 @@ struct BandView: View {
         Button { select(BandChoice(values:Set(draft.common + draft.extras))) } label: {
             shortcutLabel("الكل","square.grid.2x2")
         }.accessibilityIdentifier("select-all")
+            .accessibilityAddTraits(
+                draft.current.values == Set(draft.common + draft.extras) ? .isSelected : [])
     }
     private var clearShortcut: some View {
         Button { select(BandChoice()) } label: {
@@ -1029,9 +1032,13 @@ struct BandView: View {
             ForEach(draft.presets.keys.sorted(),id:\.self) { name in
                 let choice = BandChoice(values:draft.presets[name] ?? [])
                 Button(name + "  ·  " + choice.title(draft.isNR)) { select(choice) }
+                    .accessibilityAddTraits(draft.current.values == choice.values &&
+                        draft.current.automatic == choice.automatic ? .isSelected : [])
             }
             if saved.valid {
                 Button("المفضلة  ·  " + saved.title(draft.isNR)) { select(saved) }
+                    .accessibilityAddTraits(draft.current.values == saved.values &&
+                        draft.current.automatic == saved.automatic ? .isSelected : [])
             }
             Button("حفظ واستبدال المفضلة") {
                 if draft.isNR { favoriteNR = draft.current.encoded } else { favoriteLTE = draft.current.encoded }
@@ -1065,7 +1072,7 @@ struct BandView: View {
                 Label("كل الحوامل",systemImage:MessiDesign.Symbol.signal)
                     .frame(maxWidth:.infinity,minHeight:44,alignment:.leading).contentShape(Rectangle())
             }
-        }.surface()
+        }.frame(minHeight:44).surface()
     }
 
     private struct LegendItem: Identifiable {
@@ -1378,7 +1385,7 @@ struct DualStatusCard: View {
                     Text((snapshot.liveLTE ? snapshot.lte : nil) ?? "—").font(.title2.monospacedDigit().bold()).foregroundStyle(MessiDesign.accent)
                         .accessibilityIdentifier("dual-lte-band")
                 }.frame(maxWidth:.infinity,alignment:.leading)
-                Image(systemName:"link").foregroundStyle(snapshot.dual == .active ? MessiDesign.accent : .gray)
+                Image(systemName:"link").foregroundStyle(snapshot.dual == .active ? MessiDesign.accent : .gray).accessibilityHidden(true)
                 VStack(alignment:.leading,spacing:4) {
                     Text("NR • الجيل الخامس").font(.caption).foregroundStyle(.secondary)
                     Text((snapshot.liveNR ? snapshot.nr : nil) ?? "—").font(.title2.monospacedDigit().bold()).foregroundStyle(MessiDesign.nr)

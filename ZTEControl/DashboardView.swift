@@ -411,7 +411,7 @@ struct DashboardView: View {
             DisclosureGroup("باقي الترددات") {
                 bandGrid(nr:false,extras:true).padding(.top,10)
                 bandGrid(nr:true,extras:true).padding(.top,10)
-            }.font(.subheadline.weight(.medium)).tint(MessiDesign.accent)
+            }.frame(minHeight:44).font(.subheadline.weight(.medium)).tint(MessiDesign.accent)
             if draft.nr.values.contains(40) {
                 Label("اخترت n40 ودعم الفيرموير لقفلها غير مؤكد.",systemImage:"exclamationmark.triangle")
                     .font(.caption.weight(.semibold)).foregroundStyle(MessiDesign.warning)
@@ -497,7 +497,8 @@ struct DashboardView: View {
                 } label: {
                     Text("الكل").font(.caption.weight(.semibold)).foregroundStyle(tint)
                         .frame(minHeight:44).contentShape(Rectangle())
-                }
+                }.accessibilityAddTraits(
+                    choice.values == Set(probe.common + probe.extras) ? .isSelected : [])
                     .accessibilityIdentifier((nr ? "home-all-5G" : "home-select-all") + (extras ? "-extras" : ""))
                     .accessibilityLabel("اختيار كل ترددات " + (nr ? "5G" : "4G"))
             }
