@@ -1227,3 +1227,24 @@ for _match in re.finditer(r'(?:->|:)\s*some View\s*\{', _code):
     assert len(re.findall(r'\.\w+\(', _body)) <= 56, \
         'some View body over 56 dotted calls'
 print('PASS: some View body size ratchet')
+# Out-of-scope symbol guard (build #64): decomposition moved
+# missingModesText out of modeCard while it still read the
+# modeCard local missingModes, and the servers feedback read
+# resultTitle, a private member of GamingPingView. Pin the
+# fixed shapes: the text helper takes the list as a typed
+# parameter, and the result title is a file-private free
+# function both sections call with the measured method.
+assert 'func missingModesText(_ missingModes:[String]) -> String' \
+    in _app_code_all, 'missingModesText must take missingModes'
+assert 'Text(missingModesText(missingModes))' in _app_code_all, \
+    'modeCard must pass missingModes explicitly'
+assert 'var missingModesText' not in _app_code_all, \
+    'missingModesText property reads a modeCard local again'
+assert 'private func gamingResultTitle(' in _app_code_all, \
+    'gamingResultTitle must stay a shared free function'
+assert _app_code_all.count(
+    'gamingResultTitle(measured, gaming.resultMethod)') == 2, \
+    'both result sections must call gamingResultTitle'
+assert not re.search(r'(?<!gaming)\bresultTitle\(', _app_code_all), \
+    'bare resultTitle call is out of scope in one section'
+print('PASS: build64 out-of-scope symbol guard')

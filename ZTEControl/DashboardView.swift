@@ -457,7 +457,7 @@ struct DashboardView: View {
                     .accessibilityIdentifier("home-mode-sa-note")
             }
             if !missingModes.isEmpty {
-                Text(missingModesText)
+                Text(missingModesText(missingModes))
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal:false,vertical:true)
                     .accessibilityIdentifier("home-mode-unavailable")
@@ -465,7 +465,7 @@ struct DashboardView: View {
         }.surface(tint:MessiDesign.nr)
     }
 
-    private var missingModesText: String {
+    private func missingModesText(_ missingModes:[String]) -> String {
         let names: String = missingModes.joined(separator:"، ")
         let reason: String
         if store.connected == nil {

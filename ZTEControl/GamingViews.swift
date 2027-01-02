@@ -12,6 +12,16 @@ private func gamingNumber(_ value: Double?) -> String {
     value.map(technicalNumber) ?? "—"
 }
 
+/// Shared by the ping and servers result sections, which live
+/// in different view structs; a member of one is invisible to
+/// the other (build #64).
+private func gamingResultTitle(_ measured: GamingTarget,
+                               _ method: ProbeKind) -> String {
+    let title: String = messiBidiIsolate(measured.title)
+    let methodText: String = messiBidiIsolate(method.label)
+    return "نتيجة \(title) — \(methodText)"
+}
+
 /// Arabic spoken form of a visible unit, so VoiceOver never
 /// hears a bare Latin abbreviation; the visible unit is unchanged.
 private func gamingSpokenUnit(_ unit: String) -> String {
@@ -774,15 +784,10 @@ struct GamingPingView: View {
             }
     }
 
-    private func resultTitle(_ measured: GamingTarget) -> String {
-        let title: String = messiBidiIsolate(measured.title)
-        let method: String = messiBidiIsolate(gaming.resultMethod.label)
-        return "نتيجة \(title) — \(method)"
-    }
     @ViewBuilder private var resultSection: some View {
             if gaming.resultOrigin == .ping, !gaming.samples.isEmpty,
                let measured = gaming.resultTarget {
-                Text(resultTitle(measured))
+                Text(gamingResultTitle(measured, gaming.resultMethod))
                     .font(.subheadline.weight(.semibold))
                     .fixedSize(horizontal: false, vertical: true)
                 GamingStatsGrid(summary: gaming.summary,
@@ -1157,7 +1162,7 @@ struct GamingServersView: View {
         GamingLockReason(store: store, gaming: gaming, suffix: "servers")
         if gaming.resultOrigin == .servers, !gaming.samples.isEmpty,
            let measured = gaming.resultTarget {
-            Text(resultTitle(measured))
+            Text(gamingResultTitle(measured, gaming.resultMethod))
                 .font(.subheadline.weight(.semibold))
                 .fixedSize(horizontal: false, vertical: true)
             GamingStatsGrid(summary: gaming.summary,
