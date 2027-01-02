@@ -507,11 +507,28 @@ struct ContentView: View {
 struct ServicesView: View {
     @ObservedObject var store: RouterStore
     @State private var restartRequest: AdvancedRequest?
+    private var dnsBlocked: String? {
+        if store.capabilities.dns {
+            return "مذكور في ملفات الواجهة، غير مؤكد على الجهاز بعد"
+        }
+        return store.capabilities.inspected
+            ? "غير مؤكد في هذا الفيرموير" : "بانتظار فحص التوافق"
+    }
+    private var modeBlocked: String? {
+        if !store.capabilities.modes.isEmpty { return nil }
+        return store.capabilities.inspected
+            ? "غير مؤكد في هذا الفيرموير" : "بانتظار فحص التوافق"
+    }
+    private var cellLockBlocked: String? {
+        if store.capabilities.lteCell { return nil }
+        return store.capabilities.inspected
+            ? "غير مؤكد في هذا الفيرموير" : "بانتظار فحص التوافق"
+    }
     @ViewBuilder private var networkServices: some View {
                 groupHeader("الشبكة",MessiDesign.nr,icon:"network",count:4)
                 serviceRow("عناوين DNS","عناوين " + messiBidiIsolate("DNS") + " اليدوية أو التلقائية","globe",MessiDesign.nr,
                            badge:store.readingFresh ? RouterFieldText.dnsBadge(store.fields) : nil,
-                           blocked:store.capabilities.dns ? "مذكور في ملفات الواجهة، غير مؤكد على الجهاز بعد" : (store.capabilities.inspected ? "غير مؤكد في هذا الفيرموير" : "بانتظار فحص التوافق"),identifier:"service-dns") {
+                           blocked:dnsBlocked,identifier:"service-dns") {
                     AdvancedView(store:store,controlsFirst:true,section:.dns)
                 }
                 serviceRow("APN","نقطة الوصول المبلّغة من الراوتر","simcard",MessiDesign.violet,
@@ -521,7 +538,7 @@ struct ServicesView: View {
                 }
                 serviceRow("وضع الشبكة","تبديل " + messiBidiIsolate("4G") + " و" + messiBidiIsolate("5G") + " والتلقائي","network",MessiDesign.accent,
                            badge:store.readingFresh ? RadioSnapshot(fields:store.fields).configuredModeLabel : nil,
-                           blocked:store.capabilities.modes.isEmpty ? (store.capabilities.inspected ? "غير مؤكد في هذا الفيرموير" : "بانتظار فحص التوافق") : nil,identifier:"service-mode") {
+                           blocked:modeBlocked,identifier:"service-mode") {
                     AdvancedView(store:store,controlsFirst:true,section:.mode)
                 }
                 serviceRow("قفل الترددات","مجموعات ومفضلة ودمج الجيلين",MessiDesign.Symbol.bands,MessiDesign.lte,
@@ -545,7 +562,7 @@ struct ServicesView: View {
                 groupHeader("التحكم المتقدم",MessiDesign.violet,icon:"slider.horizontal.3",count:3)
                 serviceRow("قفل الخلية",store.capabilities.nrCell ? "قفل خلية 4G و5G؛ قفل 5G مذكور في ملفات الواجهة، غير مؤكد على الجهاز بعد" : "قفل خلية 4G؛ قفل 5G غير مؤكد في هذا الفيرموير","lock",MessiDesign.lte,
                            badge:nil,
-                           blocked:store.capabilities.lteCell ? nil : (store.capabilities.inspected ? "غير مؤكد في هذا الفيرموير" : "بانتظار فحص التوافق"),identifier:"service-cell-lock") {
+                           blocked:cellLockBlocked,identifier:"service-cell-lock") {
                     AdvancedView(store:store,controlsFirst:true,section:.cellLock)
                 }
                 serviceRow("التحكم بالراوتر",store.capabilities.bridge ? "WAN واستعادة التلقائي وفحص التوافق والجسر؛ الجسر مذكور في ملفات الواجهة، غير مؤكد على الجهاز بعد" : "WAN واستعادة التلقائي وفحص التوافق؛ الجسر غير مؤكد","slider.horizontal.3",MessiDesign.violet,
@@ -617,12 +634,13 @@ struct ServicesView: View {
               let game = record.gameTitle else { return nil }
         let time: String = record.date.formatted(date:.abbreviated,time:.shortened)
         let name = record.serverTitle ?? game
+        let nameText: String = messiBidiIsolate(name)
+        let timeText: String = messiBidiIsolate(time)
         guard let median = record.summary.median else {
-            return messiBidiIsolate(name) + " · " + messiBidiIsolate(time) + " · لا ردود"
+            return "\(nameText) · \(timeText) · لا ردود"
         }
-        return messiBidiIsolate(name) + " · الوسيط " +
-            messiBidiIsolate(technicalNumber(median) + " ms") + " · " +
-            messiBidiIsolate(time)
+        let medianText: String = messiBidiIsolate(technicalNumber(median) + " ms")
+        return "\(nameText) · الوسيط \(medianText) · \(timeText)"
     }
 
     private func groupHeader(_ title:String,_ tint:Color,icon:String,count:Int) -> some View {
@@ -730,9 +748,10 @@ struct SignalCard: View {
     /// Carrier context so a spoken metric never floats without
     /// the carrier it belongs to, like the other signal tiles.
     private var carrierContext: String {
-        "حامل " + generation + (cell.secondary ? " ثانوي" : " رئيسي") +
-            (cell.active ? " نشط" : " لم يتأكد نشاطه") +
-            "، التردد " + (cell.band ?? "غير معروف")
+        let role: String = cell.secondary ? "ثانوي" : "رئيسي"
+        let activity: String = cell.active ? "نشط" : "لم يتأكد نشاطه"
+        let band: String = cell.band ?? "غير معروف"
+        return "حامل \(generation) \(role) \(activity)، التردد \(band)"
     }
     private func label(_ metric:SignalMetric) -> String {
         switch metric {
@@ -756,18 +775,27 @@ struct SignalCard: View {
         let level = value.map { min(1,max(0,($0-range.lowerBound)/(range.upperBound-range.lowerBound))) } ?? 0
         let tint: Color = metricTint(value:value,level:level)
         let quality: String = metricQuality(value:value,level:level)
+        let spoken: String = carrierContext + "، " + metric.spokenName
+        let spokenValue: String = value.map {
+            messiBidiIsolate(technicalNumber($0)) + " " + metric.spokenUnit
+                + (quality.isEmpty ? "" : "، " + quality)
+        } ?? "غير متاح"
+        let missing: String = value == nil ? "-missing" : ""
+        let tileIdentifier: String = "signal-\(generation)-\(metric.rawValue)\(missing)"
+        let footer: String = value == nil ? metric.rawValue
+            : metric.rawValue + " · " + quality
         return VStack(alignment:.leading,spacing:5) {
             Text(label(metric)).font(.caption.weight(.medium)).foregroundStyle(.secondary).accessibilityHidden(true)
             HStack(alignment:.firstTextBaseline,spacing:3) {
                 Text(value.map(technicalNumber) ?? "—")
                     .font(.system(.title2,design:.rounded).bold()).foregroundStyle(tint)
-                    .accessibilityLabel(carrierContext + "، " + metric.spokenName)
-                    .accessibilityValue(value.map { messiBidiIsolate(technicalNumber($0)) + " " + metric.spokenUnit + (quality.isEmpty ? "" : "، " + quality) } ?? "غير متاح")
-                    .accessibilityIdentifier("signal-" + generation + "-" + metric.rawValue + (value == nil ? "-missing" : ""))
+                    .accessibilityLabel(spoken)
+                    .accessibilityValue(spokenValue)
+                    .accessibilityIdentifier(tileIdentifier)
                 Text(metric.unit).font(.caption2).foregroundStyle(.secondary).accessibilityHidden(true)
             }.environment(\.layoutDirection,.leftToRight)
             if value != nil { ProgressView(value:level).tint(tint).environment(\.layoutDirection,.leftToRight).accessibilityHidden(true) }
-            Text(value == nil ? metric.rawValue : metric.rawValue + " · " + quality)
+            Text(footer)
                 .font(.caption2).foregroundStyle(Color.secondary)
                 .fixedSize(horizontal:false,vertical:true)
                 .accessibilityHidden(true)
@@ -1048,13 +1076,21 @@ struct BandView: View {
             (draft.isNR && !(store.fields["nr5g_sa_band_lock"] ?? "").isEmpty)
         let supported = (draft.isNR ? store.capabilities.nrBands : store.capabilities.lteBands) || reportedMask
         let outside = (configured ?? []).subtracting(draft.common + draft.extras).sorted()
+        let maskTitle: String = configured.map {
+            messiBidiIsolate(BandChoice(values:$0).title(draft.isNR))
+        } ?? "غير معروف"
+        let stale: String = store.connected != nil && !store.readingFresh
+            ? " · قراءة سابقة" : ""
+        let configuredText: String = "القناع المضبوط · \(maskTitle)\(stale)"
+        let outsideNames: String = messiBidiIsolate(outside.map {
+            (draft.isNR ? "n" : "B") + String($0)
+        }.joined(separator:" + "))
+        let outsideText: String = "فيه \(outsideNames) خارج قائمة التطبيق؛ لا يُحرّر هنا، وتطبيق اختيار جديد يستبدل القناع كله."
         return VStack(alignment:.leading,spacing:6) {
-            Text("القناع المضبوط · " + (configured.map { messiBidiIsolate(BandChoice(values:$0).title(draft.isNR)) } ?? "غير معروف") +
-                 (store.connected != nil && !store.readingFresh ? " · قراءة سابقة" : ""))
+            Text(configuredText)
                 .font(.footnote.weight(.medium))
             if !outside.isEmpty {
-                Text("فيه " + messiBidiIsolate(outside.map { (draft.isNR ? "n" : "B") + String($0) }.joined(separator:" + ")) +
-                     " خارج قائمة التطبيق؛ لا يُحرّر هنا، وتطبيق اختيار جديد يستبدل القناع كله.")
+                Text(outsideText)
                     .font(.caption).foregroundStyle(MessiDesign.warning)
             } else if let configured, !configured.isEmpty {
                 Button {
@@ -1158,6 +1194,12 @@ struct BandView: View {
             .accessibilityIdentifier("band-presets")
             .accessibilityLabel("مجموعات ترددات " + generationLabel)
     }
+    private func metricText(_ cell:MeasuredCell,_ metric:SignalMetric) -> String {
+        let amount: String = cell.metrics[metric].map {
+            technicalNumber($0) + " " + metric.unit
+        } ?? "—"
+        return "\(metric.rawValue) \(amount)"
+    }
     private var bandMeasurements: some View {
         let current = MeasuredCell.current(store.fields).filter { $0.active && $0.nr == draft.isNR }
         return DisclosureGroup("القراءات النشطة (\(current.count))") {
@@ -1171,7 +1213,7 @@ struct BandView: View {
                     Text(cell.secondary ? "حامل ثانوي" : "حامل أساسي").font(.caption)
                     VStack(alignment:.leading,spacing:5) {
                         ForEach(SignalMetric.allCases,id:\.self) { metric in
-                            Text(metric.rawValue + " " + (cell.metrics[metric].map { technicalNumber($0) + " " + metric.unit } ?? "—"))
+                            Text(metricText(cell,metric))
                                 .font(.caption.monospacedDigit())
                         }
                         Text(cell.bandwidth.map { technicalNumber($0) + " MHz" } ?? "— MHz").font(.caption.monospacedDigit())
@@ -1191,22 +1233,26 @@ struct BandView: View {
     /// One spoken element per active carrier: context first, then
     /// every metric with its spoken unit, instead of bare fragments.
     private func activeReadingSpoken(_ cell:MeasuredCell) -> String {
-        var parts: [String] = ["حامل " + (cell.nr ? "5G" : "4G") +
-            (cell.secondary ? " ثانوي" : " أساسي") + " نشط",
-            "التردد " + (cell.band ?? "غير معروف")]
-        if let pci = cell.pci { parts.append("PCI " + String(pci)) }
+        let generation: String = cell.nr ? "5G" : "4G"
+        let role: String = cell.secondary ? "ثانوي" : "أساسي"
+        let band: String = cell.band ?? "غير معروف"
+        var parts: [String] = ["حامل \(generation) \(role) نشط",
+            "التردد \(band)"]
+        if let pci = cell.pci { parts.append("PCI \(pci)") }
         if let channel = cell.channel {
-            parts.append("القناة " + (cell.nr ? "ARFCN " : "EARFCN ") + String(channel))
+            let kind: String = cell.nr ? "ARFCN" : "EARFCN"
+            parts.append("القناة \(kind) \(channel)")
         }
         for metric in SignalMetric.allCases {
-            parts.append(metric.spokenName + " " +
-                (cell.metrics[metric].map {
-                    messiBidiIsolate(technicalNumber($0)) + " " + metric.spokenUnit
-                } ?? "غير متاح"))
+            let amount: String = cell.metrics[metric].map {
+                messiBidiIsolate(technicalNumber($0)) + " " + metric.spokenUnit
+            } ?? "غير متاح"
+            parts.append("\(metric.spokenName) \(amount)")
         }
-        parts.append("عرض النطاق " + (cell.bandwidth.map {
+        let width: String = cell.bandwidth.map {
             messiBidiIsolate(technicalNumber($0)) + " ميغاهرتز"
-        } ?? "غير متاح"))
+        } ?? "غير متاح"
+        parts.append("عرض النطاق \(width)")
         return parts.joined(separator:"، ")
     }
     private struct LegendItem: Identifiable {
@@ -1557,8 +1603,11 @@ struct BandTile: View {
     }
 
     var body: some View {
-        let description = badges.isEmpty ? "نشاط التردد غير معروف" : badges.joined(separator:"، ")
-        let spokenLabel = keyName + " " + (frequency?.replacingOccurrences(of:"MHz",with:"ميغاهرتز") ?? "") + "، " + description
+        let description: String = badges.isEmpty
+            ? "نشاط التردد غير معروف" : badges.joined(separator:"، ")
+        let frequencyText: String = frequency?
+            .replacingOccurrences(of:"MHz",with:"ميغاهرتز") ?? ""
+        let spokenLabel: String = "\(keyName) \(frequencyText)، \(description)"
         return Button(action:tap) { tileLabel }.buttonStyle(.plain)
             .accessibilityIdentifier("band-" + keyName)
             .accessibilityLabel(spokenLabel)
@@ -1619,10 +1668,13 @@ struct DualStatusCard: View {
         }
     }
     private func secondaryRow(_ carrier:RadioSnapshot.Secondary) -> some View {
-        let spoken: String = "حامل ثانوي B\(carrier.band)، القناة EARFCN " +
-            (carrier.channel.isEmpty ? "غير معروفة" : carrier.channel) +
-            (carrier.bandwidth.map { "، عرض النطاق " + messiBidiIsolate(technicalNumber($0)) + " ميغاهرتز" } ?? "") +
-            (carrier.pci.map { "، معرّف الخلية PCI " + $0 } ?? "")
+        let channel: String = carrier.channel.isEmpty
+            ? "غير معروفة" : carrier.channel
+        let width: String = carrier.bandwidth.map {
+            "، عرض النطاق " + messiBidiIsolate(technicalNumber($0)) + " ميغاهرتز"
+        } ?? ""
+        let pci: String = carrier.pci.map { "، معرّف الخلية PCI " + $0 } ?? ""
+        let spoken: String = "حامل ثانوي B\(carrier.band)، القناة EARFCN \(channel)\(width)\(pci)"
         return Group {
             if typeSize.isAccessibilitySize {
                 VStack(alignment:.leading,spacing:3) {
@@ -1697,6 +1749,43 @@ struct ProfileEditor: View {
         }
         return ""
     }
+    private var passwordLabel: String {
+        profile == nil ? "كلمة مرور الإدارة" : "كلمة مرور جديدة (اختياري)"
+    }
+    private var addressRow: some View {
+        LabeledContent {
+            TextField("",text:$address).keyboardType(.numbersAndPunctuation).textInputAutocapitalization(.never).autocorrectionDisabled()
+                .multilineTextAlignment(.leading)
+                .environment(\.layoutDirection,.leftToRight)
+                .accessibilityLabel("عنوان الراوتر")
+                .accessibilityIdentifier("editor-address")
+        } label: {
+            Text("عنوان الراوتر")
+        }
+    }
+    private var passwordRow: some View {
+        LabeledContent {
+            HStack {
+                Group {
+                    if showPassword {
+                        TextField("",text:$password)
+                    } else {
+                        SecureField("",text:$password)
+                    }
+                }.multilineTextAlignment(.leading)
+                    .environment(\.layoutDirection,.leftToRight)
+                    .accessibilityLabel(passwordLabel)
+                    .accessibilityIdentifier("editor-password")
+                Button { showPassword.toggle() } label: {
+                    Image(systemName:showPassword ? "eye.slash" : "eye").frame(width:44,height:44)
+                }.buttonStyle(.plain)
+                    .accessibilityLabel(showPassword ? "إخفاء كلمة المرور" : "إظهار كلمة المرور")
+                    .accessibilityIdentifier("editor-password-visibility")
+            }.textInputAutocapitalization(.never).autocorrectionDisabled()
+        } label: {
+            Text(passwordLabel)
+        }
+    }
     @ViewBuilder private var routerSection: some View {
                 Section {
                     TextField("الاسم",text:$name).accessibilityIdentifier("editor-name")
@@ -1705,40 +1794,12 @@ struct ProfileEditor: View {
                     }
                     // Arabic label stays on the RTL leading side;
                     // only the typed address itself is LTR.
-                    LabeledContent {
-                        TextField("",text:$address).keyboardType(.numbersAndPunctuation).textInputAutocapitalization(.never).autocorrectionDisabled()
-                            .multilineTextAlignment(.leading)
-                            .environment(\.layoutDirection,.leftToRight)
-                            .accessibilityLabel("عنوان الراوتر")
-                            .accessibilityIdentifier("editor-address")
-                    } label: {
-                        Text("عنوان الراوتر")
-                    }
+                    addressRow
                     if address.count >= 15 {
                         Text("بلغت الحد الأقصى للعنوان (15 حرفًا).").font(.caption2).foregroundStyle(.secondary)
                     }
                     LabeledContent("المستخدم", value:"admin")
-                    LabeledContent {
-                        HStack {
-                            Group {
-                                if showPassword {
-                                    TextField("",text:$password)
-                                } else {
-                                    SecureField("",text:$password)
-                                }
-                            }.multilineTextAlignment(.leading)
-                                .environment(\.layoutDirection,.leftToRight)
-                                .accessibilityLabel(profile == nil ? "كلمة مرور الإدارة" : "كلمة مرور جديدة (اختياري)")
-                                .accessibilityIdentifier("editor-password")
-                            Button { showPassword.toggle() } label: {
-                                Image(systemName:showPassword ? "eye.slash" : "eye").frame(width:44,height:44)
-                            }.buttonStyle(.plain)
-                                .accessibilityLabel(showPassword ? "إخفاء كلمة المرور" : "إظهار كلمة المرور")
-                                .accessibilityIdentifier("editor-password-visibility")
-                        }.textInputAutocapitalization(.never).autocorrectionDisabled()
-                    } label: {
-                        Text(profile == nil ? "كلمة مرور الإدارة" : "كلمة مرور جديدة (اختياري)")
-                    }
+                    passwordRow
                 } header: {
                     Text("الراوتر")
                 } footer: {

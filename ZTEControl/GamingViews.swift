@@ -384,6 +384,9 @@ private struct GamingLivePing: View {
     let identifier: String
     var body: some View {
         let summary = ProbeSummary(samples: samples)
+        let summaryText: String = liveSummaryText(summary)
+        let summarySpoken: String = summaryText
+            .replacingOccurrences(of: " ms", with: " مللي ثانية")
         VStack(alignment: .leading, spacing: 3) {
             if let last = samples.last {
                 if let value = last {
@@ -398,11 +401,10 @@ private struct GamingLivePing: View {
                         .foregroundStyle(MessiDesign.warning)
                 }
             }
-            Text(liveSummaryText(summary))
+            Text(summaryText)
                 .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-                .accessibilityLabel(liveSummaryText(summary)
-                    .replacingOccurrences(of: " ms", with: " مللي ثانية"))
+                .accessibilityLabel(summarySpoken)
         }.accessibilityElement(children: .contain)
             .accessibilityIdentifier(identifier)
     }
@@ -492,9 +494,15 @@ private struct GamingDiscoverySection: View {
                 }
             }
     }
+    private var discoveryPartialText: String {
+        let count: String = ArabicCount.destinations(
+            done: gaming.discoveryDoneCount,
+            total: gaming.discoveryTotalCount)
+        return "نتائج جزئية: لم يكتمل الاكتشاف (\(count))، فلا شارة «الأفضل» ولا ترتيب نهائي."
+    }
     @ViewBuilder private var discoveryResults: some View {
             if gaming.discoveryPartial, !gaming.discoveryResults.isEmpty {
-                Label("نتائج جزئية: لم يكتمل الاكتشاف (" + ArabicCount.destinations(done: gaming.discoveryDoneCount, total: gaming.discoveryTotalCount) + ")، فلا شارة «الأفضل» ولا ترتيب نهائي.",
+                Label(discoveryPartialText,
                       systemImage: "exclamationmark.triangle")
                     .font(.caption.weight(.medium))
                     .foregroundStyle(MessiDesign.warning)
@@ -711,6 +719,15 @@ struct GamingPingView: View {
             }
     }
 
+    private var measureHint: String {
+        if let reason = gamingLockReason(store: store, gaming: gaming) {
+            return "غير متاح الآن: " + reason
+        }
+        if target == nil {
+            return "غير متاح: زر القياس مقفل حتى تُجلب عناوين الوسيط حيًا"
+        }
+        return ""
+    }
     @ViewBuilder private var measureSection: some View {
             TextField("وصف التجربة، مثل: قرب النافذة", text: $label)
                 .textFieldStyle(.roundedBorder).disabled(gaming.busy)
@@ -747,11 +764,7 @@ struct GamingPingView: View {
                     .frame(maxWidth: .infinity, minHeight: 50)
                     .buttonStyle(ApplyBandStyle(tint: MessiDesign.accent))
                     .disabled(!canMeasure)
-                    .accessibilityHint(gamingLockReason(store: store, gaming: gaming)
-                        .map { "غير متاح الآن: " + $0 }
-                        ?? (target == nil
-                            ? "غير متاح: زر القياس مقفل حتى تُجلب عناوين الوسيط حيًا"
-                            : ""))
+                    .accessibilityHint(measureHint)
                     .accessibilityIdentifier("gaming-start")
                 if target == nil {
                     Text("زر القياس مقفل حتى تُجلب عناوين الوسيط حيًا.")
@@ -761,10 +774,15 @@ struct GamingPingView: View {
             }
     }
 
+    private func resultTitle(_ measured: GamingTarget) -> String {
+        let title: String = messiBidiIsolate(measured.title)
+        let method: String = messiBidiIsolate(gaming.resultMethod.label)
+        return "نتيجة \(title) — \(method)"
+    }
     @ViewBuilder private var resultSection: some View {
             if gaming.resultOrigin == .ping, !gaming.samples.isEmpty,
                let measured = gaming.resultTarget {
-                Text("نتيجة " + messiBidiIsolate(measured.title) + " — " + messiBidiIsolate(gaming.resultMethod.label))
+                Text(resultTitle(measured))
                     .font(.subheadline.weight(.semibold))
                     .fixedSize(horizontal: false, vertical: true)
                 GamingStatsGrid(summary: gaming.summary,
@@ -1139,7 +1157,7 @@ struct GamingServersView: View {
         GamingLockReason(store: store, gaming: gaming, suffix: "servers")
         if gaming.resultOrigin == .servers, !gaming.samples.isEmpty,
            let measured = gaming.resultTarget {
-            Text("نتيجة " + messiBidiIsolate(measured.title) + " — " + messiBidiIsolate(gaming.resultMethod.label))
+            Text(resultTitle(measured))
                 .font(.subheadline.weight(.semibold))
                 .fixedSize(horizontal: false, vertical: true)
             GamingStatsGrid(summary: gaming.summary,
@@ -1155,30 +1173,36 @@ struct GamingServersView: View {
     /// cards: name and type only (no median exists before a
     /// measurement); the visible cards are unchanged.
     private func citySpokenLabel(_ city: GamingCity) -> String {
-        city.title + "، " + city.country + "، " +
-            (city.cloudflarePoP.map { "نقطة Cloudflare " + $0 }
-                ?? "لا نقطة Cloudflare")
+        let point: String = city.cloudflarePoP.map {
+            "نقطة Cloudflare " + $0
+        } ?? "لا نقطة Cloudflare"
+        return "\(city.title)، \(city.country)، \(point)"
     }
     private func entrySpokenLabel(_ entry: GameServerEntry) -> String {
-        (entry.gameValue?.title ?? entry.game) + "، " +
-            entry.serverTypeLabel + "، " + entryBadge(entry)
+        let game: String = entry.gameValue?.title ?? entry.game
+        let badge: String = entryBadge(entry)
+        return "\(game)، \(entry.serverTypeLabel)، \(badge)"
     }
 
+    private func cityPopText(_ city: GamingCity) -> String {
+        let brand: String = messiBidiIsolate("Cloudflare")
+        guard let pop = city.cloudflarePoP else {
+            return "لا نقطة \(brand) في أبوظبي؛ الأقرب غالبًا دبي، ولا يُدّعى قياس أبوظبي"
+        }
+        let point: String = messiBidiIsolate(pop)
+        return "توجد نقطة \(brand) (\(point))، وتُقاس فقط إن كانت الأقرب إليك"
+    }
     private func cityRow(_ city: GamingCity) -> some View {
         HStack(alignment: .top, spacing: 10) {
             VStack(alignment: .leading, spacing: 3) {
                 Text("\(city.title) — \(city.country)")
                     .font(.subheadline.weight(.semibold))
                     .fixedSize(horizontal: false, vertical: true)
-                if let pop = city.cloudflarePoP {
-                    Text("توجد نقطة " + messiBidiIsolate("Cloudflare") + " (" + messiBidiIsolate(pop) + ")، وتُقاس فقط إن كانت الأقرب إليك")
-                        .font(.caption).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                } else {
-                    Text("لا نقطة " + messiBidiIsolate("Cloudflare") + " في أبوظبي؛ الأقرب غالبًا دبي، ولا يُدّعى قياس أبوظبي")
-                        .font(.caption).foregroundStyle(MessiDesign.warning)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+                Text(cityPopText(city))
+                    .font(.caption)
+                    .foregroundStyle(city.cloudflarePoP == nil
+                        ? MessiDesign.warning : Color.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)
             MessiStatusPill(text: city.cloudflarePoP ?? "لا نقطة",
@@ -1203,13 +1227,12 @@ struct GamingServersView: View {
     }
 
     private func cityDetailText(_ city: GamingCity) -> String {
+        let brand: String = messiBidiIsolate("Cloudflare")
         guard let pop = city.cloudflarePoP else {
-            return "\(city.title): لا نقطة " + messiBidiIsolate("Cloudflare") +
-                " فيها، فأي قياس يذهب لأقرب نقطة أخرى ولا يمثل \(city.title)."
+            return "\(city.title): لا نقطة \(brand) فيها، فأي قياس يذهب لأقرب نقطة أخرى ولا يمثل \(city.title)."
         }
-        return "\(city.title): توجد نقطة " + messiBidiIsolate("Cloudflare") +
-            " (" + messiBidiIsolate(pop) +
-            ")، لكن القياس يذهب دائمًا لأقرب نقطة إليك فعليًا وقد لا تكون \(city.title)."
+        let point: String = messiBidiIsolate(pop)
+        return "\(city.title): توجد نقطة \(brand) (\(point))، لكن القياس يذهب دائمًا لأقرب نقطة إليك فعليًا وقد لا تكون \(city.title)."
     }
 
     private func entryRow(_ entry: GameServerEntry) -> some View {
@@ -1230,7 +1253,7 @@ struct GamingServersView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .textSelection(.enabled)
             }
-            Text("المصدر: " + messiBidiIsolate(entry.source) + " · تحقق " + messiBidiIsolate(entry.verifiedAt))
+            Text(entrySourceText(entry))
                 .font(.caption2).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             if !entry.note.isEmpty {
@@ -1240,6 +1263,11 @@ struct GamingServersView: View {
         }.gamingTile(tint: MessiDesign.accent)
     }
 
+    private func entrySourceText(_ entry: GameServerEntry) -> String {
+        let source: String = messiBidiIsolate(entry.source)
+        let verified: String = messiBidiIsolate(entry.verifiedAt)
+        return "المصدر: \(source) · تحقق \(verified)"
+    }
     private func entrySubtitle(_ entry: GameServerEntry) -> String {
         // Never repeat a place the region already names
         // («الشرق الأوسط — مومباي — مومباي»).
@@ -1248,9 +1276,10 @@ struct GamingServersView: View {
         } ?? ""
         let proto: String = entry.protocolName.map { " · \($0)" } ?? ""
         let port: String = entry.port.map { ":\($0)" } ?? ""
-        return messiBidiIsolate(entry.region) + city + " · " +
-            messiBidiIsolate(entry.serverTypeLabel) +
-            messiBidiIsolate(proto + port)
+        let region: String = messiBidiIsolate(entry.region)
+        let type: String = messiBidiIsolate(entry.serverTypeLabel)
+        let endpoint: String = messiBidiIsolate(proto + port)
+        return "\(region)\(city) · \(type)\(endpoint)"
     }
 
     @ViewBuilder private func entryHead(_ entry: GameServerEntry,
@@ -1421,11 +1450,11 @@ struct GamingSpeedtestView: View {
         }
     }
     private func speedRow(_ record: SpeedRecord) -> some View {
-        let spoken: String = "قياس سرعة " +
-            messiBidiIsolate(record.date.formatted(date: .abbreviated, time: .shortened)) +
-            "، تحميل " + messiBidiIsolate(gamingNumber(record.downloadMbps)) +
-            " ميغابت في الثانية، رفع " +
-            messiBidiIsolate(gamingNumber(record.uploadMbps)) + " ميغابت في الثانية"
+        let date: String = messiBidiIsolate(
+            record.date.formatted(date: .abbreviated, time: .shortened))
+        let download: String = messiBidiIsolate(gamingNumber(record.downloadMbps))
+        let upload: String = messiBidiIsolate(gamingNumber(record.uploadMbps))
+        let spoken: String = "قياس سرعة \(date)، تحميل \(download) ميغابت في الثانية، رفع \(upload) ميغابت في الثانية"
         return speedRowLayout(record)
             .frame(minHeight: 44)
             .accessibilityElement(children: .combine)
@@ -1476,7 +1505,9 @@ struct GamingSpeedtestView: View {
         let colo: String = record.colo.map { " (" + messiBidiIsolate($0) + ")" } ?? ""
         let date: String = record.date.formatted(date: .abbreviated,
                                                  time: .shortened)
-        return "نقطة " + messiBidiIsolate("Cloudflare") + " الفعلية: " + city + colo + " · " + messiBidiIsolate(date)
+        let brand: String = messiBidiIsolate("Cloudflare")
+        let stamp: String = messiBidiIsolate(date)
+        return "نقطة \(brand) الفعلية: \(city)\(colo) · \(stamp)"
     }
 
     @ViewBuilder private func statPair(

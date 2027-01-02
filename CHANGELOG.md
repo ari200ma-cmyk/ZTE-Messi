@@ -6,6 +6,30 @@
 
 ## Unreleased — فرع feature/gaming-ping (PR مسودة #4)
 
+- **تفكيك تعبير مهلة فحص الأنواع بعد فشل بناء #63 على
+  cfa76a6** (46 مجموعة): السطر المُبلَّغ حقيقي هذه المرة
+  (RadioViews:1169، `LabeledContent` أفضل RSRP/RSRQ داخل
+  `cellCardHistory` الكثيفة، وملصقها المنطوق inline بسلسلة
+  تسع عمليات جمع). فُكّك التاريخ إلى صفوف مستقلة
+  (`historyWarningRow/historyTimeRow/historyBestRow/
+  historyReadingRow`) وملصقات `String` مكتوبة النوع تُبنى
+  قبل تعبير العرض، وبنفس النمط عولج كل مشابه في ملفات
+  الواجهة الستة: ملصقات ومعرّفات inline الطويلة في
+  SignalPlot وcarrierTile وaimStat وcellCardFooter
+  وsectionExtras وsummaryHeader وstatusHeader وqualityCard
+  وbandGrid وmodeCard وcityRow وentryRow وmeasureSection
+  وSignalCard وBandTile وProfileEditor وتلميحات التعطيل في
+  AdvancedView، وسلاسل الجمع الطويلة في دوال النصوص
+  (cellContext وcarrierContext وprobeLine وseriesSummary
+  وconfirmNote وactiveReadingSpoken وغيرها) صارت حدودًا
+  مكتوبة النوع ثم استيفاء واحدًا. وأُضيفت بوابتان في
+  verify_review: منع سلاسل جمع inline بثلاث عمليات فأكثر
+  في ملصقات/قيم/تلميحات الوصول، وسقف انحدار لحجم أجسام
+  `some View` (80 سطرًا/4800 حرف/56 استدعاءً نقطيًا) حتى
+  لا تعود الفئة صامتًا؛ واختُبرت البوابة بطفرة رُفضت.
+  بلا تغيير تصميم أو نص أو معرّف وصول؛ الحكم لبناء
+  macOS، ولا بناء هنا.
+
 - **تفكيك تعبيرات مهلة فحص الأنواع بعد فشل بناء #62 على
   06347ba** (36 مجموعة): الأسطر الستة المُبلَّغة حقيقية هذه
   المرة (ZTEControlApp:1591 بطاقة الدمج، RadioViews:70

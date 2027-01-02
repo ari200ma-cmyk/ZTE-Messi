@@ -352,7 +352,8 @@ struct MessiGauge: View {
     }
     private var spokenValue: String {
         guard let value else { return "غير متاح" }
-        return messiBidiIsolate(technicalNumber(value)) + " " + metric.spokenUnit + "، " + verdict
+        let amount: String = messiBidiIsolate(technicalNumber(value))
+        return "\(amount) \(metric.spokenUnit)، \(verdict)"
     }
     private var trimFraction: CGFloat {
         CGFloat(0.75 * (value == nil ? 0 : max(0.02, fraction)))
@@ -636,7 +637,11 @@ private struct ConfirmBandChip: View {
         let prefix: String = nr ? "n" : "B"
         let warning: String = nr && RouterProtocol.unverifiedNRBands.contains(band)
             ? "، دعم فيرموير غير مؤكد" : ""
-        return "تردد " + generation + prefix + String(band) + warning
+        return "تردد \(generation)\(prefix)\(band)\(warning)"
+    }
+    private var chipIdentifier: String {
+        let prefix: String = nr ? "n" : "B"
+        return "confirm-band-\(prefix)\(band)"
     }
     private var gradient: LinearGradient {
         LinearGradient(colors: [tint, tint.opacity(0.72)],
@@ -654,6 +659,6 @@ private struct ConfirmBandChip: View {
             // not active until it is applied.
             .environment(\.layoutDirection, .leftToRight)
             .accessibilityLabel(spokenLabel)
-            .accessibilityIdentifier("confirm-band-" + (nr ? "n" : "B") + String(band))
+            .accessibilityIdentifier(chipIdentifier)
     }
 }

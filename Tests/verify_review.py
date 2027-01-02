@@ -1174,6 +1174,8 @@ print('PASS: mutating-on-immutable / MainActor helper guard')
 # added. Pin the fixed shape so it cannot regress silently.
 assert re.search(
     r'let metric: SignalMetric = title == \S+ \? \.sinr : \.rsrp\n'
+    r'(?:\s*let (?:spoken|spokenValue|progress)[^\n]*\n'
+    r'(?:\s*[^\n]*\n)*?)?'
     r'\s*return VStack\(alignment:\.leading,spacing:4\)',
     _app_code_all), 'aimStat missing explicit return'
 print('PASS: aimStat explicit-return guard')
@@ -1195,3 +1197,33 @@ assert 'func surface() -> some View' not in _app_code_all, \
 assert 'func glowCard(tint: Color = MessiDesign.accent) -> some View' \
     not in _app_code_all, 'glowCard must stay an explicit modifier'
 print('PASS: build62 type-check decomposition guard')
+# Type-check timeout guard (build #63): RadioViews:1169 was a
+# LabeledContent whose inline accessibilityLabel chained nine
+# string concatenations inside a dense @ViewBuilder body.
+# Spoken labels must be typed String values computed before the
+# view expression: no accessibilityLabel/Value/Hint argument in
+# the app may chain three or more concatenations inline, and
+# the history rows stay split into typed sub-expressions.
+for _name in ('historyWarningRow', 'historyTimeRow', 'historyBestRow',
+              'historyReadingRow', 'historyBestSpoken'):
+    assert _name in _app_code_all, f'build63 decomposition lost: {_name}'
+for _modifier in ('accessibilityLabel', 'accessibilityValue',
+                  'accessibilityHint'):
+    for _start, _end, _arg in _call_spans(_code, _modifier):
+        assert _arg.count(' + ') < 3, \
+            f'inline {_modifier} concatenation chain: {_arg[:80]}'
+print('PASS: build63 inline spoken-label concatenation guard')
+# Regression ratchet for the same class: no `some View` body may
+# grow past the largest body that exists today (statusHeader,
+# 76 lines / ~4.2k sanitized chars / 53 dotted calls), so a
+# re-merged dense body fails here instead of in xcodebuild.
+for _match in re.finditer(r'(?:->|:)\s*some View\s*\{', _code):
+    _start, _end = _balanced_span(_code, _match.end() - 1, '{', '}')
+    _body = _code[_start:_end]
+    assert _body.count('\n') + 1 <= 80, \
+        f'some View body over 80 lines: {_body.count(chr(10)) + 1}'
+    assert len(_body) <= 4800, \
+        f'some View body over 4800 chars: {len(_body)}'
+    assert len(re.findall(r'\.\w+\(', _body)) <= 56, \
+        'some View body over 56 dotted calls'
+print('PASS: some View body size ratchet')
